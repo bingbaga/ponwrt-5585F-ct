@@ -72,7 +72,7 @@ function defaultBlock(indent, eol) {
 		'    listen: \'0.0.0.0:9527\'',
 		'    password_auth: true',
 		'    config_write: true',
-		'    ui: \'embedded\'',
+		'    ui: \'/etc/honk/data/doona-lite\'',
 		'}'
 	].map(line => indent + line).join(eol);
 }

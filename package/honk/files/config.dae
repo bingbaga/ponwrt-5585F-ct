@@ -71,19 +71,15 @@ routing {
 # }
 
 experimental {
-    # Clash-compatible API (optional; served on loopback only). The embedded
-    # doona UI uses the native API below.
-    clash_api {
-        external_controller: '127.0.0.1:9090'
-        default_mode: 'Rule'
-    }
+    # Lean native-api builds omit Clash API and embedded UI assets; serve external
+    # doona-lite from /etc/honk/data/doona-lite (populated by honk-install).
     native_api {
         enabled: true
         listen: '0.0.0.0:9527'
         password_auth: true
         config_write: true
-        ui: 'embedded'
-        # ui: 'embedded-lite'   # doona lite, honk v0.1.0-beta.4 and later
+        ui: '/etc/honk/data/doona-lite'
+        # ui: 'embedded'        # only supported by full builds
     }
     cache_file {
         enabled: true

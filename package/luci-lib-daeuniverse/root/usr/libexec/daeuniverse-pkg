@@ -90,7 +90,8 @@ honk_latest_release() {
 		draft=$(jsonfilter -i "$json_tmp" -e "@[$idx].draft" 2>/dev/null)
 		if [ "$draft" != "true" ] && \
 		   echo "$tag" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
-			asset="honk-core-${tag}-${arch}-unknown-linux-musl-full.tar.gz"
+			variant="${HONK_VARIANT:-native-api}"
+			asset="honk-core-${tag}-${arch}-unknown-linux-musl-${variant}.tar.gz"
 			if jsonfilter -i "$json_tmp" -e "@[$idx].assets[*].name" 2>/dev/null | \
 			   grep -qxF "$asset"; then
 				found_tag="$tag"

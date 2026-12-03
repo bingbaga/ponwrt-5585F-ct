@@ -503,10 +503,10 @@ install_singbox() {
     sing-box version 2>/dev/null | head -n 1
 }
 
-# 10. 一键安装 / 升级 Honk 静态核心 (支持 aarch64 全平台)
+# 10. 一键安装 / 升级 Honk 静态核心 (默认 native-api 精简版 + 外置 doona-lite)
 install_honk() {
     echo ""
-    echo "${CYAN}${BOLD}>>> 正在下载并安装 Honk 官方最新静态二进制 (含 doona 面板)...${NC}"
+    echo "${CYAN}${BOLD}>>> 正在下载并安装 Honk 官方静态核心 (native-api 精简版 + doona-lite)...${NC}"
     if [ -x "/usr/bin/honk-install" ]; then
         /usr/bin/honk-install
         return $?
@@ -529,7 +529,7 @@ install_honk() {
             [ -n "$t" ] || break
             d=$(jsonfilter -i "$rel_tmp" -e "@[$idx].draft" 2>/dev/null)
             if [ "$d" != "true" ] && echo "$t" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
-                if jsonfilter -i "$rel_tmp" -e "@[$idx].assets[*].name" 2>/dev/null | grep -qxF "honk-core-${t}-${pkg_arch}-unknown-linux-musl-full.tar.gz"; then
+                if jsonfilter -i "$rel_tmp" -e "@[$idx].assets[*].name" 2>/dev/null | grep -qxF "honk-core-${t}-${pkg_arch}-unknown-linux-musl-native-api.tar.gz"; then
                     tag="$t"
                     break
                 fi
@@ -539,7 +539,7 @@ install_honk() {
         rm -f "$rel_tmp"
     fi
     [ -z "$tag" ] && tag="v0.1.0-beta.7"
-    tar_url="https://gh-proxy.com/https://github.com/daeuniverse/honk/releases/download/${tag}/honk-core-${tag}-${pkg_arch}-unknown-linux-musl-full.tar.gz"
+    tar_url="https://gh-proxy.com/https://github.com/daeuniverse/honk/releases/download/${tag}/honk-core-${tag}-${pkg_arch}-unknown-linux-musl-native-api.tar.gz"
     echo "  目标版本: $tag"
     echo "  下载地址: $tar_url"
     
@@ -679,7 +679,7 @@ while true; do
     echo "   ${MAGENTA}7.${NC} 从 GitHub 远程更新 ${CYAN}Honk${NC} (config.dae) 配置"
     echo "   ${MAGENTA}8.${NC} 开启每天凌晨 4 点自动从 GitHub 同步配置 (Crontab)"
     echo "   ${MAGENTA}9.${NC} 一键安装 / 升级 ${YELLOW}Sing-Box${NC} 核心 (可选稳定版或测试版)"
-    echo "   ${MAGENTA}10.${NC} 一键安装 / 升级 ${CYAN}Honk${NC} 官方核心 (全功能版)"
+    echo "   ${MAGENTA}10.${NC} 一键安装 / 升级 ${CYAN}Honk${NC} 官方核心 (native-api 精简版)"
     echo ""
     echo "   ${RED}0. 退出面板${NC}"
     echo "${PURPLE}${BOLD}======================================================${NC}"

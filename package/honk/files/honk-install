@@ -4,7 +4,12 @@
 # ==============================================================================
 
 FALLBACK_TAG="v0.1.0-beta.7"
+DEFAULT_VARIANT="native-api"
+FALLBACK_DOONA_VERSION="0.1.0-rc.7"
+FALLBACK_DOONA_LITE_SHA256="3c62e7f822841a1631a6c03c868552799fc4d843690ee56036b36f498541e595"
 API_URL="https://api.github.com/repos/daeuniverse/honk/releases?per_page=10"
+DOONA_DIR="/etc/honk/data/doona-lite"
+MIRRORS="https://ghfast.top/ https://gh-proxy.com/"
 
 detect_arch() {
 	case "$(uname -m)" in
@@ -14,9 +19,53 @@ detect_arch() {
 	esac
 }
 
+validate_variant() {
+	case "$1" in
+		native-api|stock-native-api|clash-api|stock-clash-api|full|stock-full) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+# 多源回退下载并校验 SHA-256（支持直接传入期望哈希或 SHA256SUMS 文件链接）
+download_verified() {
+	src_url="$1"
+	out_file="$2"
+	expected_sha="${3:-}"
+	sum_url="${4:-}"
+	sum_file_name="${5:-}"
+	sum_tmp="${out_file}.sha256"
+
+	for mirror in $MIRRORS ""; do
+		url="${mirror}${src_url}"
+		echo "尝试下载源: ${mirror:-GitHub官方直连} ..."
+		if curl -fsSL --connect-timeout 10 -m 90 "$url" -o "$out_file"; then
+			want="$expected_sha"
+			if [ -z "$want" ] && [ -n "$sum_url" ] && [ -n "$sum_file_name" ]; then
+				if curl -fsSL --connect-timeout 8 -m 20 "${mirror}${sum_url}" -o "$sum_tmp" 2>/dev/null; then
+					want=$(awk -v f="$sum_file_name" '$2 == f { print $1; exit }' "$sum_tmp")
+				fi
+				rm -f "$sum_tmp"
+			fi
+			if [ -n "$want" ]; then
+				actual=$(sha256sum "$out_file" | awk '{ print $1 }')
+				if [ "$want" != "$actual" ]; then
+					echo "警告：SHA-256 校验不匹配 (${actual} != ${want})，切换下一个下载源..."
+					rm -f "$out_file"
+					continue
+				fi
+				echo "SHA-256 校验通过: ${actual}"
+			fi
+			return 0
+		fi
+		rm -f "$out_file" "$sum_tmp"
+	done
+	return 1
+}
+
 # 从 GitHub Releases 列表（含 prerelease）提取最新可用版本 tag
 fetch_latest_tag() {
 	pkg_arch="$1"
+	variant="$2"
 	json_tmp=$(mktemp /tmp/honk-rel.XXXXXX) || return 1
 	if ! curl -fsSL --connect-timeout 8 -m 15 \
 		-H "Accept: application/vnd.github+json" \
@@ -34,7 +83,7 @@ fetch_latest_tag() {
 		draft=$(jsonfilter -i "$json_tmp" -e "@[$idx].draft" 2>/dev/null)
 		if [ "$draft" != "true" ] && \
 		   echo "$tag" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
-			tar_expect="honk-core-${tag}-${pkg_arch}-unknown-linux-musl-full.tar.gz"
+			tar_expect="honk-core-${tag}-${pkg_arch}-unknown-linux-musl-${variant}.tar.gz"
 			if jsonfilter -i "$json_tmp" -e "@[$idx].assets[*].name" 2>/dev/null | \
 			   grep -qxF "$tar_expect"; then
 				found_tag="$tag"
@@ -49,27 +98,133 @@ fetch_latest_tag() {
 	printf '%s\n' "$found_tag"
 }
 
+# 为不含内嵌 UI 的 native-api 变体同步安装外置 doona-lite 静态前端
+install_doona_lite() {
+	honk_tag="$1"
+	tmp_root="$2"
+	force_flag="$3"
+
+	doona_ver=""
+	doona_sha=""
+	pins_url="https://raw.githubusercontent.com/daeuniverse/honk/${honk_tag}/.github/ci/pins.env"
+	pins_tmp="$tmp_root/pins.env"
+
+	for mirror in $MIRRORS ""; do
+		if curl -fsSL --connect-timeout 6 -m 12 "${mirror}${pins_url}" -o "$pins_tmp" 2>/dev/null; then
+			doona_ver=$(sed -n "s/^DOONA_VERSION=['\"]*\([0-9A-Za-z._-]*\)['\"]*.*/\1/p" "$pins_tmp" | head -n 1)
+			doona_sha=$(sed -n "s/^DOONA_LITE_SHA256=['\"]*\([0-9a-fA-F]\{64\}\)['\"]*.*/\1/p" "$pins_tmp" | head -n 1)
+			[ -n "$doona_ver" ] && break
+		fi
+	done
+	rm -f "$pins_tmp"
+
+	if [ -z "$doona_ver" ] && [ "$honk_tag" = "$FALLBACK_TAG" ]; then
+		doona_ver="$FALLBACK_DOONA_VERSION"
+		doona_sha="$FALLBACK_DOONA_LITE_SHA256"
+	fi
+
+	if [ -z "$doona_ver" ]; then
+		echo "提示：未能解析 ${honk_tag} 对应的 doona-lite 版本，跳过外置 UI 更新。"
+		return 0
+	fi
+
+	if [ "$force_flag" != "1" ] && [ -f "$DOONA_DIR/index.html" ] && \
+	   [ -f "$DOONA_DIR/.version" ] && [ "$(cat "$DOONA_DIR/.version" 2>/dev/null)" = "v${doona_ver}" ]; then
+		echo "外置 doona-lite (v${doona_ver}) 已为最新，跳过下载。"
+		return 0
+	fi
+
+	echo "正在下载配套 doona-lite (v${doona_ver})..."
+	doona_tgz="$tmp_root/doona-lite.tar.gz"
+	doona_url="https://github.com/Zakkaus/doona/releases/download/v${doona_ver}/doona-lite-${doona_ver}.tar.gz"
+	if ! download_verified "$doona_url" "$doona_tgz" "$doona_sha"; then
+		echo "警告：doona-lite 下载或校验失败，保留现有界面文件。" >&2
+		return 0
+	fi
+
+	doona_stage="$tmp_root/doona-stage"
+	mkdir -p "$doona_stage" || return 0
+	if ! tar -xzf "$doona_tgz" -C "$doona_stage" || [ ! -f "$doona_stage/index.html" ]; then
+		echo "警告：doona-lite 解压或结构校验失败，保留现有界面文件。" >&2
+		return 0
+	fi
+
+	printf 'v%s\n' "$doona_ver" > "$doona_stage/.version"
+	chown -R root:root "$doona_stage" 2>/dev/null || true
+	chmod -R go-w,a+rX "$doona_stage" 2>/dev/null || true
+
+	mkdir -p /etc/honk/data || return 0
+	rm -rf "${DOONA_DIR}.new"
+	if cp -a "$doona_stage" "${DOONA_DIR}.new"; then
+		rm -rf "$DOONA_DIR"
+		mv -f "${DOONA_DIR}.new" "$DOONA_DIR"
+		echo "外置 doona-lite (v${doona_ver}) 已就绪: ${DOONA_DIR}"
+	else
+		rm -rf "${DOONA_DIR}.new"
+	fi
+}
+
+VARIANT="${HONK_VARIANT:-$DEFAULT_VARIANT}"
+PRINT_LATEST=0
+FORCE_DOONA=0
+TAG=""
+
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		--print-latest)
+			PRINT_LATEST=1
+			;;
+		--force)
+			FORCE_DOONA=1
+			;;
+		--variant)
+			shift
+			[ "$#" -gt 0 ] || { echo "错误：--variant 缺少参数。" >&2; exit 1; }
+			VARIANT="$1"
+			;;
+		--variant=*)
+			VARIANT="${1#--variant=}"
+			;;
+		-h|--help)
+			echo "用法: honk-install [--variant native-api|stock-native-api|clash-api|stock-clash-api|full|stock-full] [--force] [--print-latest] [TAG]"
+			exit 0
+			;;
+		-*)
+			echo "错误：未知参数: $1" >&2
+			exit 1
+			;;
+		*)
+			TAG="$1"
+			;;
+	esac
+	shift
+done
+
+if ! validate_variant "$VARIANT"; then
+	echo "错误：不支持的 Honk 内核变体: ${VARIANT}" >&2
+	exit 1
+fi
+
 pkg_arch=$(detect_arch) || {
 	echo "不支持的系统架构: $(uname -m)" >&2
 	exit 1
 }
 
-if [ "${1:-}" = "--print-latest" ]; then
-	fetch_latest_tag "$pkg_arch"
+if [ "$PRINT_LATEST" -eq 1 ]; then
+	fetch_latest_tag "$pkg_arch" "$VARIANT"
 	exit $?
 fi
 
-TAG="${1:-}"
 if [ -z "$TAG" ]; then
-	if TAG=$(fetch_latest_tag "$pkg_arch"); then
-		echo "检测到最新 Honk 核心版本: ${TAG}"
+	if TAG=$(fetch_latest_tag "$pkg_arch" "$VARIANT"); then
+		echo "检测到最新 Honk 核心版本: ${TAG} (${VARIANT})"
 	else
 		TAG="$FALLBACK_TAG"
-		echo "提示：访问 GitHub Releases API 失败，回退使用默认版本 ${TAG}。"
+		echo "提示：访问 GitHub Releases API 失败，回退使用默认版本 ${TAG} (${VARIANT})。"
 	fi
 fi
 
-TAR_NAME="honk-core-${TAG}-${pkg_arch}-unknown-linux-musl-full.tar.gz"
+TAR_NAME="honk-core-${TAG}-${pkg_arch}-unknown-linux-musl-${VARIANT}.tar.gz"
 BASE_URL="https://github.com/daeuniverse/honk/releases/download/${TAG}"
 TMP_DIR="/tmp/honk_install.$$"
 rm -rf "$TMP_DIR"
@@ -80,29 +235,8 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
-echo "正在下载 Honk 核心 (${TAG})..."
-success=0
-for mirror in "https://ghfast.top/" "https://gh-proxy.com/" ""; do
-	url="${mirror}${BASE_URL}/${TAR_NAME}"
-	sum_url="${mirror}${BASE_URL}/SHA256SUMS"
-	echo "尝试下载源: ${mirror:-GitHub官方直连} ..."
-	if curl -fsSL --connect-timeout 10 -m 90 "$url" -o "$TMP_DIR/honk.tar.gz"; then
-		if curl -fsSL --connect-timeout 8 -m 20 "$sum_url" -o "$TMP_DIR/SHA256SUMS" 2>/dev/null; then
-			expected=$(awk -v f="$TAR_NAME" '$2 == f { print $1; exit }' "$TMP_DIR/SHA256SUMS")
-			actual=$(sha256sum "$TMP_DIR/honk.tar.gz" | awk '{ print $1 }')
-			if [ -n "$expected" ] && [ "$expected" != "$actual" ]; then
-				echo "警告：SHA-256 校验不匹配 (${actual} != ${expected})，切换下一个下载源..."
-				rm -f "$TMP_DIR/honk.tar.gz" "$TMP_DIR/SHA256SUMS"
-				continue
-			fi
-			[ -n "$expected" ] && echo "SHA-256 校验通过: ${actual}"
-		fi
-		success=1
-		break
-	fi
-done
-
-if [ "$success" != "1" ]; then
+echo "正在下载 Honk 核心 (${TAG}, 变体: ${VARIANT})..."
+if ! download_verified "${BASE_URL}/${TAR_NAME}" "$TMP_DIR/honk.tar.gz" "" "${BASE_URL}/SHA256SUMS" "$TAR_NAME"; then
 	echo "错误：下载失败，请检查网络连接。" >&2
 	exit 1
 fi
@@ -138,6 +272,13 @@ fi
 
 mv -f "$NEW_BIN" /usr/bin/honk-core
 ln -sf /usr/bin/honk-core /usr/bin/honk
+
+# 精简 native-api 构建不含内嵌前端，需配套安装外置 doona-lite
+case "$VARIANT" in
+	native-api|stock-native-api)
+		install_doona_lite "$TAG" "$TMP_DIR" "$FORCE_DOONA"
+		;;
+esac
 
 echo "Honk 核心安装完成！"
 /usr/bin/honk-core -v 2>/dev/null || /usr/bin/honk-core -h 2>/dev/null | head -n 3
