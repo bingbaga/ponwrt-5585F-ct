@@ -232,9 +232,11 @@ query_installed() {
 	raw=$(/usr/bin/apk --interactive=no --progress=no query --network=no \
 		--installed --from installed --fields name,version --format json "$@") || return $?
 	if args_contain "honk" "$@"; then
-		cur_ver=$(honk_installed_version)
+		cur_ver=$(honk_installed_version || true)
 		if [ -n "$cur_ver" ]; then
 			raw=$(upsert_pkg_version_in_array "$raw" "honk" "$cur_ver" 0) || return 1
+		else
+			raw=$(upsert_pkg_version_in_array "$raw" "honk" "not-installed" 0) || return 1
 		fi
 	fi
 	printf '%s\n' "$raw"

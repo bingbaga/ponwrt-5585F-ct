@@ -181,68 +181,11 @@ echo "log-facility=/dev/null" >> /etc/dnsmasq.conf
 
 # 9. 烽火 (FiberHome) PON 认证与代理配置跨版本升级自动保护机制
 SYSUPGRADE_CONF="/etc/sysupgrade.conf"
-if [ -f "$SYSUPGRADE_CONF" ]; then
-    # 清理旧版本误保留在 sysupgrade.conf 的 honk 二进制路径，防止升级后覆盖新版固件内置核心
-    sed -i -E '/^\/usr\/bin\/honk(-core)?$/d' "$SYSUPGRADE_CONF" 2>/dev/null || true
-fi
-for path in "/etc/honk" "/etc/config/honk" "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt" "/etc/tailscale" "/etc/nftables.d/30-sidestore.nft"; do
+for path in "/usr/bin/honk" "/usr/bin/honk-core" "/etc/honk" "/etc/config/honk" "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt" "/etc/tailscale" "/etc/nftables.d/30-sidestore.nft"; do
     if ! grep -q "^$path$" "$SYSUPGRADE_CONF" 2>/dev/null; then
         echo "$path" >> "$SYSUPGRADE_CONF"
     fi
 done
-
-# 迁移清理旧版本保留配置还原到 overlay 的旧 honk-core（仅当 overlay 版本不新于 /rom 内置版本时清理）
-if [ -x /rom/usr/bin/honk-core ] && [ -e /overlay/upper/usr/bin/honk-core ]; then
-    _extract_honk_ver() {
-        "$1" -v 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i~/^v?[0-9]+\.[0-9]+\.[0-9]+/){v=$i; if(v!~/^v/) v="v"v; print v; exit}}'
-    }
-    _honk_ver_gt() {
-        awk -v a="$1" -v b="$2" '
-        function strip_v(s) {
-            sub(/^[vV]/,"",s); sub(/\+.*$/,"",s); sub(/-r[0-9]+$/,"",s); gsub(/_/,"-",s); return s
-        }
-        function npre(s, out, i, c, prev) {
-            out=""; prev=""
-            for(i=1;i<=length(s);i++){c=substr(s,i,1); if(prev~/[A-Za-z]/&&c~/[0-9]/) out=out"."; out=out c; prev=c}
-            return out
-        }
-        function sv(s, o, d, c, p, n, i) {
-            d=index(s,"-"); if(d>0){c=substr(s,1,d-1); p=npre(substr(s,d+1))} else {c=s; p=""}
-            n=split(c,o,"."); for(i=n+1;i<=3;i++) o[i]=0; o["pre"]=p
-        }
-        function cp(pa, pb, aa, ab, na, nb, mn, i, xa, xb, ua, ub) {
-            if(pa==pb) return 0; if(pa=="") return 1; if(pb=="") return -1
-            na=split(pa,aa,"."); nb=split(pb,ab,"."); mn=(na>nb)?na:nb
-            for(i=1;i<=mn;i++){
-                if(i>na) return -1; if(i>nb) return 1
-                xa=aa[i]; xb=ab[i]; if(xa==xb) continue
-                ua=(xa~/^[0-9]+$/); ub=(xb~/^[0-9]+$/)
-                if(ua&&ub) return ((xa+0)>(xb+0))?1:-1
-                if(ua!=ub) return ua?-1:1
-                return (xa>xb)?1:-1
-            }
-            return 0
-        }
-        BEGIN {
-            sa=strip_v(a); sb=strip_v(b)
-            if(sa==""&&sb!="") exit 0; if(sb=="") exit 1
-            sv(sa,va); sv(sb,vb)
-            for(i=1;i<=3;i++){if((vb[i]+0)>(va[i]+0)) exit 0; if((vb[i]+0)<(va[i]+0)) exit 1}
-            exit (cp(va["pre"],vb["pre"])<0?0:1)
-        }'
-    }
-    rom_ver=$(_extract_honk_ver /rom/usr/bin/honk-core)
-    ovl_ver=$(_extract_honk_ver /overlay/upper/usr/bin/honk-core)
-    if [ -n "$rom_ver" ] && { [ -z "$ovl_ver" ] || ! _honk_ver_gt "$rom_ver" "$ovl_ver"; }; then
-        rm -f /overlay/upper/usr/bin/honk-core /overlay/upper/usr/bin/honk 2>/dev/null || true
-        sync
-        echo 2 > /proc/sys/vm/drop_caches 2>/dev/null || true
-        if [ "$(_extract_honk_ver /usr/bin/honk-core)" != "$rom_ver" ]; then
-            cp -f /rom/usr/bin/honk-core /usr/bin/honk-core && chmod +x /usr/bin/honk-core
-            ln -sf /usr/bin/honk-core /usr/bin/honk
-        fi
-    fi
-fi
 
 if [ -x /usr/sbin/backup-fiberhome-pon.sh ] && [ -f /etc/config/pon ]; then
     /usr/sbin/backup-fiberhome-pon.sh 2>/dev/null || true

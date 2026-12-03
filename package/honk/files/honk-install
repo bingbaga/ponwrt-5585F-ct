@@ -118,6 +118,10 @@ if [ -z "$core_bin" ]; then
 	exit 1
 fi
 
+# 记录替换前是否缺失核心，便于首次在线安装后按需自动拉起服务
+was_missing=0
+[ -x /usr/bin/honk-core ] || was_missing=1
+
 # 先在同目录写入并验证可执行，再 mv 原子替换，避免覆盖运行中二进制产生 ETXTBSY
 NEW_BIN="/usr/bin/.honk-core.new.$$"
 if ! cp -f "$core_bin" "$NEW_BIN" || ! chmod +x "$NEW_BIN"; then
@@ -137,8 +141,12 @@ ln -sf /usr/bin/honk-core /usr/bin/honk
 
 echo "Honk 核心安装完成！"
 /usr/bin/honk-core -v 2>/dev/null || /usr/bin/honk-core -h 2>/dev/null | head -n 3
-if [ -x /etc/init.d/honk ] && pidof honk-core >/dev/null 2>&1; then
-	/etc/init.d/honk restart 2>/dev/null || true
-else
-	echo "提示：可通过 LuCI（服务 -> Honk 透明代理）或执行 '/etc/init.d/honk start' 启动服务。"
+if [ -x /etc/init.d/honk ]; then
+	if pidof honk-core >/dev/null 2>&1; then
+		/etc/init.d/honk restart 2>/dev/null || true
+	elif [ "$was_missing" -eq 1 ] && /etc/init.d/honk enabled 2>/dev/null; then
+		/etc/init.d/honk start 2>/dev/null || true
+	else
+		echo "提示：可通过 LuCI（服务 -> Honk 透明代理）或执行 '/etc/init.d/honk start' 启动服务。"
+	fi
 fi
