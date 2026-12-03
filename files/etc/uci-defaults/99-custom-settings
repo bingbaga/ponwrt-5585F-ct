@@ -272,4 +272,11 @@ if uci -q get dhcp.lan >/dev/null 2>&1; then
     uci -q commit dhcp
 fi
 
+# 15. 移除 Dropbear 物理网口硬绑定 (-l br-lan)，允许经 Tailscale (tailscale0) 等受信任 VPN 接口直连 SSH（wan 与 iptv 仍由 fw4 默认拒绝）
+if uci -q get dropbear.main.DirectInterface >/dev/null 2>&1; then
+    uci -q delete dropbear.main.DirectInterface
+    uci -q delete dropbear.main._direct
+    uci -q commit dropbear
+fi
+
 exit 0
