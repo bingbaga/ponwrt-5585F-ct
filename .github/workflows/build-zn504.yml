@@ -188,34 +188,64 @@ jobs:
       - name: Generate release tag
         id: tag
         if: github.ref == 'refs/heads/master' && github.event.inputs.upload_release != 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          CUR_SHA: ${{ github.sha }}
         run: |
           TS=$(date +'%Y.%m.%d-%H%M')
           TAG="v${TS}"
-          echo "release_tag=${TAG}" >> $GITHUB_OUTPUT
-          echo "release_name=PonWrt HG5585F & ZN504XG-D 聚合增强固件 [Wi-Fi WED/NPU] (${TAG})" >> $GITHUB_OUTPUT
-          cat << 'RN_EOF' > release_notes.md
-          ## 相比上一版（v2026.12.02-1801）的更新说明
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "release_name=PonWrt HG5585F & ZN504XG-D 聚合增强固件 [Wi-Fi WED/NPU] (${TAG})" >> "$GITHUB_OUTPUT"
 
-          > [!NOTE]
-          > 本版本继续保持 **WED v1 TX + MT7916 98K NPU RX（双核快路径）+ `honk` 运行时框架与 LuCI 插件** 全保留，取消固件内置 `honk-core` 二进制以减小固件体积。
-          > **从 `v2026.12.02-1801` 升级提醒**：由于 `1801` 将 `honk-core` 内置在 `/rom` 且未加入升级保留清单，升入本版开机后请在 **LuCI（服务 → Honk → 检查更新）一键安装**或 SSH 执行 `honk-install` 下载最新核心（安装完成后会自动按需拉起已启用的服务，此后后续版本升级均自动保留 `/usr/bin/honk*`）。
+          PREV_TAG=$(gh api "repos/${GH_REPO}/releases/latest" --jq '.tag_name' 2>/dev/null || true)
+          if [ -n "$PREV_TAG" ]; then
+            CMP_JSON=$(mktemp)
+            if gh api "repos/${GH_REPO}/compare/${PREV_TAG}...${CUR_SHA}" > "$CMP_JSON" 2>/dev/null; then
+              python3 - "$PREV_TAG" "$CUR_SHA" "$GH_REPO" "$TAG" "$CMP_JSON" > release_notes.md << 'PYEOF'
+          import json, sys
 
-          ### 1. 取消固件内置 `honk-core`，保留完整依赖与 LuCI（`honk` 动态核心模式）
-          - **变更内容**：移除 `package/honk` 编译期对 `honk-core` 二进制的打包，固件本身不再内置 ~32 MB 的 `honk-core` 可执行文件，大幅缩减 squashfs 镜像体积。
-          - **完整保留**：保留全部 eBPF/Netfilter 运行时依赖内核模块（`kmod-veth`、`kmod-sched-bpf`、`kmod-nft-queue`、`kmod-nfnetlink-queue`、`bpftool-minimal`、`v2ray-geoip`/`geosite`、`curl`、`ca-bundle`）、`honk.init`、`config.dae`、`honk-install`、`sb-honk`、`luci-app-honk` 与 `luci-lib-daeuniverse`。
-          - **体验与升级完善**：
-            - 恢复 `/lib/upgrade/keep.d/honk`、`sysupgrade.conf` 与 `99-custom-settings` 中的 `/usr/bin/honk`、`/usr/bin/honk-core` 保留规则；
-            - 优化 `/usr/libexec/daeuniverse-pkg` 在核心未安装时明确显示 `not-installed` 并支持通过 LuCI「检查更新」一键下载安装官方最新预发布/正式版（含 SHA-256 校验与原子替换）；
-            - 增强 `/usr/bin/honk-install`：首次在线安装完成后若 `/etc/init.d/honk` 已设为开机自启，则自动启动服务。
+          prev_tag, cur_sha, repo, new_tag, path = sys.argv[1:6]
+          with open(path, "r", encoding="utf-8") as f:
+              data = json.load(f)
 
-          ### 2. 修复 LuCI 将无线接口开机丢弃混算为「Wi-Fi NPU 丢包」误报（`luci-app-airoha-npu`）
-          - **根因**：此前 `luci.airoha_npu` 的 `getFrameEngine` 将 `npu_rx` 错误与所有 `iw dev` 无线接口的 `rx_dropped + tx_dropped` 直接相加为 `wifi.drops`，导致无在线终端的 2.4G 接口（`phy0-ap0`）刚入桥时产生的 `tx_dropped=2` 无害计数在页面上被标红显示为 NPU 丢包。
-          - **修复**：将真正的 NPU RX 错误（`invalid_desc` / `alloc_fail` / `short_frame`）与无线网口统计拆分为独立的 `drops` 与 `iface_drops`；仅在发生真实 NPU RX 错误或无线接口丢弃持续增长时标红告警，静态历史接口计数以低调灰色「接口丢弃」单独展示。
+          commits = data.get("commits") or []
+          head_short = cur_sha[:7]
+          base_short = (data.get("base_commit") or {}).get("sha", "")[:7]
+          lines = [
+              f"## 相比上一版（`{prev_tag}`）的更新说明",
+              "",
+              f"本版本基于 `{base_short}..{head_short}` 自动生成，**仅包含相对上一版 `{prev_tag}` 的变更**：",
+              "",
+          ]
+          visible = []
+          for c in commits:
+              msg = (c.get("commit") or {}).get("message") or ""
+              title = msg.splitlines()[0].strip() if msg else ""
+              sha = (c.get("sha") or "")[:7]
+              if not title or "[skip ci]" in title:
+                  continue
+              visible.append(f"- `{sha}` {title}")
 
-          ### 3. 延续既有核心特性与修复
-          - 继续包含：Wi-Fi IPv6 WED `smac_id` 与桥接 5 元组源 MAC 根修（内核补丁 `996`）、Web 端保留配置 `sysupgrade` 后台解耦与真实下线重连修复（`flash.js`）、LuCI「Honk → 检查更新」GitHub Releases 动态检测（兼容 prerelease）。
-          RN_EOF
-          sed -i 's/^          //' release_notes.md
+          if visible:
+              lines.extend(visible)
+          else:
+              lines.append(f"- 当前相对 `{prev_tag}` 无新增代码提交（手动触发或流程更新重建）。")
+
+          lines.extend([
+              "",
+              f"**完整对比**：[`{prev_tag}...{new_tag}`](https://github.com/{repo}/compare/{prev_tag}...{cur_sha})",
+          ])
+          print("\n".join(lines))
+          PYEOF
+            fi
+            rm -f "$CMP_JSON"
+          fi
+
+          if [ ! -s release_notes.md ]; then
+            HEAD_TITLE=$(git log -1 --pretty=%s 2>/dev/null || echo "自动化编译发布")
+            printf "## 更新说明（\`%s\`）\n\n- \`%s\` %s\n" "$TAG" "${CUR_SHA:0:7}" "$HEAD_TITLE" > release_notes.md
+          fi
 
       - name: Upload firmware to GitHub Release
         uses: softprops/action-gh-release@v2
