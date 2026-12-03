@@ -122,12 +122,12 @@ if grep -qsw memory /sys/fs/cgroup/cgroup.controllers 2>/dev/null; then
         echo +memory > "$cg/cgroup.subtree_control" 2>/dev/null || true
     done
 fi
-# 对 tailscale 仅施加软内存高水位 (64MiB) 并取消激进 96MiB 硬杀限制，避免高负载 Exit Node 被 OOM Kill
+# 对 tailscale 仅施加软内存高水位 (40MiB) 并取消激进硬杀限制，兼顾低占用与远程接入稳定性
 if [ -d /sys/fs/cgroup/services/tailscale ]; then
-    echo 67108864 > /sys/fs/cgroup/services/tailscale/memory.high 2>/dev/null || true
+    echo 41943040 > /sys/fs/cgroup/services/tailscale/memory.high 2>/dev/null || true
     echo max > /sys/fs/cgroup/services/tailscale/memory.max 2>/dev/null || true
     if [ -d /sys/fs/cgroup/services/tailscale/instance1 ]; then
-        echo 67108864 > /sys/fs/cgroup/services/tailscale/instance1/memory.high 2>/dev/null || true
+        echo 41943040 > /sys/fs/cgroup/services/tailscale/instance1/memory.high 2>/dev/null || true
         echo max > /sys/fs/cgroup/services/tailscale/instance1/memory.max 2>/dev/null || true
     fi
 fi

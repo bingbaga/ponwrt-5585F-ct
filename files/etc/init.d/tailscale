@@ -23,13 +23,13 @@ start_service() {
 
   /usr/sbin/tailscaled --cleanup
 
-  # 在 S80 启动实例前预先逐级开启 cgroup v2 memory 控制器，并设置 64MiB 软水位（不设 memory.max 硬杀线）
+  # 在 S80 启动实例前预先逐级开启 cgroup v2 memory 控制器，并设置 40MiB 软水位（不设 memory.max 硬杀线）
   if grep -qsw memory /sys/fs/cgroup/cgroup.controllers 2>/dev/null; then
     mkdir -p /sys/fs/cgroup/services/tailscale
     for cg in /sys/fs/cgroup /sys/fs/cgroup/services /sys/fs/cgroup/services/tailscale; do
       echo +memory > "$cg/cgroup.subtree_control" 2>/dev/null || true
     done
-    echo 67108864 > /sys/fs/cgroup/services/tailscale/memory.high 2>/dev/null || true
+    echo 41943040 > /sys/fs/cgroup/services/tailscale/memory.high 2>/dev/null || true
     echo max > /sys/fs/cgroup/services/tailscale/memory.max 2>/dev/null || true
   fi
 
@@ -42,8 +42,8 @@ start_service() {
 
   # Disable logging to log.tailscale.com
   procd_append_param env TS_NO_LOGS_NO_SUPPORT=true
-  procd_append_param env GOMEMLIMIT="28MiB"
-  procd_append_param env GOGC="40"
+  procd_append_param env GOMEMLIMIT="18MiB"
+  procd_append_param env GOGC="25"
   procd_append_param env GODEBUG="madvdontneed=1"
 
   # Set the port to listen on for incoming VPN packets.
@@ -62,10 +62,10 @@ start_service() {
 
 service_started() {
   if [ -d /sys/fs/cgroup/services/tailscale ]; then
-    echo 67108864 > /sys/fs/cgroup/services/tailscale/memory.high 2>/dev/null || true
+    echo 41943040 > /sys/fs/cgroup/services/tailscale/memory.high 2>/dev/null || true
     echo max > /sys/fs/cgroup/services/tailscale/memory.max 2>/dev/null || true
     if [ -d /sys/fs/cgroup/services/tailscale/instance1 ]; then
-      echo 67108864 > /sys/fs/cgroup/services/tailscale/instance1/memory.high 2>/dev/null || true
+      echo 41943040 > /sys/fs/cgroup/services/tailscale/instance1/memory.high 2>/dev/null || true
       echo max > /sys/fs/cgroup/services/tailscale/instance1/memory.max 2>/dev/null || true
     fi
   fi
