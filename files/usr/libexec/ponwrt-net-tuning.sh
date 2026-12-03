@@ -89,9 +89,21 @@ done
 for p in $(pgrep airoha-pond 2>/dev/null); do
     echo -1000 > "/proc/$p/oom_score_adj" 2>/dev/null || true
 done
+# 先确保 cgroup v2 memory 控制器已沿 services 层级逐级激活（避免 S95done 早于 S99honk 执行时写 memory.* 报错）
+if grep -qsw memory /sys/fs/cgroup/cgroup.controllers 2>/dev/null; then
+    mkdir -p /sys/fs/cgroup/services/tailscale
+    for cg in /sys/fs/cgroup /sys/fs/cgroup/services /sys/fs/cgroup/services/tailscale; do
+        echo +memory > "$cg/cgroup.subtree_control" 2>/dev/null || true
+    done
+fi
+# 对 tailscale 仅施加软内存高水位 (64MiB) 并取消激进 96MiB 硬杀限制，避免高负载 Exit Node 被 OOM Kill
 if [ -d /sys/fs/cgroup/services/tailscale ]; then
     echo 67108864 > /sys/fs/cgroup/services/tailscale/memory.high 2>/dev/null || true
-    echo 100663296 > /sys/fs/cgroup/services/tailscale/memory.max 2>/dev/null || true
+    echo max > /sys/fs/cgroup/services/tailscale/memory.max 2>/dev/null || true
+    if [ -d /sys/fs/cgroup/services/tailscale/instance1 ]; then
+        echo 67108864 > /sys/fs/cgroup/services/tailscale/instance1/memory.high 2>/dev/null || true
+        echo max > /sys/fs/cgroup/services/tailscale/instance1/memory.max 2>/dev/null || true
+    fi
 fi
 if [ -d /sys/fs/cgroup/services/honk ]; then
     echo 134217728 > /sys/fs/cgroup/services/honk/memory.high 2>/dev/null || true

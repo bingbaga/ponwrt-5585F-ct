@@ -91,6 +91,17 @@ if [ -d "./feeds/luci" ] && [ -f "$TOP_DIR/patches/04-luci-flash-wait-offline-be
     ./scripts/feeds install -p luci -f luci-mod-system
 fi
 
+# 7.2 修复 rtp2httpd init 脚本在未设置可选布尔字段时触发 BusyBox ash "out of range" 警告
+RTP2HTTPD_INIT="./feeds/packages/net/rtp2httpd/files/rtp2httpd.init"
+if [ -f "$RTP2HTTPD_INIT" ] && grep -q '\[ "\$val" -eq "1" \]' "$RTP2HTTPD_INIT"; then
+    echo "--> Patching rtp2httpd init boolean comparisons..."
+    sed -i \
+        -e 's/\[ "\$val" -eq "1" \]/[ "${val:-0}" = "1" ]/' \
+        -e 's/\[ "\$enabled" -eq "1" \]/[ "${enabled:-0}" = "1" ]/' \
+        "$RTP2HTTPD_INIT"
+    ./scripts/feeds install -p packages -f rtp2httpd || true
+fi
+
 # 8. 规避 Airoha 架构下非必要 feed 循环依赖 (如无用的 squeezelite 音频)
 if [ -L "./package/feeds/packages/squeezelite" ]; then
     rm -f "./package/feeds/packages/squeezelite"
