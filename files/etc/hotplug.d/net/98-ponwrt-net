@@ -1,4 +1,10 @@
 #!/bin/sh
 [ "$ACTION" = "add" ] || [ "$ACTION" = "bind" ] || exit 0
-[ -x /usr/libexec/ponwrt-net-tuning.sh ] && [ -n "$DEVICENAME" ] && \
-    /usr/libexec/ponwrt-net-tuning.sh netdev "$DEVICENAME" >/dev/null 2>&1 || true
+[ -x /usr/libexec/ponwrt-net-tuning.sh ] && [ -n "$DEVICENAME" ] || exit 0
+/usr/libexec/ponwrt-net-tuning.sh netdev "$DEVICENAME" >/dev/null 2>&1 || true
+case "$DEVICENAME" in
+    phy*-ap*)
+        # 等待 netifd/hostapd 将无线接口并入 br-lan 后再收敛网桥端口 m2u/hairpin 状态
+        (sleep 2; /usr/libexec/ponwrt-net-tuning.sh netdev "$DEVICENAME") </dev/null >/dev/null 2>&1 &
+        ;;
+esac

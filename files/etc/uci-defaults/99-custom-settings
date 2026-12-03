@@ -48,7 +48,7 @@ commit uhttpd
 UCIEOF
 chmod -x /usr/libexec/rpcd/luci.airoha_npu.bak 2>/dev/null || true
 
-# 1.2b 无线 802.11k/v 漫游、PMKSA 快速重连与低噪日志预置（纯通用参数）
+# 1.2b 无线 802.11k/v 漫游、PMKSA 快速重连、禁用多播转单播（配合禁用 br-lan snooping）与低噪日志预置
 for iface in default_radio0 default_radio1; do
     if uci -q get "wireless.$iface" >/dev/null 2>&1; then
         uci -q set "wireless.$iface.ieee80211k=1"
@@ -57,6 +57,7 @@ for iface in default_radio0 default_radio1; do
         uci -q set "wireless.$iface.disassoc_low_ack=1"
         uci -q set "wireless.$iface.auth_cache=1"
         uci -q set "wireless.$iface.ieee80211w=1"
+        uci -q set "wireless.$iface.multicast_to_unicast=0"
         uci -q set "wireless.$iface.log_level=3"
     fi
 done
@@ -263,6 +264,12 @@ set firewall.ntp_redirect.src_dport='123'
 set firewall.ntp_redirect.target='DNAT'
 commit firewall
 UCIEOF
+fi
+
+# 14. 通告 LAN IPv6 RA Path MTU=1492（匹配 PPPoE 1492，消除 IPv6 UDP/QUIC 分片或 PTB 黑洞；不影响内网 IPv4 1500 MTU）
+if uci -q get dhcp.lan >/dev/null 2>&1; then
+    uci -q set dhcp.lan.ra_mtu='1492'
+    uci -q commit dhcp
 fi
 
 exit 0
