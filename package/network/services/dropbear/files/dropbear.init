@@ -319,6 +319,8 @@ dropbear_instance()
 	if [ -n "${iface}" ] ; then
 		# if ${iface} is non-empty then ${ndev} is non-empty too
 		procd_append_param command -l "${ndev}" -p "${Port}"
+		# 绑定 netdev 以追踪 br-lan 等桥接口重建后的 ifindex 变更，防止 -l 绑死失效接口
+		procd_set_param netdev "${ndev}"
 	else
 		if [ -z "${ipaddrs}" ] ; then
 			procd_append_param command -p "${Port}"
