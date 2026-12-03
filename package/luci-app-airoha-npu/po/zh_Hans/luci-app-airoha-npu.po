@@ -61,8 +61,14 @@ msgstr "NPU 回送 %s"
 msgid "Wi-Fi uplink packets not bound in PPE, delivered to the host by the NPU. Not packet loss."
 msgstr "未命中 PPE 硬件流表的 Wi-Fi 上行包（去本机、DNS、代理接管等），由 NPU 直接交给系统处理，属于正常回送，不是丢包。"
 
-msgid "NPU RX descriptor errors plus Wi-Fi interface drops"
-msgstr "NPU 接收描述符错误与 Wi-Fi 接口丢弃之和"
+msgid "NPU RX descriptor, buffer allocation, or short-frame errors"
+msgstr "NPU 接收描述符、缓冲分配或短帧错误"
+
+msgid "WLAN %s"
+msgstr "接口丢弃 %s"
+
+msgid "Wi-Fi netdev interface drops (e.g. idle interface boot/multicast TX drops), not NPU drops"
+msgstr "Wi-Fi 无线网口自身累计丢弃（如无终端接口开机入桥期间的广播 TX 丢弃），非 NPU 丢包"
 
 msgid "TX"
 msgstr "发送 (TX)"

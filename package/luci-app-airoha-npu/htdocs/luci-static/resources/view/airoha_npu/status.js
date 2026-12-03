@@ -192,11 +192,18 @@ function renderFeDiagram(fe, ti, st) {
 	// CDM4/WDMA + WiFi bands grouped
 	var p7 = ports[7] || { iq: 0, oq: 0, drops: 0 };
 	var wifi = fe.wifi || {};
+	var prevWifiIfaceDrops = window._lastWifiIfaceDrops;
+	var curWifiIfaceDrops = wifi.iface_drops || 0;
+	var wifiIfaceDropping = (prevWifiIfaceDrops !== undefined && curWifiIfaceDrops > prevWifiIfaceDrops);
+	window._lastWifiIfaceDrops = curWifiIfaceDrops;
 	// 98K NPU RX 运行时，P7 计数是未命中 PPE 的 Wi-Fi 上行包由 NPU 回送
-	// Linux 后释放的查表副本，不是丢包；真实丢包由后端单独统计。
+	// Linux 后释放的查表副本，不是丢包；wifi.drops 仅反映 NPU RX 真实错误，
+	// 而无线接口 rx/tx_dropped（如空载接口开机入桥发送的无终端广播）单独以
+	// iface_drops 展示，静态历史值保持灰色，仅在持续增长时标红提示。
 	var p7Stats = wifi.npu_rx_active ? [
 		p7.drops > 0 ? E('span', { 'class': 'airoha-npu-muted', 'title': _('Wi-Fi uplink packets not bound in PPE, delivered to the host by the NPU. Not packet loss.') }, _('NPU to host %s').format(fmtK(p7.drops))) : null,
-		wifi.drops > 0 ? E('span', { 'class': 'airoha-npu-error', 'title': _('NPU RX descriptor errors plus Wi-Fi interface drops') }, _('Drop %s').format(fmtK(wifi.drops))) : null
+		wifi.drops > 0 ? E('span', { 'class': 'airoha-npu-error', 'title': _('NPU RX descriptor, buffer allocation, or short-frame errors') }, _('Drop %s').format(fmtK(wifi.drops))) : null,
+		curWifiIfaceDrops > 0 ? E('span', { 'class': wifiIfaceDropping ? 'airoha-npu-error' : 'airoha-npu-muted', 'title': _('Wi-Fi netdev interface drops (e.g. idle interface boot/multicast TX drops), not NPU drops') }, _('WLAN %s').format(fmtK(curWifiIfaceDrops))) : null
 	] : [
 		p7.drops > 0 ? E('span', { 'class': 'airoha-npu-error' }, _('Drop %s').format(fmtK(p7.drops))) : null
 	];
@@ -205,7 +212,7 @@ function renderFeDiagram(fe, ti, st) {
 			E('span', { 'class': 'airoha-npu-title' }, 'CDM4 / WDMA'),
 			E('span', { 'class': 'airoha-npu-label' }, _('P7 WiFi DMA'))
 		]),
-		E('div', { 'style': 'display:flex;gap:12px;font-size:11px;margin-bottom:8px' }, [
+		E('div', { 'style': 'display:flex;flex-wrap:wrap;gap:12px;font-size:11px;margin-bottom:8px' }, [
 			E('span', { 'class': 'airoha-npu-muted' }, 'IQ '+p7.iq),
 			E('span', { 'class': 'airoha-npu-muted' }, 'OQ '+p7.oq)
 		].concat(p7Stats).filter(Boolean)),

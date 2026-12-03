@@ -194,29 +194,26 @@ jobs:
           echo "release_tag=${TAG}" >> $GITHUB_OUTPUT
           echo "release_name=PonWrt HG5585F & ZN504XG-D 聚合增强固件 [Wi-Fi WED/NPU] (${TAG})" >> $GITHUB_OUTPUT
           cat << 'RN_EOF' > release_notes.md
-          ## 相比上一版（v2026.12.02-1549）的更新说明
+          ## 相比上一版（v2026.12.02-1801）的更新说明
 
           > [!NOTE]
-          > 本版本继续保持 **WED v1 TX + MT7916 98K NPU RX（双核快路径）+ `honk-core`** 全开，并重点落地以下核心修复与功能升级。
-          > 首次从 `v2026.12.02-1549` 或更早版本升级到本版时，因旧固件尚未包含 Web 升级超时与重连修复，建议仍先通过 SSH 执行 `sysupgrade` 命令行刷入本版；升至本版之后再升级后续固件即可正常使用 Web 升级。
+          > 本版本继续保持 **WED v1 TX + MT7916 98K NPU RX（双核快路径）+ `honk` 运行时框架与 LuCI 插件** 全保留，取消固件内置 `honk-core` 二进制以减小固件体积。
+          > **从 `v2026.12.02-1801` 升级提醒**：由于 `1801` 将 `honk-core` 内置在 `/rom` 且未加入升级保留清单，升入本版开机后请在 **LuCI（服务 → Honk → 检查更新）一键安装**或 SSH 执行 `honk-install` 下载最新核心（安装完成后会自动按需拉起已启用的服务，此后后续版本升级均自动保留 `/usr/bin/honk*`）。
 
-          ### 1. 修复直接 PPPoE 拨号下 Wi-Fi IPv6 硬件卸载卡顿（内核补丁 `996`）
-          - **根因**：Airoha AN7581/EN7581 的 IPv6 FOE 表项依赖 `AIROHA_FOE_MAC_SMAC_ID` 改写出口源 MAC。此前无线 WED / NPU 出向分支遗漏设置 `smac_id`（保留 `0xf`），导致 PPPoE WAN → Wi-Fi 下行三层 IPv6 流量把运营商 BRAS 源 MAC 直接发往 Wi-Fi 客户端；同时有线出口在开启 bridge hardware offload 时误将二层桥接 5 元组 IPv6 流的 `smac_id` 覆写为 `port->id`。
-          - **修复**：新增 `airoha_ppe_get_lan_smac_id()` 按已注册 LAN GDM 的 `dev_addr`（匹配 `h_source` 并兼容多 GDM LAN 口板型如 ZN504XG-D `gdm1`/`gdm4`）动态解析 `smac_id`，仅对三层路由流（`!is_bridge && type != PPE_PKT_TYPE_BRIDGE`）改写路由器 LAN SMAC，二层桥接流严格保留 `0xf`；IPv4 路径不受影响。
+          ### 1. 取消固件内置 `honk-core`，保留完整依赖与 LuCI（`honk` 动态核心模式）
+          - **变更内容**：移除 `package/honk` 编译期对 `honk-core` 二进制的打包，固件本身不再内置 ~32 MB 的 `honk-core` 可执行文件，大幅缩减 squashfs 镜像体积。
+          - **完整保留**：保留全部 eBPF/Netfilter 运行时依赖内核模块（`kmod-veth`、`kmod-sched-bpf`、`kmod-nft-queue`、`kmod-nfnetlink-queue`、`bpftool-minimal`、`v2ray-geoip`/`geosite`、`curl`、`ca-bundle`）、`honk.init`、`config.dae`、`honk-install`、`sb-honk`、`luci-app-honk` 与 `luci-lib-daeuniverse`。
+          - **体验与升级完善**：
+            - 恢复 `/lib/upgrade/keep.d/honk`、`sysupgrade.conf` 与 `99-custom-settings` 中的 `/usr/bin/honk`、`/usr/bin/honk-core` 保留规则；
+            - 优化 `/usr/libexec/daeuniverse-pkg` 在核心未安装时明确显示 `not-installed` 并支持通过 LuCI「检查更新」一键下载安装官方最新预发布/正式版（含 SHA-256 校验与原子替换）；
+            - 增强 `/usr/bin/honk-install`：首次在线安装完成后若 `/etc/init.d/honk` 已设为开机自启，则自动启动服务。
 
-          ### 2. 修复 ZN504XG-D 等机型 Web 端保留配置升级失败/中途刷新（`sysupgrade` + LuCI `flash.js`）
-          - **根因**：保留清单中的大体积核心文件在单核 `gzip` 打包下耗时较长；原版 LuCI `flash.js` 写死 5 秒后立刻轮询 `ui.awaitReconnect()` 导致页面提前刷新重连，同时 `rpcd` 默认 30 秒同步 exec 超时可能强杀正在打包或停服务的 `sysupgrade` 子进程，且大内存代理核心未提前释放使 RAM/tmpfs 紧张。
-          - **修复**（完整保留所有用户配置）：
-            - **后台解耦与错误原子上抛**：`/sbin/sysupgrade` 检测到由 `rpcd` 发起真实升级时，自动通过 `start-stop-daemon` 携带原全部参数后台执行并立即返回，脱离 30 秒 exec 超时；异常退出时原子写入 `/tmp/sysupgrade.err`。
-            - **降耗加速**：实际升级前自动停止 `honk` / `sing-box` 并 `sync && drop_caches` 释放内存（保留 `tailscale`/`dropbear`/`uhttpd` 在线）；备份归档改用 `gzip -1` 降低 CPU/耗时。
-            - **等待真下线再重连**：LuCI `flash.js` 改用 `ui.pingDevice` 检测 `uhttpd` 确实被 `stage2` 停止后再调用 `ui.awaitReconnect()`，同时轮询读取 `/tmp/sysupgrade.err`（已补全 `luci-mod-system.json` 只读 ACL）及时呈现失败日志。
+          ### 2. 修复 LuCI 将无线接口开机丢弃混算为「Wi-Fi NPU 丢包」误报（`luci-app-airoha-npu`）
+          - **根因**：此前 `luci.airoha_npu` 的 `getFrameEngine` 将 `npu_rx` 错误与所有 `iw dev` 无线接口的 `rx_dropped + tx_dropped` 直接相加为 `wifi.drops`，导致无在线终端的 2.4G 接口（`phy0-ap0`）刚入桥时产生的 `tx_dropped=2` 无害计数在页面上被标红显示为 NPU 丢包。
+          - **修复**：将真正的 NPU RX 错误（`invalid_desc` / `alloc_fail` / `short_frame`）与无线网口统计拆分为独立的 `drops` 与 `iface_drops`；仅在发生真实 NPU RX 错误或无线接口丢弃持续增长时标红告警，静态历史接口计数以低调灰色「接口丢弃」单独展示。
 
-          ### 3. 固件内置最新 `honk-core v0.1.0-beta.7`（内嵌 `doona 0.1.0-rc.7`）
-          - 固件编译期直接下载并校验 SHA-256 打包内置 `honk-core v0.1.0-beta.7`（禁用 `sstrip` 防止破坏静态 eBPF/UI 资源），无需刷机后手动下载，同时节省约 30 MB `/overlay` 空间与 `sysupgrade` 备份耗时。
-          - 首次从旧版保留配置升级时，自动清理旧 `sysupgrade.conf` 残留的 `/usr/bin/honk-core` 并平滑切换至内置 `beta.7`（保留用户已手动升级到更高版本的情况）。
-
-          ### 4. 修复 LuCI「Honk → 检查更新」无法检出新版与在线升级问题
-          - 改造 `/usr/libexec/daeuniverse-pkg` 与 `/usr/bin/honk-install`，改为动态查询 `daeuniverse/honk` GitHub Releases（兼容 prerelease 预发布版、标准 SemVer 比较与 SHA-256 校验、原子替换二进制），在 LuCI 页面直接显示真实 `honk-core` 版本并支持一键在线升级，同时完整保留 PonWrt 定制的 `honk.init`（PPE 门控联动与 cgroup 内存限流）。
+          ### 3. 延续既有核心特性与修复
+          - 继续包含：Wi-Fi IPv6 WED `smac_id` 与桥接 5 元组源 MAC 根修（内核补丁 `996`）、Web 端保留配置 `sysupgrade` 后台解耦与真实下线重连修复（`flash.js`）、LuCI「Honk → 检查更新」GitHub Releases 动态检测（兼容 prerelease）。
           RN_EOF
           sed -i 's/^          //' release_notes.md
 

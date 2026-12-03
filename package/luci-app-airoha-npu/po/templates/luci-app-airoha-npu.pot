@@ -124,7 +124,15 @@ msgid "Wi-Fi uplink packets not bound in PPE, delivered to the host by the NPU. 
 msgstr ""
 
 #: feeds/luci/applications/luci-app-airoha-npu/htdocs/luci-static/resources/view/airoha_npu/status.js
-msgid "NPU RX descriptor errors plus Wi-Fi interface drops"
+msgid "NPU RX descriptor, buffer allocation, or short-frame errors"
+msgstr ""
+
+#: feeds/luci/applications/luci-app-airoha-npu/htdocs/luci-static/resources/view/airoha_npu/status.js
+msgid "WLAN %s"
+msgstr ""
+
+#: feeds/luci/applications/luci-app-airoha-npu/htdocs/luci-static/resources/view/airoha_npu/status.js
+msgid "Wi-Fi netdev interface drops (e.g. idle interface boot/multicast TX drops), not NPU drops"
 msgstr ""
 
 #: feeds/luci/applications/luci-app-airoha-npu/htdocs/luci-static/resources/view/airoha_npu/status.js:346
