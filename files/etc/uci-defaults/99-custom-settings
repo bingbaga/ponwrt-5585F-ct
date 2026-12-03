@@ -1,9 +1,9 @@
 #!/bin/sh
 
-# 1. 基础网络调优与网桥 IGMP Snooping 启用（避免 IPTV 与 mDNS 组播向 Wi-Fi 空口广播泛洪）
+# 1. 基础网络调优与禁用 br-lan IGMP Snooping（IPTV 已隔离在 br-iptv，防止 mDNS/HomeKit/NDP 组播被 260s 老化剪枝）
 uci -q batch <<'UCIEOF'
 set network.globals.packet_steering='0'
-set network.@device[0].igmp_snooping='1'
+set network.@device[0].igmp_snooping='0'
 set network.wan.sourcefilter='0'
 commit network
 UCIEOF
@@ -156,12 +156,11 @@ fi
 
 # 4. 代理与网络配置目录预置、赋予统一调优与门控脚本权限并清理旧冲突脚本残留
 mkdir -p /etc/honk
-rm -f /etc/hotplug.d/net/99-wifi-affinity /usr/sbin/pin-wifi-cpus.sh /etc/hotplug.d/net/98-pppoe-rps /etc/hotplug.d/net/99-multicast /etc/sysctl.d/98-bt-conntrack.conf /etc/sysctl.d/99-bt-ppe-tuning.conf /etc/sysctl.d/99-custom-net-optimization.conf /etc/sysctl.d/99-memory-optimized.conf /etc/sysctl.d/30-network-buffers.conf /etc/sysctl.d/20-airoha-memory.conf /etc/init.d/mt7916_affinity /etc/rc.d/S99mt7916_affinity 2>/dev/null || true
+rm -f /etc/hotplug.d/net/99-wifi-affinity /usr/sbin/pin-wifi-cpus.sh /etc/hotplug.d/net/98-pppoe-rps /etc/hotplug.d/net/99-multicast /etc/sysctl.d/98-bt-conntrack.conf /etc/sysctl.d/99-bt-ppe-tuning.conf /etc/sysctl.d/99-custom-net-optimization.conf /etc/sysctl.d/99-memory-optimized.conf /etc/sysctl.d/30-network-buffers.conf /etc/sysctl.d/20-airoha-memory.conf /etc/init.d/mt7916_affinity /etc/rc.d/S99mt7916_affinity /etc/hotplug.d/net/50-fw4-bridge-reload 2>/dev/null || true
 if [ -f /etc/crontabs/root ] && grep -q "npu-p7-watchdog.sh" /etc/crontabs/root 2>/dev/null; then
     sed -i '/npu-p7-watchdog\.sh/d' /etc/crontabs/root 2>/dev/null || true
 fi
 chmod +x /usr/libexec/mt7916-cpu-affinity.sh /etc/hotplug.d/net/99-mt7916-cpu-affinity /usr/libexec/ponwrt-net-tuning.sh /usr/libexec/honk-ppe-gate.sh /etc/hotplug.d/net/98-ponwrt-net /etc/hotplug.d/iface/98-ponwrt-tuning 2>/dev/null || true
-chmod +x /etc/hotplug.d/net/50-fw4-bridge-reload 2>/dev/null || true
 chmod +x /etc/hotplug.d/iface/90-ipv6-fix 2>/dev/null || true
 chmod +x /etc/hotplug.d/iface/95-iptv-m3u-ip 2>/dev/null || true
 

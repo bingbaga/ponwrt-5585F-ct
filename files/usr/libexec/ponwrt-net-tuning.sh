@@ -24,15 +24,17 @@ tune_netdev() {
 
     case "$dev" in
         eth0|pon0|lan1|lan2|lan3|lan4)
+            # 恢复有线端口默认 multicast_router=1，避免配合 br-lan snooping 触发硬件组播异常老化
             [ -w "/sys/devices/virtual/net/br-lan/brif/$dev/multicast_router" ] && \
-                echo 2 > "/sys/devices/virtual/net/br-lan/brif/$dev/multicast_router" 2>/dev/null || true
+                echo 1 > "/sys/devices/virtual/net/br-lan/brif/$dev/multicast_router" 2>/dev/null || true
             ;;
         br-lan)
+            # 禁用家用内网桥 IGMP/MLD Snooping 与 Querier（IPTV 已独立隔离在 br-iptv），确保 mDNS (224.0.0.251/ff02::fb) 全端口直通
             echo 0x4000 > /sys/devices/virtual/net/br-lan/bridge/group_fwd_mask 2>/dev/null || true
-            echo 1 > /sys/devices/virtual/net/br-lan/bridge/multicast_snooping 2>/dev/null || true
-            echo 1 > /sys/devices/virtual/net/br-lan/bridge/multicast_querier 2>/dev/null || true
+            echo 0 > /sys/devices/virtual/net/br-lan/bridge/multicast_snooping 2>/dev/null || true
+            echo 0 > /sys/devices/virtual/net/br-lan/bridge/multicast_querier 2>/dev/null || true
             for eth_port in /sys/devices/virtual/net/br-lan/brif/lan* /sys/devices/virtual/net/br-lan/brif/eth*; do
-                [ -w "$eth_port/multicast_router" ] && echo 2 > "$eth_port/multicast_router" 2>/dev/null || true
+                [ -w "$eth_port/multicast_router" ] && echo 1 > "$eth_port/multicast_router" 2>/dev/null || true
             done
             ;;
         tailscale0)
