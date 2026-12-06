@@ -1,13 +1,12 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: PonWrt Maintainer <noreply@ponwrt.local>
 Date: Thu, 3 Dec 2026 18:50:00 +0800
-Subject: [PATCH] firewall4: keep bridge flowtable wired-only and bypass mDNS/link-local control traffic
+Subject: [PATCH] firewall4: include Wi-Fi APs in bridge flowtable and bypass mDNS/link-local control traffic
 
-1. Exclude wireless VAP interfaces (phy80211/wireless), br-iptv bridge ports,
-   L3 TUN devices, and pon* interfaces from bridge flowtable fb so Wi-Fi <->
-   LAN traffic (AirPlay/HomeKit/mDNS/HAP) is not hijacked into L2 PPE
-   offload while preserving wired 2.5G/GbE port hardware offloading.
-2. Bypass broadcast, multicast, IPv6 link-local (fe80::/10), and LAN
+1. Exclude br-iptv bridge ports, L3 TUN devices, and pon* interfaces from
+   bridge flowtable fb while allowing Wi-Fi AP interfaces (phy*-ap*) back into
+   flowtable fb so Wi-Fi <-> LAN traffic enjoys PPE/WED/NPU hardware offload.
+2. Keep bypassing broadcast, multicast, IPv6 link-local (fe80::/10), and LAN
    discovery/timing ports (319, 320, 1900, 3702, 5353) before flow offload @fb.
 
 ---
@@ -29,7 +28,7 @@ Subject: [PATCH] firewall4: keep bridge flowtable wired-only and bypass mDNS/lin
  }
 --- a/root/usr/share/ucode/fw4.uc
 +++ b/root/usr/share/ucode/fw4.uc
-@@ -664,15 +664,23 @@ return {
+@@ -664,15 +664,21 @@ return {
  		let entry;
  
  		if (dir) {
@@ -40,9 +39,7 @@ Subject: [PATCH] firewall4: keep bridge flowtable wired-only and bypass mDNS/lin
 +			while ((entry = dir.read()) != null) {
 +				if (!fs.access(`/sys/class/net/${entry}/brport`))
 +					continue;
-+				// 仅纳入普通有线 LAN 网桥口，跳过无线 AP 接口与 br-iptv 等专用透传网桥
-+				if (fs.access(`/sys/class/net/${entry}/phy80211`) || fs.access(`/sys/class/net/${entry}/wireless`))
-+					continue;
++				// 跳过 br-iptv 等专用透传网桥，允许普通 LAN 有线口与无线 AP 接口进入硬件流表
 +				let br_link = fs.readlink(`/sys/class/net/${entry}/brport/bridge`) || "";
 +				if (match(br_link, /(^|\/)br-iptv$/))
 +					continue;

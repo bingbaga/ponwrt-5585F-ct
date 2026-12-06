@@ -33,6 +33,12 @@ trap 'rm -f "$calfile"' EXIT
 dd if="/dev/$volume" of="$calfile" bs=4096 skip=1 count=1 2>/dev/null || exit 1
 [ "$(wc -c < "$calfile")" -eq 4096 ] || exit 1
 [ "$(hexdump -v -n 2 -e '1/1 "%02x"' "$calfile")" = "1679" ] || exit 1
+eep_mac=$(hexdump -v -s 4 -n 6 -e '1/1 "%02x"' "$calfile" 2>/dev/null)
+case "$eep_mac" in
+	000000000000|ffffffffffff|000c43266000)
+		logger -t mt7916-eeprom -p daemon.warn "warning: factory EEPROM MAC ($eep_mac) looks like a blank or template image; RF calibration may be missing"
+		;;
+esac
 mv "$calfile" "/lib/firmware/mt7916-an-eeprom.bin"
 mkdir -p /lib/firmware/mediatek
 ln -sf /lib/firmware/mt7916-an-eeprom.bin /lib/firmware/mediatek/mt7916_eeprom.bin

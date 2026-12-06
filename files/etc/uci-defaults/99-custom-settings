@@ -53,15 +53,15 @@ fi
 uci -q commit uhttpd
 chmod -x /usr/libexec/rpcd/luci.airoha_npu.bak 2>/dev/null || true
 
-# 1.2b 无线 802.11k/v 漫游、PMKSA 快速重连、禁用多播转单播（配合禁用 br-lan snooping）与低噪日志预置
+# 1.2b 收敛无线默认稳定性与兼容性参数（关闭 11k/11v 强漫游、关闭 disassoc_low_ack/PMF/auth_cache 防误踢与异构 AP 冲突，仅禁用多播转单播并降噪日志）
 for iface in default_radio0 default_radio1; do
     if uci -q get "wireless.$iface" >/dev/null 2>&1; then
-        uci -q set "wireless.$iface.ieee80211k=1"
-        uci -q set "wireless.$iface.bss_transition=1"
-        uci -q set "wireless.$iface.ieee80211v=1"
-        uci -q set "wireless.$iface.disassoc_low_ack=1"
-        uci -q set "wireless.$iface.auth_cache=1"
-        uci -q set "wireless.$iface.ieee80211w=1"
+        uci -q set "wireless.$iface.ieee80211k=0"
+        uci -q set "wireless.$iface.bss_transition=0"
+        uci -q set "wireless.$iface.ieee80211v=0"
+        uci -q set "wireless.$iface.disassoc_low_ack=0"
+        uci -q set "wireless.$iface.auth_cache=0"
+        uci -q set "wireless.$iface.ieee80211w=0"
         uci -q set "wireless.$iface.multicast_to_unicast=0"
         uci -q set "wireless.$iface.log_level=3"
     fi
@@ -162,11 +162,11 @@ fi
 
 # 4. 代理与网络配置目录预置、赋予统一调优与门控脚本权限并清理旧冲突脚本残留
 mkdir -p /etc/honk
-rm -f /etc/hotplug.d/net/99-wifi-affinity /usr/sbin/pin-wifi-cpus.sh /etc/hotplug.d/net/98-pppoe-rps /etc/hotplug.d/net/99-multicast /etc/sysctl.d/98-bt-conntrack.conf /etc/sysctl.d/99-bt-ppe-tuning.conf /etc/sysctl.d/99-custom-net-optimization.conf /etc/sysctl.d/99-memory-optimized.conf /etc/sysctl.d/30-network-buffers.conf /etc/sysctl.d/20-airoha-memory.conf /etc/init.d/mt7916_affinity /etc/rc.d/S99mt7916_affinity /etc/hotplug.d/net/50-fw4-bridge-reload 2>/dev/null || true
+rm -f /etc/hotplug.d/net/99-wifi-affinity /usr/sbin/pin-wifi-cpus.sh /etc/hotplug.d/net/98-pppoe-rps /etc/hotplug.d/net/99-multicast /etc/sysctl.d/98-bt-conntrack.conf /etc/sysctl.d/99-bt-ppe-tuning.conf /etc/sysctl.d/99-custom-net-optimization.conf /etc/sysctl.d/99-memory-optimized.conf /etc/sysctl.d/30-network-buffers.conf /etc/sysctl.d/20-airoha-memory.conf /etc/init.d/mt7916_affinity /etc/rc.d/S99mt7916_affinity 2>/dev/null || true
 if [ -f /etc/crontabs/root ] && grep -q "npu-p7-watchdog.sh" /etc/crontabs/root 2>/dev/null; then
     sed -i '/npu-p7-watchdog\.sh/d' /etc/crontabs/root 2>/dev/null || true
 fi
-chmod +x /usr/libexec/mt7916-cpu-affinity.sh /etc/hotplug.d/net/99-mt7916-cpu-affinity /usr/libexec/ponwrt-net-tuning.sh /usr/libexec/honk-ppe-gate.sh /etc/hotplug.d/net/98-ponwrt-net /etc/hotplug.d/iface/98-ponwrt-tuning 2>/dev/null || true
+chmod +x /usr/libexec/mt7916-cpu-affinity.sh /etc/hotplug.d/net/99-mt7916-cpu-affinity /etc/hotplug.d/net/50-fw4-bridge-reload /usr/libexec/ponwrt-net-tuning.sh /usr/libexec/honk-ppe-gate.sh /etc/hotplug.d/net/98-ponwrt-net /etc/hotplug.d/iface/98-ponwrt-tuning 2>/dev/null || true
 chmod +x /etc/hotplug.d/iface/90-ipv6-fix 2>/dev/null || true
 chmod +x /etc/hotplug.d/iface/95-iptv-m3u-ip 2>/dev/null || true
 
