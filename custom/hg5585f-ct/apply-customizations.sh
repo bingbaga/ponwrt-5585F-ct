@@ -135,6 +135,10 @@ assert_config 'CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_fiberhome_hg5585f-ct=y'
 assert_config 'CONFIG_PACKAGE_kmod-nft-tproxy=y'
 assert_config 'CONFIG_PACKAGE_luci-app-airoha-npu=y'
 for pkg in tailscale luci-app-tailscale-community luci-theme-vantage luci-app-vantage luci-app-cpufreq cpufreq luci-app-ttyd ttyd; do
+    disable_pkg "$pkg"
+done
+
+for pkg in tailscale luci-app-tailscale-community luci-theme-vantage luci-app-vantage luci-app-cpufreq cpufreq luci-app-ttyd ttyd; do
     assert_disabled "$pkg"
 done
 grep -q 'LUCI_URL:=https://github.com/Enceka/luci-app-airoha-npu' package/luci-app-airoha-npu/Makefile || die "plugin replacement failed"
