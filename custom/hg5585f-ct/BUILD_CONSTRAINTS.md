@@ -60,6 +60,8 @@ git reset --hard origin/master
 
 10. 构建日志 05-build.log 只记录顶层和并行阶段的摘要；最终成功以 bin/targets/airoha/an7581 下的 HG5585F-CT 产物、manifest 与 06-verification.log 为准。
 
+11. 刷入本机编译成品时必须保留配置：先备份 `/etc/backup.tar.gz` 与目标设备当前配置，再使用带保留配置语义的 sysupgrade 参数刷入；禁止使用会清除配置的默认覆盖方式。刷机前必须确认目标设备型号与 HG5585F-CT 固件匹配。
+
 ## 5. 定制内容
 
 - 将原版 package/luci-app-airoha-npu 替换为 https://github.com/Enceka/luci-app-airoha-npu 的 main 分支。替换发生在构建工作副本，并固定记录 commit。
