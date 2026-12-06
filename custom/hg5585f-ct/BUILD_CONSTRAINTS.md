@@ -54,6 +54,8 @@ git reset --hard origin/master
 6. 目标设备只保留 fiberhome_hg5585f-ct。最终固件从 bin/targets/airoha/an7581/ 中选取 HG5585F-CT 的 sysupgrade、recovery 与 manifest 文件，不打包其他机型。
 7. 后置脚本可以删除构建工作副本中其他设备的 CONFIG_TARGET_DEVICE_*=y 配置，避免编译无关机型，但不得修改仓库内 configs/an7581.config。
 
+8. 已知上游 feeds 中存在 qt5base 与 fwknopd 的 Kconfig 递归依赖告警；它们与 HG5585F-CT 定制无关，make defconfig 仍会生成配置，构建日志必须保留这些告警，不为此修改上游源码。
+
 ## 5. 定制内容
 
 - 将原版 package/luci-app-airoha-npu 替换为 https://github.com/Enceka/luci-app-airoha-npu 的 main 分支。替换发生在构建工作副本，并固定记录 commit。
