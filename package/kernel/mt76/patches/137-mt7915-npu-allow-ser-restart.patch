@@ -11,7 +11,10 @@ Fix SER / full reset lifecycle with Airoha 98K NPU:
 2. Re-program NPU RX rings on mt7915_dma_reset() via mt7915_npu_rx_reset()
    instead of returning -EOPNOTSUPP, freeing stale 98K np_skb buffers and
    re-syncing MT7916 WFDMA RX descriptors after wfsys_reset().
-3. Restore WLAN_FUNC_SET_WAIT_IS_FORCE_TO_CPU=0 and priv->direct=true in
+3. During L2 full reset (force=true), stop and reset WED before calling
+   mt7915_wfsys_reset() and wait briefly for in-flight 98K NPU PCIe reads
+   to drain, preventing PCIe AER Completion Timeout (CmpltTO) on MT7916 reset.
+4. Restore WLAN_FUNC_SET_WAIT_IS_FORCE_TO_CPU=0 and priv->direct=true in
    mt7915_npu_start(), and call mt7915_npu_stop()/mt7915_npu_start() at the
    proper points in L1 SER (mt7915_mac_reset_work) and L2 full reset
    (mt7915_mac_restart) after MCU firmware reload completes.
@@ -19,22 +22,29 @@ Fix SER / full reset lifecycle with Airoha 98K NPU:
 ---
 --- a/mt7915/dma.c
 +++ b/mt7915/dma.c
-@@ -257,14 +257,7 @@
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause-Clear
+ /* Copyright (C) 2020 MediaTek Inc. */
+ 
++#include <linux/delay.h>
+ #include "mt7915.h"
+ #include "../dma.h"
+ #include "mac.h"
+@@ -257,13 +258,6 @@
  	struct mt76_dev *mdev = &dev->mt76;
  	u32 hif1_ofs = 0;
  	u32 irq_mask;
 -	int err;
- 
+-
 -	if (test_bit(MT76_STATE_INITIALIZED, &dev->mphy.state)) {
 -		err = mt7915_npu_start(dev);
 -		if (err)
 -			return err;
 -	}
--
+ 
  	if (dev->hif2)
  		hif1_ofs = MT_WFDMA0_PCIE1(0) - MT_WFDMA0(0);
- 
-@@ -650,7 +643,9 @@
+@@ -650,7 +644,9 @@
  
  	if (mt7915_npu_active(dev)) {
  		err = mt7915_npu_stop(dev);
@@ -45,7 +55,32 @@ Fix SER / full reset lifecycle with Airoha 98K NPU:
  	}
  
  	/* clean up hw queues */
-@@ -698,6 +693,13 @@
+@@ -666,13 +662,19 @@
+ 	mt76_for_each_q_rx(&dev->mt76, i)
+ 		mt76_queue_rx_cleanup(dev, &dev->mt76.q_rx[i]);
+ 
+-	/* reset wfsys */
+-	if (force)
+-		mt7915_wfsys_reset(dev);
+-
+-	if (mtk_wed_device_active(wed))
++	if (mtk_wed_device_active(wed)) {
++		if (force)
++			mtk_wed_device_stop(wed);
+ 		mtk_wed_device_dma_reset(wed);
++	}
+ 
++	/* reset wfsys */
++	if (force) {
++		if (mt7915_npu_active(dev))
++			usleep_range(2000, 3000);
++		mt7915_wfsys_reset(dev);
++	}
++
+ 	mt7915_dma_disable(dev, force);
+ 	mt76_wed_dma_reset(&dev->mt76);
+ 
+@@ -698,6 +700,13 @@
  	mt76_for_each_q_rx(&dev->mt76, i)
  		mt76_queue_rx_reset(dev, i);
  

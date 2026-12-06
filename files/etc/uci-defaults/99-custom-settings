@@ -52,7 +52,10 @@ if [ -f /lib/libustream-ssl.so ] && { [ -x /usr/sbin/px5g ] || [ -x /usr/bin/ope
     uci -q add_list uhttpd.main.listen_https='[::]:443'
 fi
 uci -q commit uhttpd
-[ -x /etc/init.d/maofan-collector ] && /etc/init.d/maofan-collector enable 2>/dev/null || true
+if [ -f /etc/init.d/maofan-collector ]; then
+    chmod 0755 /etc/init.d/maofan-collector 2>/dev/null || true
+    /etc/init.d/maofan-collector enable 2>/dev/null || true
+fi
 chmod -x /usr/libexec/rpcd/luci.airoha_npu.bak 2>/dev/null || true
 
 # 1.2b 收敛无线默认稳定性与兼容性参数（关闭 11k/11v 强漫游、关闭 disassoc_low_ack/PMF/auth_cache 防误踢与异构 AP 冲突，仅禁用多播转单播并降噪日志）

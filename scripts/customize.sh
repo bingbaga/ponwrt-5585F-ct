@@ -50,6 +50,10 @@ if [ ! -d "./package/maofan-data" ] || [ ! -d "./package/luci-theme-maofan" ] ||
         rm -rf "./package/$pkg"
         cp -a "$tmp_maofan/maofan/packages/$pkg" "./package/$pkg"
     done
+    chmod 0755 ./package/maofan-data/root/etc/init.d/maofan-collector \
+        ./package/maofan-data/root/usr/libexec/maofan-run \
+        ./package/maofan-data/root/usr/libexec/rpcd/maofan 2>/dev/null || true
+    chmod 0755 ./package/luci-theme-maofan/root/etc/uci-defaults/* 2>/dev/null || true
     rm -rf "$tmp_maofan"
     rm -f ./tmp/.packageinfo ./tmp/.config-package.in 2>/dev/null || true
 fi
