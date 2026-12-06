@@ -56,6 +56,8 @@ git reset --hard origin/master
 
 8. 已知上游 feeds 中存在 qt5base 与 fwknopd 的 Kconfig 递归依赖告警；它们与 HG5585F-CT 定制无关，make defconfig 仍会生成配置，构建日志必须保留这些告警，不为此修改上游源码。
 
+9. CCS 容器以 root 运行，GNU tar 的 configure 需要 FORCE_UNSAFE_CONFIGURE=1；该变量只作用于构建容器环境，不修改上游 Makefile。
+
 ## 5. 定制内容
 
 - 将原版 package/luci-app-airoha-npu 替换为 https://github.com/Enceka/luci-app-airoha-npu 的 main 分支。替换发生在构建工作副本，并固定记录 commit。
