@@ -36,6 +36,24 @@ if [ ! -d "./package/luci-theme-footstrap" ]; then
     rm -rf "$tmp_theme"
 fi
 
+# 3.1 集成 MaoFan（猫点饭）主题与仪表盘 (maofan-data + luci-theme-maofan + luci-app-maofan)
+if [ ! -d "./package/maofan-data" ] || [ ! -d "./package/luci-theme-maofan" ] || [ ! -d "./package/luci-app-maofan" ]; then
+    echo "--> Importing huladabang/luci-theme-maofan packages..."
+    tmp_maofan="$(mktemp -d)"
+    git clone --depth 1 https://github.com/huladabang/luci-theme-maofan.git "$tmp_maofan/maofan"
+    for pkg in maofan-data luci-theme-maofan luci-app-maofan; do
+        if [ ! -f "$tmp_maofan/maofan/packages/$pkg/Makefile" ]; then
+            echo "Error: missing packages/$pkg in luci-theme-maofan" >&2
+            rm -rf "$tmp_maofan"
+            exit 1
+        fi
+        rm -rf "./package/$pkg"
+        cp -a "$tmp_maofan/maofan/packages/$pkg" "./package/$pkg"
+    done
+    rm -rf "$tmp_maofan"
+    rm -f ./tmp/.packageinfo ./tmp/.config-package.in 2>/dev/null || true
+fi
+
 # 4. 集成 Kahen 精华：自动连接 autocore 温度检测至 LuCI 状态界面
 if [ -f "./scripts/integrate-temperature.py" ]; then
     echo "--> Running temperature integration..."
@@ -48,6 +66,14 @@ if [ -d "./feeds/pon_drivers" ] && [ -f "$TOP_DIR/patches/01-pon-drivers-epon-la
     echo "--> Applying EN7572 burst laser latch recovery patch to pon_drivers..."
     (cd feeds/pon_drivers && git apply --check "$TOP_DIR/patches/01-pon-drivers-epon-laser-recovery.patch" 2>/dev/null && git apply "$TOP_DIR/patches/01-pon-drivers-epon-laser-recovery.patch") || true
     ./scripts/feeds install -p pon_drivers -f || true
+fi
+
+if [ -d "./feeds/pon_drivers" ] && [ -f "$TOP_DIR/patches/05-pon-drivers-xgpon-rx-mbi-recovery.patch" ]; then
+    if ! grep -q "xgpon_rx_overrun_recovery" "./feeds/pon_drivers/airoha-xpon/src/airoha-xpon-xgpon.c" 2>/dev/null; then
+        echo "--> Applying XG-PON O5 RX MBI FIFO overrun recovery patch to pon_drivers..."
+        (cd feeds/pon_drivers && git apply --check "$TOP_DIR/patches/05-pon-drivers-xgpon-rx-mbi-recovery.patch" && git apply "$TOP_DIR/patches/05-pon-drivers-xgpon-rx-mbi-recovery.patch")
+    fi
+    ./scripts/feeds install -p pon_drivers -f
 fi
 
 if [ -d "./feeds/pon_userspace" ] && [ -f "$TOP_DIR/patches/02-pon-userspace-loid-padding-wire-view.patch" ]; then

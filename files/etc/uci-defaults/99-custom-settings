@@ -38,10 +38,11 @@ if ! uci -q get firewall.@zone[1].network | grep -qw 'wan_6'; then
 fi
 uci -q commit firewall
 
-# 1.2 预置 LuCI 默认主题为 Vantage 主题、提升 uhttpd 并发，并按需启用 HTTPS 监听（保持非强制跳转以兼容自定义 HTTP 端口）
+# 1.2 预置 LuCI 默认主题为 Maofan（保留 Vantage 可选）、提升 uhttpd 并发，并按需启用 HTTPS 监听（保持非强制跳转以兼容自定义 HTTP 端口）
 uci -q batch <<'UCIEOF'
 set luci.themes.Vantage='/luci-static/vantage'
-set luci.main.mediaurlbase='/luci-static/vantage'
+set luci.themes.Maofan='/luci-static/maofan'
+set luci.main.mediaurlbase='/luci-static/maofan'
 commit luci
 set uhttpd.main.max_requests='16'
 set uhttpd.main.redirect_https='0'
@@ -51,6 +52,7 @@ if [ -f /lib/libustream-ssl.so ] && { [ -x /usr/sbin/px5g ] || [ -x /usr/bin/ope
     uci -q add_list uhttpd.main.listen_https='[::]:443'
 fi
 uci -q commit uhttpd
+[ -x /etc/init.d/maofan-collector ] && /etc/init.d/maofan-collector enable 2>/dev/null || true
 chmod -x /usr/libexec/rpcd/luci.airoha_npu.bak 2>/dev/null || true
 
 # 1.2b 收敛无线默认稳定性与兼容性参数（关闭 11k/11v 强漫游、关闭 disassoc_low_ack/PMF/auth_cache 防误踢与异构 AP 冲突，仅禁用多播转单播并降噪日志）
