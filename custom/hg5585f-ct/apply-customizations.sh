@@ -48,7 +48,8 @@ printf '%s\n' 'CONFIG_TARGET_DEVICE_PACKAGES_airoha_an7581_DEVICE_fiberhome_hg55
 if [ ! -d .git ]; then
     die "build root is not a Git checkout; refusing to modify package sources"
 fi
-npu_clone=$(mktemp -d /data/tmp/ponwrt-hg5585f-ct/npu-clone.XXXXXX)
+mkdir -p "${TMPDIR:-/data/tmp}/ponwrt-hg5585f-ct"
+npu_clone=$(mktemp -d "${TMPDIR:-/data/tmp}/ponwrt-hg5585f-ct/npu-clone.XXXXXX")
 git clone --no-checkout "$NPU_REPO" "$npu_clone"
 git -C "$npu_clone" checkout --detach "$NPU_COMMIT"
 [ -f "$npu_clone/Makefile" ] || die "Enceka NPU Makefile not found"
