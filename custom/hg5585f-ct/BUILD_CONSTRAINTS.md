@@ -58,6 +58,8 @@ git reset --hard origin/master
 
 9. CCS 容器以 root 运行，GNU tar 的 configure 需要 FORCE_UNSAFE_CONFIGURE=1；该变量只作用于构建容器环境，不修改上游 Makefile。
 
+10. 构建日志 05-build.log 只记录顶层和并行阶段的摘要；最终成功以 bin/targets/airoha/an7581 下的 HG5585F-CT 产物、manifest 与 06-verification.log 为准。
+
 ## 5. 定制内容
 
 - 将原版 package/luci-app-airoha-npu 替换为 https://github.com/Enceka/luci-app-airoha-npu 的 main 分支。替换发生在构建工作副本，并固定记录 commit。
