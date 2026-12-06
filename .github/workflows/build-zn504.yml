@@ -1,4 +1,4 @@
-name: Build PonWrt (ZN504XG-D & HG5585F)
+name: Build PonWrt (AN7581 All PON Models)
 
 on:
   workflow_dispatch:
@@ -41,7 +41,7 @@ env:
 
 jobs:
   build:
-    name: Build ZN504XG-D & HG5585F
+    name: Build AN7581 All PON Models
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:
@@ -123,7 +123,7 @@ jobs:
           echo "1" > ./tmp/.build
           echo "restored build cache: ${{ steps.cache-restore.outputs.cache-matched-key }}"
 
-      - name: Configure for ZN504XG-D
+      - name: Configure AN7581 targets
         run: |
           ./scripts/kconfig.pl + \
             configs/an7581.config \
@@ -169,11 +169,14 @@ jobs:
       - name: Organize output files
         run: |
           mkdir -p output
-          find bin/targets/airoha/an7581/ -type f \( -name "*zn504*" -o -name "*hg5585f-ct*" -o -name "*hg5585f-cu*" \) ! -name "*usb-sfp*" \( -name "*sysupgrade.itb" -o -name "*recovery.itb" -o -name "*manifest" \) -exec cp {} output/ \;
+          find bin/targets/airoha/an7581/ -maxdepth 1 -type f \
+            \( -name "*-sysupgrade.itb" -o -name "*-recovery.itb" -o -name "*.manifest" \) \
+            -exec cp {} output/ \;
           cd output
-          for file in $(ls * 2>/dev/null); do
+          for file in *; do
             [ -f "$file" ] && sha256sum "$file" > "${file}.sha256"
           done
+          sha256sum *.itb *.manifest 2>/dev/null > sha256sums.txt || true
           echo "=== Generated Firmware Artifacts ==="
           ls -lh
           echo "FIRMWARE_DIR=$PWD" >> $GITHUB_ENV
@@ -181,7 +184,7 @@ jobs:
       - name: Upload Firmware Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: PonWrt-ZN504-HG5585F-enhanced-firmware
+          name: PonWrt-AN7581-PON-enhanced-firmware
           path: output/*
           retention-days: 14
 
@@ -196,7 +199,7 @@ jobs:
           TS=$(date +'%Y.%m.%d-%H%M')
           TAG="v${TS}"
           echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "release_name=PonWrt HG5585F & ZN504XG-D 聚合增强固件 [Wi-Fi WED/NPU] (${TAG})" >> "$GITHUB_OUTPUT"
+          echo "release_name=PonWrt AN7581 全型号 PON 聚合增强固件 [Wi-Fi WED/NPU] (${TAG})" >> "$GITHUB_OUTPUT"
 
           PREV_TAG=$(gh api "repos/${GH_REPO}/releases/latest" --jq '.tag_name' 2>/dev/null || true)
           if [ -n "$PREV_TAG" ]; then

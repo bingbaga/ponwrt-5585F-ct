@@ -14,7 +14,10 @@ Fix SER / full reset lifecycle with Airoha 98K NPU:
 3. During L2 full reset (force=true), stop and reset WED before calling
    mt7915_wfsys_reset() and wait briefly for in-flight 98K NPU PCIe reads
    to drain, preventing PCIe AER Completion Timeout (CmpltTO) on MT7916 reset.
-4. Restore WLAN_FUNC_SET_WAIT_IS_FORCE_TO_CPU=0 and priv->direct=true in
+4. After mt7915_wfsys_reset(), restore MT_WFDMA_HOST_CONFIG_WED and
+   MT_WFDMA_WED_RING_CONTROL before mt76_wed_dma_reset() so MT7916 WFDMA
+   re-binds WED shadow rings TX18/TX19/RX2 instead of leaving dma_idx=0.
+5. Restore WLAN_FUNC_SET_WAIT_IS_FORCE_TO_CPU=0 and priv->direct=true in
    mt7915_npu_start(), and call mt7915_npu_stop()/mt7915_npu_start() at the
    proper points in L1 SER (mt7915_mac_reset_work) and L2 full reset
    (mt7915_mac_restart) after MCU firmware reload completes.
@@ -55,7 +58,7 @@ Fix SER / full reset lifecycle with Airoha 98K NPU:
  	}
  
  	/* clean up hw queues */
-@@ -666,13 +662,19 @@
+@@ -666,13 +662,32 @@
  	mt76_for_each_q_rx(&dev->mt76, i)
  		mt76_queue_rx_cleanup(dev, &dev->mt76.q_rx[i]);
  
@@ -78,9 +81,22 @@ Fix SER / full reset lifecycle with Airoha 98K NPU:
 +	}
 +
  	mt7915_dma_disable(dev, force);
++
++	if (mtk_wed_device_active(wed) && !is_mt798x(&dev->mt76)) {
++		u8 wed_control_rx1 = is_mt7915(&dev->mt76) ? 1 : 2;
++
++		mt76_set(dev, MT_WFDMA_HOST_CONFIG,
++			 MT_WFDMA_HOST_CONFIG_WED);
++		mt76_wr(dev, MT_WFDMA_WED_RING_CONTROL,
++			FIELD_PREP(MT_WFDMA_WED_RING_CONTROL_TX0, 18) |
++			FIELD_PREP(MT_WFDMA_WED_RING_CONTROL_TX1, 19) |
++			FIELD_PREP(MT_WFDMA_WED_RING_CONTROL_RX1,
++				   wed_control_rx1));
++	}
++
  	mt76_wed_dma_reset(&dev->mt76);
  
-@@ -698,6 +700,13 @@
+@@ -698,6 +713,13 @@
  	mt76_for_each_q_rx(&dev->mt76, i)
  		mt76_queue_rx_reset(dev, i);
  
