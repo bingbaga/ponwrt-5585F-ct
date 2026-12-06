@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD_ROOT=${1:-$(pwd)}
+PATCH_FILE="$SCRIPT_DIR/config-patches/hg5585f-ct.config"
+NPU_REPO=https://github.com/Enceka/luci-app-airoha-npu
+NPU_COMMIT=${NPU_COMMIT:-5b8bc1fdc2b0ae03ebe6769a7eab6605b9d30389}
+
+die() { echo "error: $*" >&2; exit 1; }
+log() { echo "[hg5585f-ct] $*"; }
+
+for required in configs/an7581.config configs/release.config scripts/kconfig.pl; do
+    [ -f "$BUILD_ROOT/$required" ] || die "missing $required under $BUILD_ROOT"
+done
+[ -f "$PATCH_FILE" ] || die "missing patch file $PATCH_FILE"
+
+cd "$BUILD_ROOT"
+log "building in $PWD"
+
+./scripts/kconfig.pl + configs/an7581.config configs/release.config > .config
+sed -i '/^CONFIG_KERNEL_DEBUG_INFO_REDUCED=/d' .config
+cat >> .config <<'KCONFIG_EOF'
+CONFIG_KERNEL_DEBUG_INFO=y
+# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set
+CONFIG_KERNEL_DEBUG_INFO_BTF=y
+CONFIG_KERNEL_DEBUG_INFO_BTF_MODULES=y
+CONFIG_KERNEL_MODULE_ALLOW_BTF_MISMATCH=y
+CONFIG_KERNEL_KPROBES=y
+CONFIG_KERNEL_BPF_EVENTS=y
+CONFIG_DEVEL=y
+CONFIG_CCACHE=y
+KCONFIG_EOF
+
+while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+        ''|'#'*) continue ;;
+    esac
+    key=${line%%=*}
+    sed -i "/^#\?${key}=/d" .config
+    printf "%s\n" "$line" >> .config
+done < "$PATCH_FILE"
+
+sed -i '/^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_/s/=y$/=n/' .config
+sed -i 's/^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_fiberhome_hg5585f-ct=n$/CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_fiberhome_hg5585f-ct=y/' .config
+printf '%s\n' 'CONFIG_TARGET_DEVICE_PACKAGES_airoha_an7581_DEVICE_fiberhome_hg5585f-ct=""' >> .config
+
+if [ ! -d .git ]; then
+    die "build root is not a Git checkout; refusing to modify package sources"
+fi
+npu_clone=$(mktemp -d /data/tmp/ponwrt-hg5585f-ct/npu-clone.XXXXXX)
+git clone --no-checkout "$NPU_REPO" "$npu_clone"
+git -C "$npu_clone" checkout --detach "$NPU_COMMIT"
+[ -f "$npu_clone/Makefile" ] || die "Enceka NPU Makefile not found"
+grep -q 'LUCI_NAME:=luci-app-airoha-npu' "$npu_clone/Makefile" || die "unexpected Enceka NPU Makefile"
+rm -rf package/luci-app-airoha-npu
+mkdir -p package/luci-app-airoha-npu
+cp -a "$npu_clone"/. package/luci-app-airoha-npu/
+rm -rf -- "$npu_clone"
+printf "%s\n" "$NPU_COMMIT" > package/luci-app-airoha-npu/.hg5585f-source-commit
+log "installed Enceka luci-app-airoha-npu at $NPU_COMMIT"
+
+for path in \
+    files/etc/init.d/tailscale \
+    files/etc/config/vantage \
+    files/etc/config/vantage_theme \
+    files/etc/hotplug.d/iface/98-ponwrt-tuning \
+    files/etc/sysupgrade.conf \
+    files/etc/uci-defaults/99-custom-settings \
+    files/usr/libexec/ponwrt-net-tuning.sh \
+    files/usr/share/luci/menu.d/luci-app-vantage.json \
+    files/usr/share/rpcd/acl.d/luci-app-vantage.json \
+    files/usr/share/rpcd/acl.d/luci-theme-vantage.json \
+    files/usr/share/rpcd/ucode/luci.vantage \
+    files/usr/share/ucode/luci/template/themes/vantage \
+    files/www/luci-static/resources/view/vantage \
+    files/www/luci-static/resources/vantage \
+    files/www/luci-static/resources/menu-vantage.js \
+    files/www/luci-static/vantage; do
+    rm -rf -- "$path"
+done
+mkdir -p files/etc/hotplug.d/iface files/etc/uci-defaults files/usr/libexec files/usr/share/luci/menu.d files/usr/share/rpcd/acl.d files/www/luci-static/resources
+cat > files/etc/hotplug.d/iface/98-ponwrt-tuning <<'HOTPLUG_EOF'
+#!/bin/sh
+# HG5585F-CT: keep only PON and WAN interface tuning.
+[ "$ACTION" = ifup ] || exit 0
+case "$INTERFACE" in
+    lan|wan|pon0|lan1|lan2|lan3|lan4) ;;
+    *) exit 0 ;;
+esac
+sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1 || true
+sysctl -w net.core.rmem_max=8388608 >/dev/null 2>&1 || true
+sysctl -w net.core.wmem_max=8388608 >/dev/null 2>&1 || true
+HOTPLUG_EOF
+chmod 0755 files/etc/hotplug.d/iface/98-ponwrt-tuning
+printf '/etc/config/pon\n' > files/etc/sysupgrade.conf
+cat > files/etc/uci-defaults/99-custom-settings <<'UCI_EOF'
+#!/bin/sh
+# HG5585F-CT defaults. Removed Vantage, Tailscale, CPUFreq and TTYD settings.
+uci -q batch <<EOF
+set luci.themes.main='/luci-static/bootstrap'
+commit luci
+set system.@system[0].zonename='Asia/Shanghai'
+commit system
+EOF
+exit 0
+UCI_EOF
+chmod 0755 files/etc/uci-defaults/99-custom-settings
+cat > files/usr/libexec/ponwrt-net-tuning.sh <<'TUNE_EOF'
+#!/bin/sh
+# HG5585F-CT: network tuning without Tailscale or CPUFreq management.
+sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1 || true
+sysctl -w net.core.rmem_max=8388608 >/dev/null 2>&1 || true
+sysctl -w net.core.wmem_max=8388608 >/dev/null 2>&1 || true
+TUNE_EOF
+chmod 0755 files/usr/libexec/ponwrt-net-tuning.sh
+printf '{}\n' > files/usr/share/luci/menu.d/luci-app-vantage.json
+printf '{}\n' > files/usr/share/rpcd/acl.d/luci-app-vantage.json
+printf '{}\n' > files/usr/share/rpcd/acl.d/luci-theme-vantage.json
+
+assert_config() {
+    grep -qx -- "$1" .config || die "missing config: $1"
+}
+assert_not_config() {
+    grep -Eq "^(# )?CONFIG_PACKAGE_$1(=| is not set)" .config || die "unexpected config state: $1"
+}
+assert_config 'CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_fiberhome_hg5585f-ct=y'
+assert_config 'CONFIG_PACKAGE_kmod-nft-tproxy=y'
+assert_config 'CONFIG_PACKAGE_luci-app-airoha-npu=y'
+for pkg in tailscale luci-app-tailscale-community luci-theme-vantage luci-app-vantage luci-app-cpufreq cpufreq luci-app-ttyd ttyd; do
+    assert_not_config "$pkg"
+done
+grep -q 'LUCI_URL:=https://github.com/Enceka/luci-app-airoha-npu' package/luci-app-airoha-npu/Makefile || die "plugin replacement failed"
+[ -f files/usr/share/luci/menu.d/luci-app-vantage.json ] || die "vantage menu file missing"
+[ ! -d files/www/luci-static/resources/view/vantage ] || die "vantage views still present"
+log "customizations applied and validated"

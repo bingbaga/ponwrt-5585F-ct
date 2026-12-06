@@ -1,0 +1,104 @@
+# HG5585F-CT 自定义编译约束
+
+## 1. 目的与适用范围
+
+本文约束 ponwrt-5585F-ct 仓库中 HG5585F-CT 机型的定制编译。目标是在不修改上游原始源码的前提下，通过独立目录中的配置补丁和后置脚本复现定制固件，并在 CCS 上长期复用构建环境。
+
+本约束仅适用于 custom/hg5585f-ct/ 内的文件以及由后置脚本生成的构建工作副本改动。适用机型只有 fiberhome_hg5585f-ct；原 GitHub Action build-zn504.yml 中的 AN7581 目标与通用配置是编译流程基准。
+
+## 2. 源码变更边界
+
+以下路径是唯一允许人工修改的仓库路径：
+
+```text
+custom/hg5585f-ct/
+```
+
+严禁直接编辑或提交对以下上游路径的修改：configs/、scripts/、package/、files/、target/、patches/、feeds.conf.default、.github/workflows/ 以及仓库中其他既有源码。发现上游缺陷时，必须在后置脚本中对构建工作副本做可重建的修改，并在此文档中说明，不得把修改固化进上游目录。
+
+允许由编译工具生成的 .config、feeds/、.ccache/、dl/、staging_dir/、build_dir/、bin/、tmp/ 等文件只能存在于构建工作副本，不能提交到 Git 仓库。仓库必须保持 .gitignore 对这些产物的现有忽略规则。
+
+## 3. Git 流程约束
+
+所有变更必须先在 local checkout 完成、检查并提交，再推送到 GitHub：
+
+```sh
+git status --short
+git diff --check
+git add custom/hg5585f-ct
+git commit -m "..."
+git push origin master
+```
+
+CCS 上的源码只通过 Git 获取：
+
+```sh
+git clone https://github.com/bingbaga/ponwrt-5585F-ct.git
+git fetch origin
+git reset --hard origin/master
+```
+
+禁止使用 SSH 通道上传或下载源码、配置、脚本或缓存。代码与配置只能通过 Git 流转；SSH 只用于向 CCS 发送命令、检查状态、查看远程日志，以及把最终成品固件和日志下载到 local。禁止使用 scp、rsync、sftp 或 SSH MCP 上传/下载工具传输项目源码或构建缓存。
+
+每次编译前必须记录 local commit 与 CCS 工作树 commit，并确认两者一致。禁止在 CCS 上直接修改源码、提交代码或使用 SSH 反向同步。remote 上的异常改动用 git fetch --force 与 git reset --hard origin/master 丢弃。
+
+## 4. 编译基准
+
+编译流程严格对齐 .github/workflows/build-zn504.yml，但只构建 HG5585F-CT：
+
+1. 使用 GCC、glibc 和 make 的标准 OpenWrt/ImmortalWrt 构建路径，不切换 clang、musl 或其他工具链。
+2. feeds 必须使用 feeds.conf.default 从 GitHub 拉取，并执行 ./scripts/feeds update -a 与 ./scripts/feeds install -a。
+3. 基础配置使用 scripts/kconfig.pl + configs/an7581.config configs/release.config 生成 .config。
+4. 按 workflow 移除 CONFIG_KERNEL_DEBUG_INFO_REDUCED，追加 workflow 中的 BTF、kprobe、BPF event 等内核选项，并启用 CONFIG_DEVEL=y 与 CONFIG_CCACHE=y。
+5. 执行后置脚本 custom/hg5585f-ct/apply-customizations.sh 后，再运行 make defconfig、make download -jN、make -jN；失败时按 workflow 追加 make -j1 V=s。
+6. 目标设备只保留 fiberhome_hg5585f-ct。最终固件从 bin/targets/airoha/an7581/ 中选取 HG5585F-CT 的 sysupgrade、recovery 与 manifest 文件，不打包其他机型。
+7. 后置脚本可以删除构建工作副本中其他设备的 CONFIG_TARGET_DEVICE_*=y 配置，避免编译无关机型，但不得修改仓库内 configs/an7581.config。
+
+## 5. 定制内容
+
+- 将原版 package/luci-app-airoha-npu 替换为 https://github.com/Enceka/luci-app-airoha-npu 的 main 分支。替换发生在构建工作副本，并固定记录 commit。
+- 确保 kmod-nft-tproxy 在最终 .config 中启用。
+- 移除 Tailscale、Vantage、CPUFreq 与 TTYD 相关包和菜单入口。
+- 特别移除 LuCI 路径 /cgi-bin/luci/admin/system/cpufreq；脚本不得删除 Airoha NPU 插件自身报告 CPU 频率所需的内核接口。
+- 后置脚本必须有幂等性，重复执行不能产生重复配置或累积修改。
+
+## 6. CCS 复用约束
+
+CCS 项目根目录固定为 /data/app/ponwrt-5585f-ct，逻辑结构如下：
+
+```text
+/data/app/ponwrt-5585f-ct/
+  compose.yaml                  # 仅首次创建，后续保持不变
+  repo/                         # Git 工作树；只由 Git 更新
+  artifacts/                    # 最终固件与日志
+  volumes/
+    build-cache/                # 命名卷挂载点：dl、staging_dir、build_dir、.ccache
+```
+
+必须复用已有的 ponwrt-hg5585f-ct-builder:local 镜像和项目专有容器。不得删除镜像、容器或缓存卷，不得执行 docker system prune、docker image prune 等广泛清理，也不得因为构建成功而回收环境。
+
+源码、下载缓存、工具链、中间产物和 ccache 必须在容器重启后继续存在。后续迭代只执行：
+
+```sh
+git -C /workspace/repo fetch --force origin
+git -C /workspace/repo reset --hard origin/master
+```
+
+工作树更新后只清理仓库意外新增的未跟踪文件，必须保留映射到缓存卷的 dl、staging_dir、build_dir、.ccache。若配置或工具链指纹变化，需要重建时，只能停止并重建本项目自己的容器，保留命名卷中的缓存，并记录原因。
+
+## 7. 验证与交付
+
+每次编译必须保存构建命令、镜像 ID、Git commit、工具链版本、退出状态、完整日志、固件 SHA256 和关键配置摘要。后置脚本退出后必须验证：
+
+- .config 中 CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_fiberhome_hg5585f-ct=y；
+- 禁用包的 Kconfig 为 not set；
+- CONFIG_PACKAGE_kmod-nft-tproxy=y；
+- 构建工作副本中的 package/luci-app-airoha-npu/Makefile 指向 Enceka 仓库；
+- 最终固件中没有 tailscale、vantage、cpufreq、ttyd 安装包；
+- 最终只发布 HG5585F-CT 的固件文件。
+
+最终成品固件与日志可以通过 SSH 从 CCS 下载到 local output 目录；源码、配置、脚本、构建中间产物和缓存不得通过 SSH 传输。
+
+## 8. 失败处理
+
+Git 状态不一致、目标仓库不可访问、CCS 镜像缺失、构建失败、关键验证失败或产物缺失时必须停止，不得通过修改上游源码绕过问题。日志和 CCS 工作区必须保留以便诊断。
