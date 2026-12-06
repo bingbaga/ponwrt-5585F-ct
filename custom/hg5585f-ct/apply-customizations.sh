@@ -122,14 +122,16 @@ printf '{}\n' > files/usr/share/rpcd/acl.d/luci-theme-vantage.json
 assert_config() {
     grep -qx -- "$1" .config || die "missing config: $1"
 }
-assert_not_config() {
-    grep -Eq "^(# )?CONFIG_PACKAGE_$1(=| is not set)" .config || die "unexpected config state: $1"
+assert_absent_config() {
+    if grep -Eq "^(CONFIG_PACKAGE_$1=|# CONFIG_PACKAGE_$1 is not set)" .config; then
+        die "unexpected config entry: $1"
+    fi
 }
 assert_config 'CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_fiberhome_hg5585f-ct=y'
 assert_config 'CONFIG_PACKAGE_kmod-nft-tproxy=y'
 assert_config 'CONFIG_PACKAGE_luci-app-airoha-npu=y'
 for pkg in tailscale luci-app-tailscale-community luci-theme-vantage luci-app-vantage luci-app-cpufreq cpufreq luci-app-ttyd ttyd; do
-    assert_not_config "$pkg"
+    assert_absent_config "$pkg"
 done
 grep -q 'LUCI_URL:=https://github.com/Enceka/luci-app-airoha-npu' package/luci-app-airoha-npu/Makefile || die "plugin replacement failed"
 [ -f files/usr/share/luci/menu.d/luci-app-vantage.json ] || die "vantage menu file missing"
