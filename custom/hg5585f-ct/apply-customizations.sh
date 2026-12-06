@@ -120,6 +120,7 @@ printf '{}\n' > files/usr/share/rpcd/acl.d/luci-app-vantage.json
 printf '{}\n' > files/usr/share/rpcd/acl.d/luci-theme-vantage.json
 
 disable_pkg() {
+    sed -i "/^# CONFIG_PACKAGE_$1 is not set$/d" .config
     sed -i "/^CONFIG_PACKAGE_$1=/d" .config
     grep -qx -- "# CONFIG_PACKAGE_$1 is not set" .config || printf "%s\n" "# CONFIG_PACKAGE_$1 is not set" >> .config
 }
