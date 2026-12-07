@@ -64,6 +64,9 @@ git reset --hard origin/master
 
 12. `scripts/customize.sh` 是原 GitHub Action 导入外部 Maofan 主题包的必要步骤，后置脚本必须执行它；不得把保留配置中的 Maofan 主题强制改成 Bootstrap，否则会掩盖包缺失问题。构建前必须验证 `maofan-data`、`luci-theme-maofan`、`luci-app-maofan` 三个包的配置与源码同时存在。
 
+13. 必须启用 `nano`。必须导入并启用 `https://git.routeros.cc/david/supervisor-go.git` 提供的 `supervisord` 包，使用 procd init 脚本并设置开机自启；构建前必须验证 `CONFIG_PACKAGE_nano=y`、`CONFIG_PACKAGE_supervisord=y` 与 `package/supervisor-go/Makefile` 同时存在。
+14. git.routeros.cc 认证只能由构建命令临时传入 `SUPERVISOR_GIT_USER`、`SUPERVISOR_GIT_PASSWORD` 环境变量。禁止把用户名、密码或带凭据 URL 写入仓库文件、commit、日志、manifest 或产物；后置脚本必须用临时 Git askpass helper 完成 HTTPS 拉取并在完成后删除。
+
 ## 5. 定制内容
 
 - 将原版 package/luci-app-airoha-npu 替换为 https://github.com/Enceka/luci-app-airoha-npu 的 main 分支。替换发生在构建工作副本，并固定记录 commit。

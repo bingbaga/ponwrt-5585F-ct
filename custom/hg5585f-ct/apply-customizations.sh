@@ -7,6 +7,10 @@ PATCH_FILE="$SCRIPT_DIR/config-patches/hg5585f-ct.config"
 NPU_REPO=https://github.com/Enceka/luci-app-airoha-npu
 NPU_COMMIT=${NPU_COMMIT:-5b8bc1fdc2b0ae03ebe6769a7eab6605b9d30389}
 
+SUPERVISOR_REPO=${SUPERVISOR_REPO:-https://git.routeros.cc/david/supervisor-go.git}
+SUPERVISOR_BRANCH=${SUPERVISOR_BRANCH:-main}
+SUPERVISOR_DIR=package/supervisor-go
+
 die() { echo "error: $*" >&2; exit 1; }
 log() { echo "[hg5585f-ct] $*"; }
 
@@ -49,6 +53,43 @@ if [ ! -f ./scripts/customize.sh ]; then
     die "scripts/customize.sh is required to import Maofan packages"
 fi
 bash ./scripts/customize.sh
+
+# Import the private supervisor-go package. Credentials are supplied via
+# SUPERVISOR_GIT_USER / SUPERVISOR_GIT_PASSWORD environment variables and
+# are never written into the repository or build logs.
+if [ -z "${SUPERVISOR_GIT_USER:-}" ] || [ -z "${SUPERVISOR_GIT_PASSWORD:-}" ]; then
+    die "SUPERVISOR_GIT_USER and SUPERVISOR_GIT_PASSWORD must be set"
+fi
+if [ "${SUPERVISOR_REPO#https://}" = "$SUPERVISOR_REPO" ]; then
+    die "SUPERVISOR_REPO must use https://"
+fi
+supervisor_tmp=$(mktemp -d "${TMPDIR:-/data/tmp}/ponwrt-hg5585f-ct/supervisor-clone.XXXXXX")
+cred_helper=$(mktemp "${TMPDIR:-/data/tmp}/ponwrt-hg5585f-ct/supervisor-cred.XXXXXX")
+chmod 0700 -- "$supervisor_tmp" "$cred_helper"
+cat > "$cred_helper" <<'CRED_EOF'
+#!/bin/sh
+case "$1" in
+  get)
+    case "$2" in
+      username) printf "%s\n" "$SUPERVISOR_GIT_USER" ;;
+      password) printf "%s\n" "$SUPERVISOR_GIT_PASSWORD" ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  store|erase) ;;
+  *) exit 1 ;;
+esac
+CRED_EOF
+GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$cred_helper" git clone --depth 1 -b "$SUPERVISOR_BRANCH" "$SUPERVISOR_REPO" "$supervisor_tmp/src"
+# Never echo credential-bearing Git diagnostics.
+set +x
+[ -f "$supervisor_tmp/src/Makefile" ] || die "supervisor-go Makefile not found"
+grep -q 'PKG_NAME:=supervisord' "$supervisor_tmp/src/Makefile" || die "unexpected supervisor-go package"
+rm -rf -- "$SUPERVISOR_DIR"
+mkdir -p "$SUPERVISOR_DIR"
+cp -a "$supervisor_tmp/src"/. "$SUPERVISOR_DIR"/
+rm -rf -- "$supervisor_tmp" "$cred_helper"
+log "installed supervisor-go from $SUPERVISOR_REPO ($SUPERVISOR_BRANCH)"
 
 if [ ! -d .git ]; then
     die "build root is not a Git checkout; refusing to modify package sources"
@@ -149,6 +190,10 @@ assert_disabled() {
 assert_config 'CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_fiberhome_hg5585f-ct=y'
 assert_config 'CONFIG_PACKAGE_kmod-nft-tproxy=y'
 assert_config 'CONFIG_PACKAGE_luci-app-airoha-npu=y'
+assert_config 'CONFIG_PACKAGE_nano=y'
+assert_config 'CONFIG_PACKAGE_supervisord=y'
+[ -f package/supervisor-go/Makefile ] || die "supervisor-go source was not imported"
+grep -q 'START=95' package/supervisor-go/files/supervisord.init || die "supervisord init script is missing"
 for pkg in tailscale luci-app-tailscale-community luci-theme-vantage luci-app-vantage luci-app-cpufreq cpufreq luci-app-ttyd ttyd; do
     disable_pkg "$pkg"
 done

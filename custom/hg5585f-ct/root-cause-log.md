@@ -22,3 +22,6 @@ HG5585F-CT 后置脚本为了同时执行原脚本的 Tailscale/TTYD 修补与 A
 
 在生成 .config 后、替换 Enceka NPU 插件前调用仓库自带的 `scripts/customize.sh`，让外部 Maofan 包先进入构建工作副本，随后再做本定制的裁剪。保留配置中的 Maofan 设置应继续生效，无需改回 Bootstrap。
 同时增加构建前强校验：`maofan-data`、`luci-theme-maofan`、`luci-app-maofan` 的配置项和 Makefile 必须同时存在，避免 Kconfig 静默丢弃再次发生。
+## 后续新增约束
+
+新增 nano 与 supervisor-go 包，并把私有仓库认证限定为构建时环境变量传入，源码在构建工作副本导入，不写入 Git 仓库。
