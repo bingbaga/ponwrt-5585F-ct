@@ -124,17 +124,15 @@ printf '{}\n' > files/usr/share/luci/menu.d/luci-app-vantage.json
 printf '{}\n' > files/usr/share/rpcd/acl.d/luci-app-vantage.json
 printf '{}\n' > files/usr/share/rpcd/acl.d/luci-theme-vantage.json
 
-reset_stale_theme() {
-    local cfg="$1"
-    [ -f "$cfg" ] || return 0
-    if grep -q 'maofan' "$cfg"; then
-        sed -i "s#/luci-static/maofan#/luci-static/bootstrap#g" "$cfg"
-        uci -q -c "${cfg%/*}" -f "${cfg##*/}" set luci.main.mediaurlbase='/luci-static/bootstrap' 2>/dev/null || true
-        uci -q -c "${cfg%/*}" -f "${cfg##*/}" delete luci.themes.Maofan 2>/dev/null || true
-        uci -q -c "${cfg%/*}" -f "${cfg##*/}" commit luci 2>/dev/null || true
-    fi
+stress_maofan() {
+    grep -q 'CONFIG_PACKAGE_maofan-data=y' .config || die 'maofan-data is not enabled'
+    grep -q 'CONFIG_PACKAGE_luci-theme-maofan=y' .config || die 'luci-theme-maofan is not enabled'
+    grep -q 'CONFIG_PACKAGE_luci-app-maofan=y' .config || die 'luci-app-maofan is not enabled'
+    [ -f package/maofan-data/Makefile ] || die 'maofan-data source was not imported'
+    [ -f package/luci-theme-maofan/Makefile ] || die 'luci-theme-maofan source was not imported'
+    [ -f package/luci-app-maofan/Makefile ] || die 'luci-app-maofan source was not imported'
 }
-reset_stale_theme files/etc/config/luci
+stress_maofan
 
 disable_pkg() {
     sed -i "/^# CONFIG_PACKAGE_$1 is not set$/d" .config
