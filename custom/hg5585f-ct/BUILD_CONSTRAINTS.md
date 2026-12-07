@@ -62,6 +62,8 @@ git reset --hard origin/master
 
 11. 刷入本机编译成品时必须保留配置：先备份 `/etc/backup.tar.gz` 与目标设备当前配置，再使用带保留配置语义的 sysupgrade 参数刷入；禁止使用会清除配置的默认覆盖方式。刷机前必须确认目标设备型号与 HG5585F-CT 固件匹配。
 
+12. 对于目标固件未包含的主题，后置脚本必须把构建工作副本中残留的 LuCI `mediaurlbase` 重置为实际存在的 Bootstrap，并删除该主题的 LuCI 注册项；保留配置升级后不得出现主题加载回退。
+
 ## 5. 定制内容
 
 - 将原版 package/luci-app-airoha-npu 替换为 https://github.com/Enceka/luci-app-airoha-npu 的 main 分支。替换发生在构建工作副本，并固定记录 commit。

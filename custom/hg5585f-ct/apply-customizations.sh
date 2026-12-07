@@ -119,6 +119,18 @@ printf '{}\n' > files/usr/share/luci/menu.d/luci-app-vantage.json
 printf '{}\n' > files/usr/share/rpcd/acl.d/luci-app-vantage.json
 printf '{}\n' > files/usr/share/rpcd/acl.d/luci-theme-vantage.json
 
+reset_stale_theme() {
+    local cfg="$1"
+    [ -f "$cfg" ] || return 0
+    if grep -q 'maofan' "$cfg"; then
+        sed -i "s#/luci-static/maofan#/luci-static/bootstrap#g" "$cfg"
+        uci -q -c "${cfg%/*}" -f "${cfg##*/}" set luci.main.mediaurlbase='/luci-static/bootstrap' 2>/dev/null || true
+        uci -q -c "${cfg%/*}" -f "${cfg##*/}" delete luci.themes.Maofan 2>/dev/null || true
+        uci -q -c "${cfg%/*}" -f "${cfg##*/}" commit luci 2>/dev/null || true
+    fi
+}
+reset_stale_theme files/etc/config/luci
+
 disable_pkg() {
     sed -i "/^# CONFIG_PACKAGE_$1 is not set$/d" .config
     sed -i "/^CONFIG_PACKAGE_$1=/d" .config
@@ -144,4 +156,7 @@ done
 grep -q 'LUCI_URL:=https://github.com/Enceka/luci-app-airoha-npu' package/luci-app-airoha-npu/Makefile || die "plugin replacement failed"
 [ -f files/usr/share/luci/menu.d/luci-app-vantage.json ] || die "vantage menu file missing"
 [ ! -d files/www/luci-static/resources/view/vantage ] || die "vantage views still present"
+if grep -q 'maofan' files/etc/config/luci; then
+    die "stale maofan theme reference remains"
+fi
 log "customizations applied and validated"
