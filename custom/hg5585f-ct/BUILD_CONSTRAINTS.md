@@ -7,6 +7,9 @@
 - 192.168.199.100 是 ponwrt 的 WAN IP。
 - 排查 ponwrt 网络或 DNS 问题时，必须先区分跳板机、ponwrt WAN/LAN 与 ponwrt 下级设备三层，不得把 192.168.199.100 当作跳板机网关。
 
+- 排查 ponwrt 网络或 DNS 问题时，必须先区分跳板机、ponwrt WAN/LAN 与 ponwrt 下级设备三层，不得把 192.168.199.100 当作跳板机网关。
+- honk 使用 `--store db` 时，UI/SQLite 中的配置修改可能与 `/etc/honk/config.dae` 不同步；已观察到 WAL 中存在新 DNS 配置，但运行进程仍加载旧 `config.dae` 并继续 SERVFAIL。排查 DNS 必须同时核对 `/etc/honk/config.dae`、SQLite WAL 中的配置版本与 `honk-core` 启动日志，不能只看 UI 当前显示。
+
 ## 1. 目的与适用范围
 
 本文约束 ponwrt-5585F-ct 仓库中 HG5585F-CT 机型的定制编译。目标是在不修改上游原始源码的前提下，通过独立目录中的配置补丁和后置脚本复现定制固件，并在 CCS 上长期复用构建环境。
