@@ -62,7 +62,7 @@ git reset --hard origin/master
 
 11. 刷入本机编译成品时必须保留配置：先备份 `/etc/backup.tar.gz` 与目标设备当前配置，再使用带保留配置语义的 sysupgrade 参数刷入；禁止使用会清除配置的默认覆盖方式。刷机前必须确认目标设备型号与 HG5585F-CT 固件匹配。
 
-12. 对于目标固件未包含的主题，后置脚本必须把构建工作副本中残留的 LuCI `mediaurlbase` 重置为实际存在的 Bootstrap，并删除该主题的 LuCI 注册项；保留配置升级后不得出现主题加载回退。
+12. `scripts/customize.sh` 是原 GitHub Action 导入外部 Maofan 主题包的必要步骤，后置脚本必须执行它；不得把保留配置中的 Maofan 主题强制改成 Bootstrap，否则会掩盖包缺失问题。
 
 ## 5. 定制内容
 

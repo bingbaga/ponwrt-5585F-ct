@@ -45,6 +45,11 @@ sed -i '/^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_/s/=y$/=n/' .config
 sed -i 's/^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_fiberhome_hg5585f-ct=n$/CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_fiberhome_hg5585f-ct=y/' .config
 printf '%s\n' 'CONFIG_TARGET_DEVICE_PACKAGES_airoha_an7581_DEVICE_fiberhome_hg5585f-ct=""' >> .config
 
+if [ ! -f ./scripts/customize.sh ]; then
+    die "scripts/customize.sh is required to import Maofan packages"
+fi
+bash ./scripts/customize.sh
+
 if [ ! -d .git ]; then
     die "build root is not a Git checkout; refusing to modify package sources"
 fi
@@ -156,7 +161,4 @@ done
 grep -q 'LUCI_URL:=https://github.com/Enceka/luci-app-airoha-npu' package/luci-app-airoha-npu/Makefile || die "plugin replacement failed"
 [ -f files/usr/share/luci/menu.d/luci-app-vantage.json ] || die "vantage menu file missing"
 [ ! -d files/www/luci-static/resources/view/vantage ] || die "vantage views still present"
-if grep -q 'maofan' files/etc/config/luci; then
-    die "stale maofan theme reference remains"
-fi
 log "customizations applied and validated"
