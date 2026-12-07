@@ -57,16 +57,21 @@ bash ./scripts/customize.sh
 # Import the private supervisor-go package. Credentials are supplied via
 # SUPERVISOR_GIT_USER / SUPERVISOR_GIT_PASSWORD environment variables and
 # are never written into the repository or build logs.
-if [ -z "${SUPERVISOR_GIT_USER:-}" ] || [ -z "${SUPERVISOR_GIT_PASSWORD:-}" ]; then
-    die "SUPERVISOR_GIT_USER and SUPERVISOR_GIT_PASSWORD must be set"
+supervisor_prestaged=0
+if [ -f "$SUPERVISOR_DIR/Makefile" ]; then
+    log "using pre-staged supervisor-go package; credentials not required"
+    supervisor_prestaged=1
+elif [ -z "${SUPERVISOR_GIT_USER:-}" ] || [ -z "${SUPERVISOR_GIT_PASSWORD:-}" ]; then
+    die "SUPERVISOR_GIT_USER and SUPERVISOR_GIT_PASSWORD must be set when supervisor-go is not pre-staged"
 fi
-if [ "${SUPERVISOR_REPO#https://}" = "$SUPERVISOR_REPO" ]; then
-    die "SUPERVISOR_REPO must use https://"
-fi
-supervisor_tmp=$(mktemp -d "${TMPDIR:-/data/tmp}/ponwrt-hg5585f-ct/supervisor-clone.XXXXXX")
-cred_helper=$(mktemp "${TMPDIR:-/data/tmp}/ponwrt-hg5585f-ct/supervisor-cred.XXXXXX")
-chmod 0700 -- "$supervisor_tmp" "$cred_helper"
-cat > "$cred_helper" <<'CRED_EOF'
+if [ "$supervisor_prestaged" -eq 0 ]; then
+    if [ "${SUPERVISOR_REPO#https://}" = "$SUPERVISOR_REPO" ]; then
+        die "SUPERVISOR_REPO must use https://"
+    fi
+    supervisor_tmp=$(mktemp -d "${TMPDIR:-/data/tmp}/ponwrt-hg5585f-ct/supervisor-clone.XXXXXX")
+    cred_helper=$(mktemp "${TMPDIR:-/data/tmp}/ponwrt-hg5585f-ct/supervisor-cred.XXXXXX")
+    chmod 0700 -- "$supervisor_tmp" "$cred_helper"
+    cat > "$cred_helper" <<'CRED_EOF'
 #!/bin/sh
 case "$1" in
   get)
@@ -80,16 +85,15 @@ case "$1" in
   *) exit 1 ;;
 esac
 CRED_EOF
-GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$cred_helper" git clone --depth 1 -b "$SUPERVISOR_BRANCH" "$SUPERVISOR_REPO" "$supervisor_tmp/src"
-# Never echo credential-bearing Git diagnostics.
-set +x
-[ -f "$supervisor_tmp/src/Makefile" ] || die "supervisor-go Makefile not found"
-grep -q 'PKG_NAME:=supervisord' "$supervisor_tmp/src/Makefile" || die "unexpected supervisor-go package"
-rm -rf -- "$SUPERVISOR_DIR"
-mkdir -p "$SUPERVISOR_DIR"
-cp -a "$supervisor_tmp/src"/. "$SUPERVISOR_DIR"/
-rm -rf -- "$supervisor_tmp" "$cred_helper"
-log "installed supervisor-go from $SUPERVISOR_REPO ($SUPERVISOR_BRANCH)"
+    GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$cred_helper" git clone --depth 1 -b "$SUPERVISOR_BRANCH" "$SUPERVISOR_REPO" "$supervisor_tmp/src"
+    [ -f "$supervisor_tmp/src/Makefile" ] || die "supervisor-go Makefile not found"
+    grep -q 'PKG_NAME:=supervisord' "$supervisor_tmp/src/Makefile" || die "unexpected supervisor-go package"
+    rm -rf -- "$SUPERVISOR_DIR"
+    mkdir -p "$SUPERVISOR_DIR"
+    cp -a "$supervisor_tmp/src"/. "$SUPERVISOR_DIR"/
+    rm -rf -- "$supervisor_tmp" "$cred_helper"
+    log "installed supervisor-go from $SUPERVISOR_REPO ($SUPERVISOR_BRANCH)"
+fi
 
 if [ ! -d .git ]; then
     die "build root is not a Git checkout; refusing to modify package sources"
