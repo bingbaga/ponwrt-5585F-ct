@@ -74,16 +74,34 @@ if [ "$1" = "netdev" ] && [ -n "$2" ]; then
 fi
 
 # 1. 硬中断分核：四核零冲突排布，避免 5GHz NPU RX 与 mt76-tx 抢占 CPU3
-#    CPU0: mt7915e(WED1) + 2.4G NPU RX + PON; CPU1: airoha_eth.0 + airoha_eth.4;
-#    CPU2: 5GHz NPU RX 独占;                  CPU3: mt76-tx 独占 (mt7916-cpu-affinity.sh)
+#    - 有 Wi-Fi 机型: CPU0: mt7915e(WED1) + 2.4G NPU RX + PON; CPU1: airoha_eth.0 + airoha_eth.4;
+#                    CPU2: 5GHz NPU RX 独占;                  CPU3: mt76-tx 独占 (mt7916-cpu-affinity.sh)
+#    - 无 Wi-Fi 机型: CPU0: PON; CPU1: airoha_eth.0(LAN); CPU2: airoha_eth.4(WAN)
 pin_irq() {
     local irq_num
     irq_num=$(awk -v name="$1" '$NF == name { gsub(":", "", $1); print $1; exit }' /proc/interrupts)
     [ -n "$irq_num" ] && [ -w "/proc/irq/$irq_num/smp_affinity_list" ] && \
         echo "$2" > "/proc/irq/$irq_num/smp_affinity_list" 2>/dev/null || true
 }
+has_wlan_hw() {
+    local bname="" p
+    [ -r /tmp/sysinfo/board_name ] && read -r bname < /tmp/sysinfo/board_name 2>/dev/null || true
+    case "$bname" in
+        fiberhome,hg5585f-*|znxt,zn515xg-d|h3c,hm2004-du|fiberhome,an4475-g2)
+            return 0
+            ;;
+    esac
+    for p in /sys/class/ieee80211/phy*; do
+        [ -e "$p" ] && return 0
+    done
+    grep -qE 'mt7915|mt7996' /proc/interrupts 2>/dev/null
+}
 pin_irq "airoha_eth.0" 1
-pin_irq "airoha_eth.4" 1
+if has_wlan_hw; then
+    pin_irq "airoha_eth.4" 1
+else
+    pin_irq "airoha_eth.4" 2
+fi
 pin_irq "mt7915e" 0
 pin_irq "1fb64000.ethernet" 0
 pin_irq "airoha-xpon-phy" 0

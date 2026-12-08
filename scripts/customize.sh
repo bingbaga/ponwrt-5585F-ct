@@ -37,10 +37,15 @@ if [ ! -d "./package/luci-theme-footstrap" ]; then
 fi
 
 # 3.1 集成 MaoFan（猫点饭）主题与仪表盘 (maofan-data + luci-theme-maofan + luci-app-maofan)
+MAOFAN_COMMIT="938b93a515b83aab98c50393a21174984af80de6"
 if [ ! -d "./package/maofan-data" ] || [ ! -d "./package/luci-theme-maofan" ] || [ ! -d "./package/luci-app-maofan" ]; then
-    echo "--> Importing huladabang/luci-theme-maofan packages..."
+    echo "--> Importing huladabang/luci-theme-maofan@${MAOFAN_COMMIT} packages..."
     tmp_maofan="$(mktemp -d)"
     git clone --depth 1 https://github.com/huladabang/luci-theme-maofan.git "$tmp_maofan/maofan"
+    if ! git -C "$tmp_maofan/maofan" cat-file -e "${MAOFAN_COMMIT}^{commit}" 2>/dev/null; then
+        git -C "$tmp_maofan/maofan" fetch --depth 1 origin "$MAOFAN_COMMIT"
+    fi
+    git -C "$tmp_maofan/maofan" checkout --detach "$MAOFAN_COMMIT"
     for pkg in maofan-data luci-theme-maofan luci-app-maofan; do
         if [ ! -f "$tmp_maofan/maofan/packages/$pkg/Makefile" ]; then
             echo "Error: missing packages/$pkg in luci-theme-maofan" >&2
@@ -56,6 +61,12 @@ if [ ! -d "./package/maofan-data" ] || [ ! -d "./package/luci-theme-maofan" ] ||
     chmod 0755 ./package/luci-theme-maofan/root/etc/uci-defaults/* 2>/dev/null || true
     rm -rf "$tmp_maofan"
     rm -f ./tmp/.packageinfo ./tmp/.config-package.in 2>/dev/null || true
+fi
+if [ -d "./package/maofan-data/root" ] && [ -f "./patches/06-maofan-collector-fast-conntrack-accounting.patch" ]; then
+    if ! grep -q "fast_canon_ct_ip" "./package/maofan-data/root/usr/share/maofan/collector.uc" 2>/dev/null; then
+        echo "--> Applying fast conntrack accounting patch to maofan-data..."
+        patch -d ./package/maofan-data/root -p1 -N --fuzz=0 < "./patches/06-maofan-collector-fast-conntrack-accounting.patch"
+    fi
 fi
 
 # 4. 集成 Kahen 精华：自动连接 autocore 温度检测至 LuCI 状态界面

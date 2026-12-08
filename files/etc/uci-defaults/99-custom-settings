@@ -276,13 +276,8 @@ UCIEOF
 fi
 
 # 14. 通告 LAN IPv6 RA Path MTU=1492（匹配 PPPoE 1492，消除 IPv6 UDP/QUIC 分片或 PTB 黑洞；不影响内网 IPv4 1500 MTU）
-#     同时在未启用 DHCPv6 服务器时显式设 ra_flags='none'，避免默认携带 O-flag 导致客户端（如 Windows）等待 UDP 547 响应超时
 if uci -q get dhcp.lan >/dev/null 2>&1; then
     uci -q set dhcp.lan.ra_mtu='1492'
-    dhcpv6_mode=$(uci -q get dhcp.lan.dhcpv6)
-    if { [ -z "$dhcpv6_mode" ] || [ "$dhcpv6_mode" = "disabled" ]; } && [ -z "$(uci -q get dhcp.lan.ra_flags)" ]; then
-        uci -q add_list dhcp.lan.ra_flags='none'
-    fi
     uci -q commit dhcp
 fi
 

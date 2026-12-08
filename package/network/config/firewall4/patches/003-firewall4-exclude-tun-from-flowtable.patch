@@ -1,24 +1,12 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: PonWrt Maintainer <noreply@ponwrt.local>
 Date: Thu, 3 Dec 2026 18:15:00 +0800
-Subject: [PATCH] firewall4: exclude L3 TUN devices from flowtable and drop invalid IPv6 egress on wan
+Subject: [PATCH] firewall4: exclude L3 TUN devices from flowtable
 
-1. Exclude L3 TUN interfaces (sysfs ARP type 65534 / ARPHRD_NONE such as
-   tailscale0) from fw4 flowtable offload device resolution so hardware
-   offloading does not register unsupported virtual TUN devices.
-2. When dropping ct state invalid packets in accept_to_wan (wan zone),
-   also drop invalid IPv6 egress instead of restricting to IPv4 masq only,
-   preventing stale/orphaned RST leaks from transparent proxy sessions
-   without enabling global drop_invalid.
+Exclude L3 TUN interfaces (sysfs ARP type 65534 / ARPHRD_NONE such as
+tailscale0) from fw4 flowtable offload device resolution so hardware
+offloading does not register unsupported virtual TUN devices.
 
---- a/root/usr/share/firewall4/templates/zone-drop-invalid.uc
-+++ b/root/usr/share/firewall4/templates/zone-drop-invalid.uc
-@@ -1,4 +1,4 @@
--{%+ if (zone.masq ^ zone.masq6): -%}
-+{%+ if ((zone.masq ^ zone.masq6) && zone.name != "wan"): -%}
- 	meta nfproto {{ fw4.nfproto(zone.masq ? 4 : 6) }} {%+ endif -%}
- {%+ include("zone-match.uc", { egress: true, rule }) -%}
- ct state invalid {%+ if ((zone.log & 1) && zone.log_limit): -%}
 --- a/root/usr/share/ucode/fw4.uc
 +++ b/root/usr/share/ucode/fw4.uc
 @@ -524,6 +524,17 @@ function nft_try_fullcone() {
