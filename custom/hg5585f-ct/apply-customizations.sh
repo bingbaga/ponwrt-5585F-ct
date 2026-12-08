@@ -5,7 +5,7 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 BUILD_ROOT=${1:-$(pwd)}
 PATCH_FILE="$SCRIPT_DIR/config-patches/hg5585f-ct.config"
 NPU_REPO=https://github.com/Enceka/luci-app-airoha-npu
-NPU_COMMIT=${NPU_COMMIT:-5b8bc1fdc2b0ae03ebe6769a7eab6605b9d30389}
+NPU_COMMIT=${NPU_COMMIT:-6bfd3877bae156ce6376cedf307259eccd1693b2}
 
 SUPERVISOR_REPO=${SUPERVISOR_REPO:-https://git.routeros.cc/david/supervisor-go.git}
 SUPERVISOR_BRANCH=${SUPERVISOR_BRANCH:-main}

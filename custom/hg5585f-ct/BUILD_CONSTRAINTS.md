@@ -81,7 +81,7 @@ git reset --hard origin/master
 
 ## 5. 定制内容
 
-- 将原版 package/luci-app-airoha-npu 替换为 https://github.com/Enceka/luci-app-airoha-npu 的 main 分支。替换发生在构建工作副本，并固定记录 commit。
+- 将原版 package/luci-app-airoha-npu 替换为 https://github.com/Enceka/luci-app-airoha-npu 的 main 分支。当前固定 commit 为 `6bfd3877bae156ce6376cedf307259eccd1693b2`。替换发生在构建工作副本，并固定记录 commit。
 - 确保 kmod-nft-tproxy 在最终 .config 中启用。
 - 移除 Tailscale、Vantage、CPUFreq 与 TTYD 相关包和菜单入口。
 - 特别移除 LuCI 路径 /cgi-bin/luci/admin/system/cpufreq；脚本不得删除 Airoha NPU 插件自身报告 CPU 频率所需的内核接口。
