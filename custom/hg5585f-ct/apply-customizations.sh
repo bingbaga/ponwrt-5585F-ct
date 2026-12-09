@@ -4,6 +4,9 @@ set -euo pipefail
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 BUILD_ROOT=${1:-$(pwd)}
 PATCH_FILE="$SCRIPT_DIR/config-patches/hg5585f-ct.config"
+FULLCONE_PATCH_SRC="$SCRIPT_DIR/patches/fullconenat-nft"
+FULLCONE_DIR=package/network/utils/fullconenat-nft
+PPE_BIND_PATCH=target/linux/airoha/patches-6.18/991-net-airoha-ppe-direct-cpu-programming-for-AN7581.patch
 NPU_REPO=https://github.com/Enceka/luci-app-airoha-npu
 NPU_COMMIT=${NPU_COMMIT:-6bfd3877bae156ce6376cedf307259eccd1693b2}
 
@@ -133,41 +136,196 @@ done
 mkdir -p files/etc/hotplug.d/iface files/etc/uci-defaults files/usr/libexec files/usr/share/luci/menu.d files/usr/share/rpcd/acl.d files/www/luci-static/resources
 cat > files/etc/hotplug.d/iface/98-ponwrt-tuning <<'HOTPLUG_EOF'
 #!/bin/sh
-# HG5585F-CT: keep only PON and WAN interface tuning.
-[ "$ACTION" = ifup ] || exit 0
+# HG5585F-CT: re-apply SMP/IRQ/RPS/GRO tuning on interface up/update (without Tailscale).
+[ "$ACTION" = "ifup" -o "$ACTION" = "ifupdate" ] || exit 0
 case "$INTERFACE" in
-    lan|wan|pon0|lan1|lan2|lan3|lan4) ;;
-    *) exit 0 ;;
+    lan|wan|pon0|lan1|lan2|lan3|lan4)
+        [ -x /usr/libexec/ponwrt-net-tuning.sh ] && /usr/libexec/ponwrt-net-tuning.sh >/dev/null 2>&1 || true
+        ;;
 esac
-sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1 || true
-sysctl -w net.core.rmem_max=8388608 >/dev/null 2>&1 || true
-sysctl -w net.core.wmem_max=8388608 >/dev/null 2>&1 || true
 HOTPLUG_EOF
 chmod 0755 files/etc/hotplug.d/iface/98-ponwrt-tuning
 printf '/etc/config/pon\n' > files/etc/sysupgrade.conf
 cat > files/etc/uci-defaults/99-custom-settings <<'UCI_EOF'
 #!/bin/sh
-# HG5585F-CT defaults. Removed Vantage, Tailscale, CPUFreq and TTYD settings.
-uci -q batch <<EOF
-set luci.themes.main='/luci-static/bootstrap'
-commit luci
+# HG5585F-CT defaults: hardware flow offloading + packet_steering=0 + br-lan mDNS/snooping.
+# Removed Vantage, Tailscale, CPUFreq and TTYD; preserve Maofan theme per BUILD_CONSTRAINTS.md.
+uci -q batch <<'UCIEOF'
+set network.globals.packet_steering='0'
+set network.@device[0].igmp_snooping='0'
+set network.wan.sourcefilter='0'
+commit network
+UCIEOF
+if [ -f /etc/init.d/packet_steering ]; then
+    /etc/init.d/packet_steering disable 2>/dev/null || true
+    /etc/init.d/packet_steering stop 2>/dev/null || true
+fi
+
+uci -q batch <<'UCIEOF'
+set firewall.@defaults[0].flow_offloading='1'
+set firewall.@defaults[0].flow_offloading_hw='1'
+set firewall.@defaults[0].fullcone='0'
+set firewall.honk_ppe_gate=include
+set firewall.honk_ppe_gate.type='script'
+set firewall.honk_ppe_gate.path='/usr/libexec/honk-ppe-gate.sh'
+set firewall.honk_ppe_gate.fw4_compatible='1'
+commit firewall
 set system.@system[0].zonename='Asia/Shanghai'
 commit system
-EOF
+UCIEOF
+
+chmod +x /usr/libexec/mt7916-cpu-affinity.sh /etc/hotplug.d/net/99-mt7916-cpu-affinity /etc/hotplug.d/net/50-fw4-bridge-reload /usr/libexec/ponwrt-net-tuning.sh /usr/libexec/honk-ppe-gate.sh /etc/hotplug.d/net/98-ponwrt-net /etc/hotplug.d/iface/98-ponwrt-tuning 2>/dev/null || true
 exit 0
 UCI_EOF
 chmod 0755 files/etc/uci-defaults/99-custom-settings
 cat > files/usr/libexec/ponwrt-net-tuning.sh <<'TUNE_EOF'
 #!/bin/sh
-# HG5585F-CT: network tuning without Tailscale or CPUFreq management.
+# HG5585F-CT: four-core IRQ affinity + light RPS on phy1-ap0 + pon0 GRO off + br-lan mDNS tuning.
+# Excludes Tailscale, CPUFreq and Vantage management.
+
+tune_wlan_brport() {
+    local dev="$1" brif iso_sysfs iso_hostapd
+    brif="/sys/devices/virtual/net/br-lan/brif/$dev"
+    [ -d "$brif" ] || return 0
+    iso_sysfs=$(cat "$brif/isolated" 2>/dev/null || echo 0)
+    [ "$iso_sysfs" = "1" ] && return 0
+    iso_hostapd=$(awk -v bss="$dev" '
+        $0 ~ "^(interface|bss)=" bss "$" { found=1; next }
+        /^(interface|bss)=/ { found=0 }
+        found && /^(ap_isolate|multicast_to_unicast|proxy_arp)=1$/ { print "1"; exit }
+    ' /var/run/hostapd-*.conf 2>/dev/null)
+    [ "$iso_hostapd" = "1" ] && return 0
+    [ -w "$brif/multicast_to_unicast" ] && echo 0 > "$brif/multicast_to_unicast" 2>/dev/null || true
+    [ -w "$brif/hairpin_mode" ] && echo 0 > "$brif/hairpin_mode" 2>/dev/null || true
+}
+
+tune_netdev() {
+    local dev="$1" q eth_port wlan_port
+    [ -n "$dev" ] && [ -d "/sys/class/net/$dev" ] || return 0
+
+    case "$dev" in
+        eth0|pon0|lan1|lan2|lan3|lan4|phy0-ap0|pppoe-wan|dae0|pon0.*|br-iptv|br-lan)
+            for q in /sys/class/net/"$dev"/queues/rx-*; do
+                [ -f "$q/rps_cpus" ] && echo "0" > "$q/rps_cpus" 2>/dev/null || true
+                [ -f "$q/rps_flow_cnt" ] && echo 0 > "$q/rps_flow_cnt" 2>/dev/null || true
+            done
+            ;;
+        phy1-ap0)
+            # Keep light RPS/RFS on 5GHz AP so un-offloaded software packets spread to CPU0/CPU1.
+            for q in /sys/class/net/"$dev"/queues/rx-*; do
+                [ -f "$q/rps_cpus" ] && echo "3" > "$q/rps_cpus" 2>/dev/null || true
+                [ -f "$q/rps_flow_cnt" ] && echo 4096 > "$q/rps_flow_cnt" 2>/dev/null || true
+            done
+            ;;
+    esac
+
+    case "$dev" in
+        eth0|pon0|lan1|lan2|lan3|lan4)
+            [ -w "/sys/devices/virtual/net/br-lan/brif/$dev/multicast_router" ] && \
+                echo 1 > "/sys/devices/virtual/net/br-lan/brif/$dev/multicast_router" 2>/dev/null || true
+            if [ "$dev" = "pon0" ]; then
+                ethtool -K pon0 gro off 2>/dev/null || true
+            fi
+            ;;
+        phy*-ap*)
+            tune_wlan_brport "$dev"
+            ;;
+        br-lan)
+            echo 0x4000 > /sys/devices/virtual/net/br-lan/bridge/group_fwd_mask 2>/dev/null || true
+            echo 0 > /sys/devices/virtual/net/br-lan/bridge/multicast_snooping 2>/dev/null || true
+            echo 0 > /sys/devices/virtual/net/br-lan/bridge/multicast_querier 2>/dev/null || true
+            for eth_port in /sys/devices/virtual/net/br-lan/brif/lan* /sys/devices/virtual/net/br-lan/brif/eth*; do
+                [ -w "$eth_port/multicast_router" ] && echo 1 > "$eth_port/multicast_router" 2>/dev/null || true
+            done
+            for wlan_port in /sys/devices/virtual/net/br-lan/brif/phy*-ap*; do
+                [ -d "$wlan_port" ] && tune_wlan_brport "$(basename "$wlan_port")"
+            done
+            ;;
+    esac
+}
+
+pin_irq_regex() {
+    local pattern="$1" cpu="$2" irq_num
+    for irq_num in $(awk -v pat="$pattern" '$0 ~ pat { sub(/:/, "", $1); print $1 }' /proc/interrupts 2>/dev/null); do
+        [ -w "/proc/irq/$irq_num/smp_affinity_list" ] && \
+            echo "$cpu" > "/proc/irq/$irq_num/smp_affinity_list" 2>/dev/null || true
+    done
+}
+
+apply_irq_affinity() {
+    local npu_idx irq_num
+    # Four-core zero-conflict IRQ layout for HG5585F-CT (AN7581 + MT7916):
+    # CPU0: mt7915e(WED1) + 2.4G NPU RX + PON; CPU1: airoha_eth.[0-7] (QDMA0/QDMA1);
+    # CPU2: 5G NPU RX;                         CPU3: xhci-hcd + mt76-tx (mt7916-cpu-affinity.sh).
+    pin_irq_regex "airoha_eth\.[0-3]$" 1
+    pin_irq_regex "airoha_eth\.[4-7]$" 1
+    pin_irq_regex "mt7915e$" 0
+    pin_irq_regex "1fb64000\.ethernet$" 0
+    pin_irq_regex "airoha-xpon-phy$" 0
+    pin_irq_regex "xhci-hcd" 3
+
+    npu_idx=0
+    for irq_num in $(awk '$NF == "mt7915-npu-rx" { sub(/:/, "", $1); print $1 }' /proc/interrupts 2>/dev/null); do
+        if [ "$npu_idx" -eq 0 ]; then
+            [ -w "/proc/irq/$irq_num/smp_affinity_list" ] && echo 0 > "/proc/irq/$irq_num/smp_affinity_list" 2>/dev/null || true
+        elif [ "$npu_idx" -eq 1 ]; then
+            [ -w "/proc/irq/$irq_num/smp_affinity_list" ] && echo 2 > "/proc/irq/$irq_num/smp_affinity_list" 2>/dev/null || true
+        fi
+        npu_idx=$((npu_idx + 1))
+    done
+
+    [ -x /usr/libexec/mt7916-cpu-affinity.sh ] && /usr/libexec/mt7916-cpu-affinity.sh || true
+}
+
+if [ "$1" = "netdev" ] && [ -n "$2" ]; then
+    sysctl -w net.core.rps_sock_flow_entries=4096 >/dev/null 2>&1 || true
+    tune_netdev "$2"
+    case "$2" in
+        phy*-ap*|pon0|lan*) apply_irq_affinity ;;
+    esac
+    exit 0
+fi
+
+apply_irq_affinity
+
+sysctl -p /etc/sysctl.d/99-ponwrt-optimized.conf >/dev/null 2>&1 || true
 sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1 || true
 sysctl -w net.core.rmem_max=8388608 >/dev/null 2>&1 || true
 sysctl -w net.core.wmem_max=8388608 >/dev/null 2>&1 || true
+sysctl -w net.core.rps_sock_flow_entries=4096 >/dev/null 2>&1 || true
+for d in /sys/class/net/*; do
+    tune_netdev "$(basename "$d")"
+done
+
+for p in $(pgrep airoha-pond 2>/dev/null); do
+    echo -1000 > "/proc/$p/oom_score_adj" 2>/dev/null || true
+done
+if [ -d /sys/fs/cgroup/services/honk ]; then
+    echo 134217728 > /sys/fs/cgroup/services/honk/memory.high 2>/dev/null || true
+    echo 167772160 > /sys/fs/cgroup/services/honk/memory.max 2>/dev/null || true
+fi
+exit 0
 TUNE_EOF
 chmod 0755 files/usr/libexec/ponwrt-net-tuning.sh
 printf '{}\n' > files/usr/share/luci/menu.d/luci-app-vantage.json
 printf '{}\n' > files/usr/share/rpcd/acl.d/luci-app-vantage.json
 printf '{}\n' > files/usr/share/rpcd/acl.d/luci-theme-vantage.json
+
+# Worktree-only patches cherry-picked from czghzh/ponwrt@63e46786:
+# 1) fullconenat-nft port range/flags fix and O(1) hash tuple cleanup (011 + 012)
+[ -f "$FULLCONE_DIR/Makefile" ] || die "missing $FULLCONE_DIR/Makefile"
+mkdir -p "$FULLCONE_DIR/patches"
+for p in 011-honour-port-range-and-flags.patch 012-avoid-quadratic-tuple-scans-and-lock-stalls.patch; do
+    [ -f "$FULLCONE_PATCH_SRC/$p" ] || die "missing $FULLCONE_PATCH_SRC/$p"
+    cp -f "$FULLCONE_PATCH_SRC/$p" "$FULLCONE_DIR/patches/$p"
+done
+sed -i 's/^PKG_RELEASE:=.*/PKG_RELEASE:=5/' "$FULLCONE_DIR/Makefile"
+log "injected fullconenat-nft patches (011, 012) and bumped PKG_RELEASE=5"
+
+# 2) AN7581 PPE default bind rate threshold: 30 pps (0x001e001e) -> 5 pps (0x00050005)
+[ -f "$PPE_BIND_PATCH" ] || die "missing $PPE_BIND_PATCH"
+sed -i 's/airoha_fe_wr(eth, REG_PPE_BIND_RATE(i), 0x001e001e);/airoha_fe_wr(eth, REG_PPE_BIND_RATE(i), 0x00050005);/' "$PPE_BIND_PATCH"
+log "patched worktree AN7581 PPE default bind_rate to 0x00050005"
 
 stress_maofan() {
     grep -q 'CONFIG_PACKAGE_maofan-data=y' .config || die 'maofan-data is not enabled'
@@ -206,6 +364,12 @@ for pkg in tailscale luci-app-tailscale-community luci-theme-vantage luci-app-va
     assert_disabled "$pkg"
 done
 grep -q 'LUCI_URL:=https://github.com/Enceka/luci-app-airoha-npu' package/luci-app-airoha-npu/Makefile || die "plugin replacement failed"
+[ -f "$FULLCONE_DIR/patches/011-honour-port-range-and-flags.patch" ] || die "fullconenat-nft 011 patch missing"
+[ -f "$FULLCONE_DIR/patches/012-avoid-quadratic-tuple-scans-and-lock-stalls.patch" ] || die "fullconenat-nft 012 patch missing"
+grep -qx 'PKG_RELEASE:=5' "$FULLCONE_DIR/Makefile" || die "fullconenat-nft PKG_RELEASE was not bumped to 5"
+grep -q 'airoha_fe_wr(eth, REG_PPE_BIND_RATE(i), 0x00050005);' "$PPE_BIND_PATCH" || die "PPE bind_rate patch (0x00050005) missing"
+[ -x files/usr/libexec/ponwrt-net-tuning.sh ] || die "ponwrt-net-tuning.sh is not executable"
+grep -q 'phy1-ap0' files/usr/libexec/ponwrt-net-tuning.sh || die "phy1-ap0 light RPS rule missing"
 [ -f files/usr/share/luci/menu.d/luci-app-vantage.json ] || die "vantage menu file missing"
 [ ! -d files/www/luci-static/resources/view/vantage ] || die "vantage views still present"
 log "customizations applied and validated"
