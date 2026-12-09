@@ -45,6 +45,10 @@ tune_netdev() {
             # 恢复有线端口默认 multicast_router=1，避免配合 br-lan snooping 触发硬件组播异常老化
             [ -w "/sys/devices/virtual/net/br-lan/brif/$dev/multicast_router" ] && \
                 echo 1 > "/sys/devices/virtual/net/br-lan/brif/$dev/multicast_router" 2>/dev/null || true
+            if [ "$dev" = "pon0" ]; then
+                # 关闭 pon0 GRO，避免 nf_flow_table PPPoE IPv6 直发路径因超长聚合包触发重传/拖动转圈（不影响 PPE 硬件线速转发）
+                ethtool -K pon0 gro off 2>/dev/null || true
+            fi
             ;;
         phy*-ap*)
             tune_wlan_brport "$dev"
