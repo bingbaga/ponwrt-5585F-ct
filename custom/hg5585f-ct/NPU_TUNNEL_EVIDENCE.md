@@ -104,6 +104,24 @@ Restored QDMA1 TX31: base=0x83BB8000 cpu=0x00000000 dma=0x00000000
     - `+0x00 .. +0x31`：完整 50 字节外层 Eth + IPv4 + UDP(`0x12b5`=4789) + VXLAN(`08 00 00 00 00 04 4c 00`)；
     - `+0x32 (0x815D4072) .. +0x5f`：完整内层以太网帧及 ASCII `INNER-VXLAN-POC3-REDIRECT-OK!!!!`。
 
+### 5.2 通用非 4789 多端口 VXLAN 对照 + NPU Core 5 亲读实测（PoC-3b）
+在已刷入 `r43439-96e7f49dfb` 的 `ponwrt` 上，同时配置两条自定义非 4789 UDP 端口规则：`VIP[0]` = UDP dport **`8472`（`0x2118`）**、`VIP[1]` = UDP dport **`15889`（`0x3E11`）** 指向 `QDMA0 RX16`，并向 `192.168.199.100` 并发发送 3 个 UDP 包（8472/VNI=1100、15889/VNI=2200、以及未注册对照组端口 **15890**）：
+- **ARM64 `tcpdump -i lan1 -nn 'udp port 8472 or udp port 15889 or udp port 15890'`**：
+  ```text
+  15:49:25.565439 IP 192.168.199.1.41565 > 192.168.199.100.15890: UDP, length 32
+  1 packet captured (仅放行未注册端口 15890；8472 与 15889 均为 0 packets！)
+  ```
+- **由 NPU Core 5 亲自通过 `PEEK32` 从 uncached DRAM 别名（`0x42b62040` / `0x42b62840`）读出落盘报文**：
+  ```text
+  RX16[0]: ctrl=0x80000060 len=96 msg1=0x2B1E0000 buf=0x82B62040 (npu_unc=0x42b62040)
+    +24=0x3E00113E (UDP dport=0x3E11=15889, len=62) | VXLAN flags=0x08, VNI=0x000898 (2200)
+    +40..+57="GENERIC-VXLAN-PORT15889-"
+  RX16[1]: ctrl=0x80000060 len=96 msg1=0x2B1E0000 buf=0x82B62840 (npu_unc=0x42b62840)
+    +24=0x3E001821 (UDP dport=0x2118=8472,  len=62) | VXLAN flags=0x08, VNI=0x00044C (1100)
+    +40..+57="GENERIC-VXLAN-PORT8472-V"
+  ```
+- **结论**：实机证实 AN7581 硬件可按任意自定义 UDP 目的端口精准独占引流到 NPU 环（完全不依赖 `4789`，不误伤相邻未注册 UDP 端口），且运行自定义固件的 NPU Core 5 可直接通过 `0x4xxxxxxx` uncached 别名零拷贝读取完整外层与内层载荷。
+
 ---
 
 ## 6. 证据六：零拷贝 `+50`（2 字节对齐）发包与两项实战硬坑（PoC-4）
