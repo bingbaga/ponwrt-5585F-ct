@@ -226,11 +226,12 @@ static inline void drain_qdma1_irq1(void)
 /* Ultra-fast aligned 32-bit VXLAN outer header writer (1x u16 + 12x u32) at pkt - 50 (slot + 14) */
 static inline void write_vxlan_hdr_aligned(volatile uint8_t *out,
                                            const struct fast_cfg *c,
-                                           uint32_t inner_len, uint32_t ip_id)
+                                           uint32_t inner_len, uint32_t ip_id_raw)
 {
+    uint32_t ip_id = ip_id_raw & 0xFFFFU;
     uint32_t ip_total = 36U + inner_len;
     uint32_t udp_len = 16U + inner_len;
-    uint32_t sport = 0xC000U | ((c->encap_vni ^ ip_id) & 0x3FFFU);
+    uint32_t sport = 0xC000U | (c->encap_vni & 0x3FFFU);
     uint32_t sum = c->ip_csum_base + ip_total + ip_id;
     sum = (sum & 0xFFFFU) + (sum >> 16);
     uint32_t csum = (~(sum + (sum >> 16))) & 0xFFFFU;
