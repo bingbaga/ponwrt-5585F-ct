@@ -9,9 +9,13 @@ FULLCONE_DIR=package/network/utils/fullconenat-nft
 PPE_BIND_PATCH=target/linux/airoha/patches-6.18/991-net-airoha-ppe-direct-cpu-programming-for-AN7581.patch
 NPU_AUX_PATCH_SRC="$SCRIPT_DIR/patches/airoha/998-90-net-airoha-npu-amp-idle-cores.patch"
 NPU_AUX_PATCH_DST=target/linux/airoha/patches-6.18/998-90-net-airoha-npu-amp-idle-cores.patch
+NPU_TUNNEL_RING_PATCH_SRC="$SCRIPT_DIR/patches/airoha/998-91-net-airoha-npu-exclusive-tunnel-rx17.patch"
+NPU_TUNNEL_RING_PATCH_DST=target/linux/airoha/patches-6.18/998-91-net-airoha-npu-exclusive-tunnel-rx17.patch
 NPU_AUX_FW_GEN="$SCRIPT_DIR/npu-fw/gen_amp_tunnel_poc.py"
 NPU_AUX_FW_SRC="$SCRIPT_DIR/npu-fw/tunnel_poc_rv32.bin"
 NPU_AUX_FW_DST=files/usr/share/airoha-npu-poc/tunnel_poc_rv32.bin
+NPU_TUNNEL_BUILD="$SCRIPT_DIR/npu-fw/tunnel/build_tunnel_core6.sh"
+NPU_TUNNEL_FW_DST=files/usr/share/airoha-npu-poc/tunnel_core6.bin
 NPU_AUX_VERIFY_SRC="$SCRIPT_DIR/npu-fw/verify-npu-amp.sh"
 NPU_AUX_VERIFY_DST=files/usr/libexec/verify-npu-amp.sh
 NPU_REPO=https://github.com/Enceka/luci-app-airoha-npu
@@ -334,14 +338,16 @@ log "injected fullconenat-nft patches (011, 012) and bumped PKG_RELEASE=5"
 sed -i 's/airoha_fe_wr(eth, REG_PPE_BIND_RATE(i), 0x001e001e);/airoha_fe_wr(eth, REG_PPE_BIND_RATE(i), 0x00050005);/' "$PPE_BIND_PATCH"
 log "patched worktree AN7581 PPE default bind_rate to 0x00050005"
 
-# 3) Hot-loadable NPU AMP Stub on idle Cores 4/5/6 (0x84400000) + Core 6 Tunnel slice (0x84700000/0x84800000)
+# 3) Hot-loadable NPU AMP Stub on idle Cores 4/5/6 (0x84400000) + Core 6 Tunnel slice & exclusive RX17/TX31 rings
 [ -f "$NPU_AUX_PATCH_SRC" ] || die "missing $NPU_AUX_PATCH_SRC"
+[ -f "$NPU_TUNNEL_RING_PATCH_SRC" ] || die "missing $NPU_TUNNEL_RING_PATCH_SRC"
 [ -f "$NPU_AUX_FW_GEN" ] || die "missing $NPU_AUX_FW_GEN"
 [ -f "$NPU_AUX_VERIFY_SRC" ] || die "missing $NPU_AUX_VERIFY_SRC"
 rm -f target/linux/airoha/patches-6.18/998-net-airoha-npu-aux-core5-firmware.patch \
       files/lib/firmware/airoha/hg5585f_core5_rv32.bin \
       files/usr/libexec/verify-npu-core5.sh
 cp -f "$NPU_AUX_PATCH_SRC" "$NPU_AUX_PATCH_DST"
+cp -f "$NPU_TUNNEL_RING_PATCH_SRC" "$NPU_TUNNEL_RING_PATCH_DST"
 mkdir -p files/usr/share/airoha-npu-poc files/usr/libexec
 if command -v python3 >/dev/null 2>&1; then
     python3 "$NPU_AUX_FW_GEN" --self-test -o "$NPU_AUX_FW_DST"
@@ -349,9 +355,15 @@ else
     [ -f "$NPU_AUX_FW_SRC" ] || die "missing prebuilt $NPU_AUX_FW_SRC (and python3 unavailable)"
     cp -f "$NPU_AUX_FW_SRC" "$NPU_AUX_FW_DST"
 fi
+if [ -x "$NPU_TUNNEL_BUILD" ] && command -v clang >/dev/null 2>&1 && command -v ld.lld >/dev/null 2>&1 && command -v llvm-objcopy >/dev/null 2>&1; then
+    tunnel_tmp=$(mktemp -d "${TMPDIR:-/data/tmp}/ponwrt-hg5585f-ct/tunnel-fw.XXXXXX")
+    "$NPU_TUNNEL_BUILD" "$tunnel_tmp"
+    cp -f "$tunnel_tmp/tunnel_core6.bin" "$NPU_TUNNEL_FW_DST"
+    rm -rf -- "$tunnel_tmp"
+fi
 cp -f "$NPU_AUX_VERIFY_SRC" "$NPU_AUX_VERIFY_DST"
 chmod 0755 "$NPU_AUX_VERIFY_DST"
-log "injected NPU AMP Stub kernel patch (998-90), hot-loadable Tunnel PoC binary, and verify-npu-amp.sh"
+log "injected NPU AMP Stub (998-90), exclusive Tunnel RX17/TX31 rings (998-91), PoC binaries, and verify-npu-amp.sh"
 
 stress_maofan() {
     grep -q 'CONFIG_PACKAGE_maofan-data=y' .config || die 'maofan-data is not enabled'
@@ -395,6 +407,7 @@ grep -q 'LUCI_URL:=https://github.com/Enceka/luci-app-airoha-npu' package/luci-a
 grep -qx 'PKG_RELEASE:=5' "$FULLCONE_DIR/Makefile" || die "fullconenat-nft PKG_RELEASE was not bumped to 5"
 grep -q 'airoha_fe_wr(eth, REG_PPE_BIND_RATE(i), 0x00050005);' "$PPE_BIND_PATCH" || die "PPE bind_rate patch (0x00050005) missing"
 [ -f "$NPU_AUX_PATCH_DST" ] || die "NPU AMP stub kernel patch missing"
+[ -f "$NPU_TUNNEL_RING_PATCH_DST" ] || die "NPU exclusive tunnel RX17/TX31 kernel patch missing"
 [ -s "$NPU_AUX_FW_DST" ] || die "NPU AMP Tunnel PoC RV32 binary missing"
 [ -x "$NPU_AUX_VERIFY_DST" ] || die "verify-npu-amp.sh is not executable"
 [ -x files/usr/libexec/ponwrt-net-tuning.sh ] || die "ponwrt-net-tuning.sh is not executable"
