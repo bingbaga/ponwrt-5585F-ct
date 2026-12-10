@@ -68,7 +68,7 @@ decap/encap with zero ARM64 involvement and zero conflict with QDMA0 RX16
  u32 airoha_rr(void __iomem *base, u32 offset)
  {
  	return readl(base + offset);
-@@ -1277,6 +1284,162 @@
+@@ -1277,6 +1284,163 @@
  			FIELD_PREP(RX_RING_DMA_IDX_MASK, q->tail));
  }
  
@@ -164,7 +164,8 @@ decap/encap with zero ARM64 involvement and zero conflict with QDMA0 RX16
 +			FIELD_PREP(RX_RING_THR_MASK, thr));
 +	airoha_qdma_rmw(qdma, REG_RX_DMA_IDX(qid), RX_RING_DMA_IDX_MASK,
 +			FIELD_PREP(RX_RING_DMA_IDX_MASK, 0));
-+	airoha_qdma_set(qdma, REG_RX_SCATTER_CFG(qid), RX_RING_SG_EN_MASK);
++	/* Disable RX SG split (1024B boundary) so full 1514B+ frames land in 1 desc */
++	airoha_qdma_clear(qdma, REG_RX_SCATTER_CFG(qid), RX_RING_SG_EN_MASK);
 +	airoha_qdma_rmw(qdma, REG_RX_CPU_IDX(qid), RX_RING_CPU_IDX_MASK,
 +			FIELD_PREP(RX_RING_CPU_IDX_MASK, ndesc - 1));
 +	airoha_qdma_clear(qdma, REG_RX_DELAY_INT_IDX(qid), RX_DELAY_INT_MASK);

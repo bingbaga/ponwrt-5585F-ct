@@ -27,6 +27,7 @@
 #define QDMA0_RX17_SIZE    (QDMA0_BASE + 0x0E24U)
 #define QDMA0_RX17_CPU     (QDMA0_BASE + 0x0E28U)
 #define QDMA0_RX17_DMA     (QDMA0_BASE + 0x0E2CU)
+#define QDMA0_RX17_SG_CFG  (QDMA0_BASE + 0x0E34U)
 
 #define QDMA1_BASE         0x1FB56000U
 #define QDMA1_TX31_BASE    (QDMA1_BASE + 0x0DE0U)
@@ -559,11 +560,15 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
     }
 
     /* Initialize zero-copy spare buffer ownership table once per boot */
-    if (own_mode && shm->pool_magic != TUNNEL_POOL_MAGIC) {
-        for (uint32_t i = 0; i < TUNNEL_RING_NDESC; i++)
-            shm->tx_pool[i] = TUNNEL_SPARE_BUF_PHYS + i * TUNNEL_BUF_STRIDE;
-        shm->pool_magic = TUNNEL_POOL_MAGIC;
-        io_fence();
+    if (own_mode) {
+        /* Ensure RX17 SG split (1024B boundary) is disabled for full-MTU frames */
+        wr32(QDMA0_RX17_SG_CFG, 0U);
+        if (shm->pool_magic != TUNNEL_POOL_MAGIC) {
+            for (uint32_t i = 0; i < TUNNEL_RING_NDESC; i++)
+                shm->tx_pool[i] = TUNNEL_SPARE_BUF_PHYS + i * TUNNEL_BUF_STRIDE;
+            shm->pool_magic = TUNNEL_POOL_MAGIC;
+            io_fence();
+        }
     }
 
     if (!own_mode) {
