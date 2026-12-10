@@ -82,7 +82,7 @@
 * **硬件状态与实用工具**：集成 `luci-app-airoha-npu`（修正 NPU 回送计数误报）、`luci-app-hqos`、`luci-app-cpufreq`、`luci-app-diskman`、`luci-app-ttyd`（`lws 5.1` 修复）、uHTTPd `443` HTTPS 监听、`kmod-mtd-rw`、`ethtool`/`iperf3`，以及 `rpcd` 异步扫描（`133`）与刷机断连等待修复（`patches/04`）。
 
 ### 6. CI/CD 构建增强
-* 工作流 [build-zn504.yml](.github/workflows/build-zn504.yml) 采用 Ubuntu 24.04 + `.ccache` + `staging_dir/host*` + `staging_dir/tool*` 三合一缓存及 `cache-rollover` 旧缓存轮转，单次自动输出并校验全部 12 款 AN7581 PON 机型镜像。
+* 工作流 [build-zn504.yml](.github/workflows/build-zn504.yml) 采用 Ubuntu 24.04 + `.ccache` + `staging_dir/host*` + `tool*` 三合一缓存及 `cache-rollover` 旧缓存轮转，单次自动输出并校验全部 12 款 AN7581 PON 机型镜像。
 
 ---
 
@@ -122,6 +122,7 @@ make -j$(nproc) || make -j1 V=s
 ## 四、致谢 (Acknowledgements)
 
 - **[pbs05/ponwrt](https://github.com/pbs05/ponwrt)**：上游源码底座与 Airoha AN7581/AN7583 驱动基础。
+- **[Enceka/ponwrt](https://github.com/Enceka/ponwrt)**（[pbs05/ponwrt#140](https://github.com/pbs05/ponwrt/pull/140)）：AN7581 Wi-Fi 上行 PPE `IB2_FAST_PATH` 修复、缓存流重绑定状态重置、WED v1 `txfree_tbit` 中断掩码与 QDMA0 硬件 WRED 参考。
 - **[huladabang/luci-theme-maofan](https://github.com/huladabang/luci-theme-maofan)**：MaoFan（猫点饭）LuCI 主题与统计仪表盘组件。
 - **[1018ji/build-ponwrt-daily](https://github.com/1018ji/build-ponwrt-daily)** & **[legna05](https://github.com/legna05)**：CI Ccache 与工具链缓存架构实践。
 - **[LeoooChen/PonWRT-TYFZA1](https://github.com/LeoooChen/PonWRT-TYFZA1)** & **[Kahen/PonWrt-CI-UBI](https://github.com/Kahen/PonWrt-CI-UBI)**：网络缓冲/流卸载参考、SoC 温度 RPC 与分区工具经验。
