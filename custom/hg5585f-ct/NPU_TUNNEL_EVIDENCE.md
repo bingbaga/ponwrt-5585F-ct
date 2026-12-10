@@ -279,10 +279,36 @@ PASS: Core 5 dual-firmware PoC verified!
 
 ---
 
-## 12. 尚未验证项（明确边界，避免过度宣称）
+## 12. 证据十二：内核态全自动控制面（`airoha_npu_tunnel.c` + `TUN3` ABI v3）实机端到端验证
 
-以下项目属于后续生产化阶段，**尚未在实机跑出压测数据**：
+- **刷入固件版本**：`PonWrt SNAPSHOT r43453-df2af79f3e`（分支 `exp/npu-custom-fw @ df2af79f3e`，SHA256 `64fd7dc48fcdb0643be658710539251042e7c57f112d834bfe08960065cef6cf`，保留配置 `sysupgrade -c -v` 刷入，manifest 含 `kmod-vxlan` / `kmod-gre` / `kmod-ipip` 且零禁用包）。
+- **核心架构落地**：
+  - [998-90-net-airoha-npu-amp-idle-cores.patch](file:///app/ponwrt-5585F-ct/custom/hg5585f-ct/patches/airoha/998-90-net-airoha-npu-amp-idle-cores.patch)：导出 4 个内核态 AMP 辅助 API（`airoha_npu_aux_tunnel_shm` / `load` / `run` / `stop`）。
+  - [998-92-net-airoha-npu-tunnel-ctrl.patch](file:///app/ponwrt-5585F-ct/custom/hg5585f-ct/patches/airoha/998-92-net-airoha-npu-tunnel-ctrl.patch)：内置于 `airoha-eth` 的 `airoha_npu_tunnel.c`，监听 `netdev`、`inetaddr`、IPv4 `fib` 与 ARP `netevent` 通知链，延迟挂载 NPU 句柄（解决 `airoha_eth @ 1.7s` 早于 `airoha-npu @ 4.2s` probe 的时序），在首个标准 Linux 隧道口 UP 时自动通过 `request_firmware("airoha/tunnel_core6.bin")` 加载 Core 6 固件、经 seqlock 热更新 `tunnel_shm`、自动配置 `FE IFC` 规则 `50..79`；在 `airoha_qdma_rx_process()` 中承接 `CDM2 -> CDM1` 慢路径回注包。
+  - [tunnel_core6.c](file:///app/ponwrt-5585F-ct/custom/hg5585f-ct/npu-fw/tunnel/tunnel_core6.c) + [tunnel_core6_abi.h](file:///app/ponwrt-5585F-ct/custom/hg5585f-ct/npu-fw/tunnel/tunnel_core6_abi.h)（`TUN3` ABI v3，LLVM 19 编译生成 `5,894 B` 纯 `.text`，零 `.rodata`/`.data`/`.bss`，安装于 `/lib/firmware/airoha/tunnel_core6.bin`）：支持最多 16 条并发隧道（VXLAN 任意自定义端口 + VNI、GRETAP 含 Key、GRE L3 含 Key、IPIP）、32 条 LPM 封包路由（含 L3 路由 VXLAN/GRETAP 内层 L2 MAC 自动重写与 TTL 递减）、32 条 LPM 拆包有线主机表、无感 seqlock 热重载与未命中/本机/ARP/广播/Wi-Fi 流量 `CDM1 (fport=0)` 自动慢路径兜底。
+- **零手工 `devmem`/`debugfs` 全自动实机验证结果**：
+  1. **标准 `ip link add` 自动加载与启动（`< 12 ms`）**：执行标准命令创建 `vxlan0`（自定义端口 `8472`, VNI `1100`）、`gre1`、`gretap1`（`key 42`）、`ipip1` 后，`dmesg` 自动输出：
+     ```text
+     [    2.138859] airoha_eth 1fb50000.ethernet: npu_tunnel: kernel control plane registered (Core 6, lazy NPU attach)
+     [    6.196123] airoha_eth 1fb50000.ethernet: npu_tunnel: attached to NPU (Core 6, shm=0x0000000084800000)
+     [   74.509955] airoha_eth 1fb50000.ethernet: npu_tunnel: loaded airoha/tunnel_core6.bin (5894 bytes) to 0x84700000
+     [   74.521709] airoha_eth 1fb50000.ethernet: npu_tunnel: Core 6 auto-started (4 tunnels, 12 encap routes, 1 decap hosts)
+     ```
+     `/sys/kernel/debug/airoha_npu_tunnel/table` 自动填满 4 条隧道（全部 `ready=1`、`msg1=0x7f900000`、`dmac=48:a9:8a:61:f5:1d`）、12 条连接子网路由、`192.168.199.1/32` 有线邻接，并自动写入 3 条 `FE IFC` 硬件引流规则（`UDP/8472`、`IP/47`、`IP/4`）。
+  2. **`CDM2 -> CDM1` 硬件慢路径回注实测（ARP + 本机 ICMP `ping` 100% 互通）**：从外部 Linux `vxlan_test` 执行 `ping -c 4 10.200.0.1`（路由器本机 `vxlan0` IP），全部 VXLAN 帧先经 `FE IFC -> QDMA0 RX17 -> Core 6` 判定非有线转发目标，自动经 `QDMA1 TX31 -> CDM1 (fport=0)` 回注至 Linux `lan1 -> vxlan0`，**4/4 收到回包（`0% loss`，`rtt avg = 0.961 ms`）**，且控制面经 `NETEVENT_NEIGH_UPDATE` 自动学到对端 VXLAN 内层 MAC 并自动下发 `10.200.0.2/32 -> tun[3] flags=0x7 (VALID|REWRITE_L2|DEC_TTL)`。
+  3. **四协议并发硬件直通拆包实测（4/4 物理网线实收）**：同时向 `ponwrt` 发送 `VXLAN:8472 (VNI=1100)`、`GRETAP (key=42)`、`GRE L3`、`IPIP` 封装帧，外部物理网卡实收 **4/4**（`AUTO-TUN3-VXLAN-8472-VNI1100`、`AUTO-TUN3-GRETAP-KEY42`、`AUTO-TUN3-GRE-L3`、`AUTO-TUN3-IPIP-L3`），对应 `gre1` 等 Linux 隧道口 `RX packets = 0`（100% 绕过 ARM64 协议栈）。
+  4. **自动控制面下的线速 `iperf3` TCP 实测（`MSS=1380`，`-P 4`，8s）**：经 `fib_notifier` 自动捕获 `ip route replace 192.168.199.250/32 dev vxlan0` 并配合 `encap_port = tcp/5201` 实测：
+     - **VXLAN 拆包 (`-R -P 4`)**：**`893 Mbps` 发送 / `891 Mbps` 接收**（达 1G VXLAN 理论线速 **97.3%**，8s 传 850 MB）；
+     - **VXLAN 封包 (`-P 4`)**：**`695 Mbps` 发送 / `692 Mbps` 接收**（1G 发卡 NAT 链路，8s 传 660 MB）；
+     - **整轮 18s（累计 `1,289,707` 包 / `1.70 GB`）**：`ponwrt` ARM64 总 CPU 仅 **`0.79%`**（与纯空载基线一致），`airoha_eth.4` (`QDMA1 TX`) 中断增量 **`0`**，`tx_err = 0`，`drops_unknown = 0`。
+  5. **全自动优雅回收**：删除全部测试隧道口后，控制面自动停止 Core 6（`npu_tunnel: Core 6 stopped cleanly (idle)`），Core 6 零故障回到 AMP Stub（`state=1`, `fault_mcause=0`, `runs=1`），`FE_IFC_CFG` 自动恢复 `0x00ffbb1e`（`ifc_rules=0`），`QDMA0 RX16 DMA_IDX` 全程保持 `0x00000002` 未受影响。
+
+---
+
+## 13. 尚未验证项（明确边界，避免过度宣称）
+
+以下项目属于后续扩展与高阶压测范围，**尚未在实机跑出压测数据**：
 - 2.5G 物理口（非发卡双独立口）上的 Core 6 满速极限吞吐与 64B 小包极限 PPS；
 - OAF 流量审计在 Core 4/5 与 Core 6 隧道卸载同时满载运行时的延迟与告警准确率；
-- 隧道拆包目标为 MT7916 Wi-Fi 终端（需经 ARM64 `mt7915e` 或 WED 回环）时的实际性能上限；
-- 生产态 Linux 隧道控制面守护进程（自动监听 `vxlan`/`gre`/`ipip` netlink 路由/邻接变化并下发至 `tunnel_shm`）。
+- 隧道拆包目标为 MT7916 Wi-Fi 终端（自动经 `CDM1` 慢路径回注 ARM64 `mt7915e`）时的实际吞吐上限；
+- `FE IFC` 硬件 TCAM 按目标 IPv4 前缀（DIP）引流（目前自动引流覆盖全部隧道拆包协议与自定义 VXLAN UDP 端口；封包侧按 L4 端口 `encap_port` 硬件引流，未命中的流量自动走 Linux 原生隧道发包无丢包）。
