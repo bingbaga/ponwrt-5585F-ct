@@ -1,0 +1,141 @@
+From: HG5585F-CT Exp <dev@ponwrt.local>
+Subject: [PATCH] net: airoha: npu: support optional auxiliary RV32 firmware on Core 5
+
+Load an optional standalone RV32 binary (airoha/hg5585f_core5_rv32.bin) into
+the unused upper half of the npu-binary reserved memory region (+0x500000) and
+point REG_CR_BOOT_BASE(5) to it before REG_CR_BOOT_TRIGGER.
+
+All other cores (0-4, 6-7) remain pointed at the stock vendor 98K firmware at
+res.start. If the optional firmware file is absent, Core 5 silently falls back
+to res.start with zero behavioral change.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_npu.c
++++ b/drivers/net/ethernet/airoha/airoha_npu.c
+@@ -27,6 +27,12 @@
+ #define NPU_EN7581_FIRMWARE_RV32_MAX_SIZE	0x200000
+ #define NPU_EN7581_FIRMWARE_DATA_MAX_SIZE	0x10000
+ #define NPU_DUMP_SIZE				512
++#define NPU_AUX_CORE5_ID			5
++#define NPU_AUX_CORE5_FIRMWARE			"airoha/hg5585f_core5_rv32.bin"
++#define NPU_AUX_CORE5_OFFSET			0x500000
++#define NPU_AUX_CORE5_MAX_SIZE			0x100000
++#define NPU_AUX_CORE5_SHM_OFFSET		0x600000
++#define NPU_AUX_CORE5_SHM_SIZE			0x1000
+ /*
+  * Mailbox DMA payload size. Covers sizeof(struct ppe_mbox_data) (28) and
+  * WLAN TLV messages (header + payload); largest in-tree WLAN payload today
+@@ -282,8 +288,41 @@
+ 					NPU_EN7581_FIRMWARE_DATA_MAX_SIZE);
+ }
+ 
++static u32 airoha_npu_load_aux_core5_firmware(struct device *dev,
++					      void __iomem *addr,
++					      struct resource *res)
++{
++	const struct firmware *fw;
++	u32 boot_addr = (u32)res->start;
++
++	if (resource_size(res) < NPU_AUX_CORE5_SHM_OFFSET + NPU_AUX_CORE5_SHM_SIZE)
++		return boot_addr;
++
++	if (firmware_request_nowarn(&fw, NPU_AUX_CORE5_FIRMWARE, dev))
++		return boot_addr;
++
++	if (!fw->size || fw->size > NPU_AUX_CORE5_MAX_SIZE) {
++		dev_warn(dev, "%s: invalid aux fw size (%zu)\n",
++			 NPU_AUX_CORE5_FIRMWARE, fw->size);
++		goto out;
++	}
++
++	memset_io(addr + NPU_AUX_CORE5_SHM_OFFSET, 0, NPU_AUX_CORE5_SHM_SIZE);
++	memcpy_toio(addr + NPU_AUX_CORE5_OFFSET, fw->data, fw->size);
++	wmb();
++
++	boot_addr = (u32)res->start + NPU_AUX_CORE5_OFFSET;
++	dev_info(dev, "loaded aux core%d firmware %s (%zu bytes) at 0x%08x\n",
++		 NPU_AUX_CORE5_ID, NPU_AUX_CORE5_FIRMWARE, fw->size,
++		 boot_addr);
++out:
++	release_firmware(fw);
++
++	return boot_addr;
++}
++
+ static int airoha_npu_run_firmware(struct device *dev, void __iomem *base,
+-				   struct resource *res)
++				   struct resource *res, u32 *core5_boot_addr)
+ {
+ 	const struct airoha_npu_soc_data *soc;
+ 	void __iomem *addr;
+@@ -300,19 +339,26 @@
+ 	/* Try to load firmware images using the firmware names provided via
+ 	 * dts if available.
+ 	 */
+-	if (of_find_property(dev->of_node, "firmware-name", NULL))
+-		return airoha_npu_load_firmware_from_dts(dev, addr, base);
+-
+-	/* Load rv32 npu firmware */
+-	ret = airoha_npu_load_firmware(dev, addr, soc->fw_rv32.name,
+-				       soc->fw_rv32.max_size);
++	if (of_find_property(dev->of_node, "firmware-name", NULL)) {
++		ret = airoha_npu_load_firmware_from_dts(dev, addr, base);
++	} else {
++		/* Load rv32 npu firmware */
++		ret = airoha_npu_load_firmware(dev, addr, soc->fw_rv32.name,
++					       soc->fw_rv32.max_size);
++		if (ret)
++			return ret;
++
++		/* Load data npu firmware */
++		ret = airoha_npu_load_firmware(dev, base + REG_NPU_LOCAL_SRAM,
++					       soc->fw_data.name,
++					       soc->fw_data.max_size);
++	}
+ 	if (ret)
+ 		return ret;
+ 
+-	/* Load data npu firmware */
+-	return airoha_npu_load_firmware(dev, base + REG_NPU_LOCAL_SRAM,
+-					soc->fw_data.name,
+-					soc->fw_data.max_size);
++	*core5_boot_addr = airoha_npu_load_aux_core5_firmware(dev, addr, res);
++
++	return 0;
+ }
+ 
+ static irqreturn_t airoha_npu_mbox_handler(int irq, void *npu_instance)
+@@ -779,7 +825,7 @@
+ 	struct resource res;
+ 	void __iomem *base;
+ 	int i, irq, err;
+-	u32 val;
++	u32 core5_boot_addr, val;
+ 
+ 	base = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(base))
+@@ -864,7 +910,8 @@
+ 			return -ENOMEM;
+ 	}
+ 
+-	err = airoha_npu_run_firmware(dev, base, &res);
++	core5_boot_addr = (u32)res.start;
++	err = airoha_npu_run_firmware(dev, base, &res, &core5_boot_addr);
+ 	if (err)
+ 		return err;
+ 
+@@ -889,8 +936,12 @@
+ 	msleep(100);
+ 
+ 	/* setting booting address */
+-	for (i = 0; i < NPU_NUM_CORES; i++)
+-		regmap_write(npu->regmap, REG_CR_BOOT_BASE(i), res.start);
++	for (i = 0; i < NPU_NUM_CORES; i++) {
++		u32 boot_addr = (i == NPU_AUX_CORE5_ID) ? core5_boot_addr :
++				(u32)res.start;
++
++		regmap_write(npu->regmap, REG_CR_BOOT_BASE(i), boot_addr);
++	}
+ 	usleep_range(1000, 2000);
+ 
+ 	/* enable NPU cores */

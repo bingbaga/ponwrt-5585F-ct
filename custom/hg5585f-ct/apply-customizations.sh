@@ -7,6 +7,13 @@ PATCH_FILE="$SCRIPT_DIR/config-patches/hg5585f-ct.config"
 FULLCONE_PATCH_SRC="$SCRIPT_DIR/patches/fullconenat-nft"
 FULLCONE_DIR=package/network/utils/fullconenat-nft
 PPE_BIND_PATCH=target/linux/airoha/patches-6.18/991-net-airoha-ppe-direct-cpu-programming-for-AN7581.patch
+NPU_AUX_PATCH_SRC="$SCRIPT_DIR/patches/airoha/998-net-airoha-npu-aux-core5-firmware.patch"
+NPU_AUX_PATCH_DST=target/linux/airoha/patches-6.18/998-net-airoha-npu-aux-core5-firmware.patch
+NPU_AUX_FW_GEN="$SCRIPT_DIR/npu-fw/gen_core5_poc_fw.py"
+NPU_AUX_FW_SRC="$SCRIPT_DIR/npu-fw/hg5585f_core5_rv32.bin"
+NPU_AUX_FW_DST=files/lib/firmware/airoha/hg5585f_core5_rv32.bin
+NPU_AUX_VERIFY_SRC="$SCRIPT_DIR/npu-fw/verify-npu-core5.sh"
+NPU_AUX_VERIFY_DST=files/usr/libexec/verify-npu-core5.sh
 NPU_REPO=https://github.com/Enceka/luci-app-airoha-npu
 NPU_COMMIT=${NPU_COMMIT:-6bfd3877bae156ce6376cedf307259eccd1693b2}
 
@@ -327,6 +334,22 @@ log "injected fullconenat-nft patches (011, 012) and bumped PKG_RELEASE=5"
 sed -i 's/airoha_fe_wr(eth, REG_PPE_BIND_RATE(i), 0x001e001e);/airoha_fe_wr(eth, REG_PPE_BIND_RATE(i), 0x00050005);/' "$PPE_BIND_PATCH"
 log "patched worktree AN7581 PPE default bind_rate to 0x00050005"
 
+# 3) Experimental dual-firmware NPU PoC: optional standalone RV32 binary on Core 5 (0x84500000)
+[ -f "$NPU_AUX_PATCH_SRC" ] || die "missing $NPU_AUX_PATCH_SRC"
+[ -f "$NPU_AUX_FW_GEN" ] || die "missing $NPU_AUX_FW_GEN"
+[ -f "$NPU_AUX_VERIFY_SRC" ] || die "missing $NPU_AUX_VERIFY_SRC"
+cp -f "$NPU_AUX_PATCH_SRC" "$NPU_AUX_PATCH_DST"
+mkdir -p files/lib/firmware/airoha files/usr/libexec
+if command -v python3 >/dev/null 2>&1; then
+    python3 "$NPU_AUX_FW_GEN" --self-test -o "$NPU_AUX_FW_DST"
+else
+    [ -f "$NPU_AUX_FW_SRC" ] || die "missing prebuilt $NPU_AUX_FW_SRC (and python3 unavailable)"
+    cp -f "$NPU_AUX_FW_SRC" "$NPU_AUX_FW_DST"
+fi
+cp -f "$NPU_AUX_VERIFY_SRC" "$NPU_AUX_VERIFY_DST"
+chmod 0755 "$NPU_AUX_VERIFY_DST"
+log "injected NPU Core 5 aux firmware patch, RV32 PoC binary, and verify helper"
+
 stress_maofan() {
     grep -q 'CONFIG_PACKAGE_maofan-data=y' .config || die 'maofan-data is not enabled'
     grep -q 'CONFIG_PACKAGE_luci-theme-maofan=y' .config || die 'luci-theme-maofan is not enabled'
@@ -368,6 +391,9 @@ grep -q 'LUCI_URL:=https://github.com/Enceka/luci-app-airoha-npu' package/luci-a
 [ -f "$FULLCONE_DIR/patches/012-avoid-quadratic-tuple-scans-and-lock-stalls.patch" ] || die "fullconenat-nft 012 patch missing"
 grep -qx 'PKG_RELEASE:=5' "$FULLCONE_DIR/Makefile" || die "fullconenat-nft PKG_RELEASE was not bumped to 5"
 grep -q 'airoha_fe_wr(eth, REG_PPE_BIND_RATE(i), 0x00050005);' "$PPE_BIND_PATCH" || die "PPE bind_rate patch (0x00050005) missing"
+[ -f "$NPU_AUX_PATCH_DST" ] || die "NPU aux core5 kernel patch missing"
+[ -s "$NPU_AUX_FW_DST" ] || die "NPU aux core5 RV32 firmware binary missing"
+[ -x "$NPU_AUX_VERIFY_DST" ] || die "verify-npu-core5.sh is not executable"
 [ -x files/usr/libexec/ponwrt-net-tuning.sh ] || die "ponwrt-net-tuning.sh is not executable"
 grep -q 'phy1-ap0' files/usr/libexec/ponwrt-net-tuning.sh || die "phy1-ap0 light RPS rule missing"
 [ -f files/usr/share/luci/menu.d/luci-app-vantage.json ] || die "vantage menu file missing"
