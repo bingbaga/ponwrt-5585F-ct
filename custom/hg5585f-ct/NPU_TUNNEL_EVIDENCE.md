@@ -224,10 +224,28 @@ PASS: Core 5 dual-firmware PoC verified!
 
 ---
 
-## 10. 尚未验证项（明确边界，避免过度宣称）
+## 10. 证据十：FE IFC 硬件直导 `QDMA0 RX17` 与 Core 6 实机全协议拆包/封包端到端回环（零重刷热加载）
 
-以下项目属于实施规划或工程推论，**尚未在实机跑出压测数据**，将在 Stage-1 ~ Stage-4 逐项补充实测证据：
-- 完整 VXLAN / GRE / IPIP 数据面在 Core 6 上的真实线速 `iperf3` 吞吐、PPS 与 ARM64 降载比例（目前仅验证了单包硬件通道与 5.92M/s 空循环轮询速率）；
-- FE **IFC（`0x1fb50200`）** 独立流分类规则能否替代 `CDM_VIP_QSEL` 按动态注册的自定义 VXLAN UDP 端口（不限于 `4789`，PoC-3 仅以 `4789` 作测试样本）、`IP/4`、`IP/47` 精准路由至 `RX17`；
-- OAF 流量审计将 Core 4 与 Core 6 合并后在满负载下的扫描延迟与告警准确率；
+- **固件源码与构建**：[tunnel_core6.c](file:///app/ponwrt-5585F-ct/custom/hg5585f-ct/npu-fw/tunnel/tunnel_core6.c)、[tunnel_core6.h](file:///app/ponwrt-5585F-ct/custom/hg5585f-ct/npu-fw/tunnel/tunnel_core6.h)、[tunnel_core6.ld](file:///app/ponwrt-5585F-ct/custom/hg5585f-ct/npu-fw/tunnel/tunnel_core6.ld)、[build_tunnel_core6.sh](file:///app/ponwrt-5585F-ct/custom/hg5585f-ct/npu-fw/tunnel/build_tunnel_core6.sh)。在 CCS 容器以 LLVM 19（`clang --target=riscv32 -march=rv32imc_zicsr_zifencei -mabi=ilp32 -Os` + `ld.lld`）编译生成 3,336 B 纯 `.text` 镜像（入口 `0x84700000`，`.rodata`/`.data`/`.bss` 严格为 0 字节以杜绝热加载 L1 D-Cache 脏行，SHA256 `4fbf91aa115de6192ce4addb333a1ba13596de99d67c6db983a2fb7b60009e48`），通过 `debugfs` 直接热写入运行中的 `ponwrt` Core 6（零重刷、零重启）。
+- **FE IFC (`0x1fb50200`) `forceCPU(nbq=17)` 独占引流验证（PoC-5）**：
+  - 规则 50/51 匹配 `IPv4 + proto=17 + dport=8472 / 15889`、规则 52/54 匹配 `IPv4 + proto=47 (GRE)`、规则 53/55 匹配 `IPv4 + proto=4 (IPIP)`，动作设为 `w1=(17<<10)=0x4400`、`w0=0xD0000000 (forceCPU)`；
+  - **全部命中包直接进入 `QDMA0 RX17`（`CRSN=0x1e`、`SPORT=24 [GDM4]`）**，`QDMA0 RX16` 的 `DMA_IDX` 全程保持 `0x00000002`（与未来 OAF 审计零冲突），且完全不碰 `VIP[0..31]` 与 `CDM_VIP_QSEL`（与 PPPoE/DHCP/LLDP 零冲突）。
+- **端到端物理网线实测（DECAP 5/5 + ENCAP 1/1 全部实收）**：
+  1. **五协议全量硬件拆包 + `QDMA1 TX31 -> GDM4 (lan1)` 零拷贝回发**：从外部主机 `192.168.8.20` 发送 5 个真实隧道包至 `192.168.199.100`，经 FE IFC -> `QDMA0 RX17` -> NPU Core 6 拆包（VXLAN/GRETAP 零拷贝 `buf_phys + strip_len`；GRE L3/IPIP 补 14B 以太网头）-> `QDMA1 TX31 -> GDM4`，在 `192.168.8.20:19901` 物理网卡实收 **5/5**：
+     - `[DECAP RX :19901] b'CORE6-DECAP-VXLAN-8472-VNI1100'`（自定义 UDP 端口 `8472`）
+     - `[DECAP RX :19901] b'CORE6-DECAP-VXLAN-15889-VNI2200'`（自定义 UDP 端口 `15889`）
+     - `[DECAP RX :19901] b'CORE6-DECAP-GRETAP-TEB'`（`IP/47, 0x6558`）
+     - `[DECAP RX :19901] b'CORE6-DECAP-GRE-L3'`（`IP/47, 0x0800`）
+     - `[DECAP RX :19901] b'CORE6-DECAP-IPIP-L3'`（`IP/4`）
+  2. **硬件封包（Core 6 自行计算外层 IPv4 校验和 + 构造自定义端口 UDP/VXLAN 帧）**：触发 `encap_cmd=1`（目标端口 `19902`、VNI `3300`），Core 6 经 `QDMA1 TX31 -> GDM4` 发出 110 B 封装帧（外层 IPv4 校验和 `0xA9C3` 逐位正确），在 `192.168.8.20:19902` 物理网卡实收：`flags=0x08000000 VNI=3300 inner_eth=aabbccddeeff1122334455660800 inner_payload=b'CORE6-ENCAP-VXLAN-VNI3300-LIVE-SILICON-PROOF!!'`。
+  3. **Core 6 统计与优雅退出**：`rx_pkts=5`、`decap_vxlan=2`、`decap_gretap=1`、`decap_gre=1`、`decap_ipip=1`、`encap_ok=2`、`tx_ok=7`、`tx_err=0`、`drops_unknown=0`；下发 `stop 6` 后 Core 6 自动恢复 `FE_IFC_CFG=0x00FFBB1E`、清空规则 50..55 并零故障返回 AMP Stub（`state=1`、`fault_mcause=0`、`runs=3`）。
+
+---
+
+## 11. 尚未验证项（明确边界，避免过度宣称）
+
+以下项目属于后续生产化阶段，**尚未在实机跑出压测数据**：
+- 完整内核态独占 `QDMA0 RX17`（256 描述符、`0x84840000` 缓冲池，参考 `999-02`）与持续高速 `iperf3` 线速吞吐 / PPS / ARM64 降载压测（当前 PoC 使用了 Linux 预置的 31 描述符 `RX17` 环，未推进 `RX17_CPU_IDX`）；
+- 封包方向由 PPE/QDMA 自动承接常规 LAN/WAN 业务流（如内网主机的真实 TCP/UDP 流量经 `FE IFC`/PPE 导流至 `RX18` 再由 Core 6 查表封包发往对端隧道口）的端到端生产集成；
+- OAF 流量审计在 Core 4/5 与 Core 6 隧道卸载同时满载运行时的延迟与告警准确率；
 - 隧道拆包目标为 MT7916 Wi-Fi 终端（需经 ARM64 `mt7915e` 或 WED 回环）时的实际性能上限。
