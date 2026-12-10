@@ -6,7 +6,8 @@ standard Linux vxlan, gretap, gre, and ipip interfaces onto AN7581 NPU
 Core 6 (exclusive QDMA0 RX17 + QDMA1 TX31 rings) with zero userspace
 daemon or manual devmem configuration.
 
-Watches netdev, inetaddr, IPv4 FIB, and ARP netevent notifiers; lazy-loads
+Lazily attaches to airoha-npu after rootfs/firmware probe completes;
+watches netdev, inetaddr, IPv4 FIB, and ARP netevent notifiers; lazy-loads
 airoha/tunnel_core6.bin via request_firmware(); manages FE IFC hardware
 steering rules 50..79; hot-updates tunnel_shm via seqlock; and handles
 CDM2->CDM1 slow-path reinjection in airoha_qdma_rx_process() so local,
@@ -326,7 +327,7 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
 +#endif /* AIROHA_NPU_TUNNEL_ABI_H */
 --- a/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
 +++ b/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
-@@ -0,0 +1,1631 @@
+@@ -0,0 +1,1665 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Automatic Linux kernel control plane for AN7581 NPU Core 6 tunnel offload.
@@ -831,10 +832,38 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
 +	dma_wmb();
 +}
 +
++static bool airoha_npu_tunnel_ensure_npu_locked(struct airoha_npu_tunnel *t)
++{
++	struct airoha_npu *npu;
++	void __iomem *shm_base;
++	phys_addr_t shm_phys = 0;
++
++	if (t->npu && t->shm)
++		return true;
++
++	npu = airoha_npu_get(t->eth->dev);
++	if (IS_ERR(npu))
++		return false;
++
++	shm_base = airoha_npu_aux_tunnel_shm(npu, &shm_phys);
++	if (!shm_base) {
++		airoha_npu_put(npu);
++		return false;
++	}
++
++	t->npu = npu;
++	t->shm = shm_base;
++	t->shm_phys = shm_phys;
++	dev_info(t->eth->dev,
++		 "npu_tunnel: attached to NPU (Core %u, shm=%pa)\n",
++		 AIROHA_NPU_TUNNEL_HART, &shm_phys);
++	return true;
++}
++
 +static void airoha_npu_tunnel_stop_core_locked(struct airoha_npu_tunnel *t)
 +{
 +	airoha_npu_tunnel_ifc_disable(t);
-+	if (t->core_running) {
++	if (t->core_running && t->npu) {
 +		int err = airoha_npu_aux_tunnel_stop(t->npu,
 +						     AIROHA_NPU_TUNNEL_HART);
 +		if (err)
@@ -917,6 +946,15 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
 +	bool want_active, need_retry = false;
 +	struct net_device *dev;
 +	int i;
++
++	/* Phase 0: Ensure NPU handle is attached (airoha-npu probes after airoha-eth) */
++	mutex_lock(&t->lock);
++	if (!airoha_npu_tunnel_ensure_npu_locked(t)) {
++		mutex_unlock(&t->lock);
++		schedule_delayed_work(&t->sync_work, msecs_to_jiffies(500));
++		return;
++	}
++	mutex_unlock(&t->lock);
 +
 +	/* Phase 1: Quick check under rtnl_lock whether we need to lazy-load FW */
 +	rtnl_lock();
@@ -1330,7 +1368,12 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
 +		container_of(to_delayed_work(work), struct airoha_npu_tunnel,
 +			     stats_work);
 +
-+	/* Keep ARP entries alive for active outer tunnel peers */
++	/* Keep ARP entries alive for active outer tunnel peers & lazily attach NPU */
++	mutex_lock(&t->lock);
++	if (!t->npu)
++		airoha_npu_tunnel_ensure_npu_locked(t);
++	mutex_unlock(&t->lock);
++
 +	if (READ_ONCE(t->core_running)) {
 +		bool need_sync = false;
 +		u32 i;
@@ -1523,8 +1566,18 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
 +static int airoha_npu_tunnel_status_show(struct seq_file *s, void *unused)
 +{
 +	struct airoha_npu_tunnel *t = s->private;
-+	struct tun3_shm __iomem *shm = t->shm;
++	struct tun3_shm __iomem *shm;
 +	u64 rxb, txb, cyc;
++
++	mutex_lock(&t->lock);
++	airoha_npu_tunnel_ensure_npu_locked(t);
++	shm = t->shm;
++	mutex_unlock(&t->lock);
++
++	if (!shm) {
++		seq_printf(s, "enabled=%u npu_attached=0\n", t->enabled);
++		return 0;
++	}
 +
 +	rxb = readl(&shm->rx_bytes_lo) | ((u64)readl(&shm->rx_bytes_hi) << 32);
 +	txb = readl(&shm->tx_bytes_lo) | ((u64)readl(&shm->tx_bytes_hi) << 32);
@@ -1569,12 +1622,12 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
 +		const struct tun3_tunnel *tu = &t->shadow_tunnels[i];
 +		__be32 sip = htonl(tu->outer_src_ip);
 +		__be32 dip = htonl(tu->outer_dst_ip);
-+		u32 rxp = readl(&t->shm->tunnels[i].rx_pkts);
-+		u32 txp = readl(&t->shm->tunnels[i].tx_pkts);
-+		u64 rxb = readl(&t->shm->tunnels[i].rx_bytes_lo) |
-+			  ((u64)readl(&t->shm->tunnels[i].rx_bytes_hi) << 32);
-+		u64 txb = readl(&t->shm->tunnels[i].tx_bytes_lo) |
-+			  ((u64)readl(&t->shm->tunnels[i].tx_bytes_hi) << 32);
++		u32 rxp = t->shm ? readl(&t->shm->tunnels[i].rx_pkts) : 0;
++		u32 txp = t->shm ? readl(&t->shm->tunnels[i].tx_pkts) : 0;
++		u64 rxb = t->shm ? (readl(&t->shm->tunnels[i].rx_bytes_lo) |
++			  ((u64)readl(&t->shm->tunnels[i].rx_bytes_hi) << 32)) : 0;
++		u64 txb = t->shm ? (readl(&t->shm->tunnels[i].tx_bytes_lo) |
++			  ((u64)readl(&t->shm->tunnels[i].tx_bytes_hi) << 32)) : 0;
 +
 +		seq_printf(s,
 +			   "[%u] %s proto=%s ifindex=%u dport=%u vni_key=%u %pI4->%pI4 ready=%u msg0=0x%08x msg1=0x%08x dmac=%pM rx=%u(%lluB) tx=%u(%lluB)\n",
@@ -1846,35 +1899,17 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
 +void airoha_npu_tunnel_init(struct airoha_eth *eth)
 +{
 +	struct airoha_npu_tunnel *t;
-+	struct airoha_npu *npu;
-+	void __iomem *shm_base;
-+	phys_addr_t shm_phys = 0;
 +	int err;
 +
 +	if (!eth->qdma[0].npu_tunnel_rx17_owned ||
 +	    !eth->qdma[1].npu_tunnel_tx31_owned)
 +		return;
 +
-+	npu = airoha_npu_get(eth->dev);
-+	if (IS_ERR(npu))
-+		return;
-+
-+	shm_base = airoha_npu_aux_tunnel_shm(npu, &shm_phys);
-+	if (!shm_base) {
-+		airoha_npu_put(npu);
-+		return;
-+	}
-+
 +	t = kzalloc(sizeof(*t), GFP_KERNEL);
-+	if (!t) {
-+		airoha_npu_put(npu);
++	if (!t)
 +		return;
-+	}
 +
 +	t->eth = eth;
-+	t->npu = npu;
-+	t->shm = shm_base;
-+	t->shm_phys = shm_phys;
 +	t->enabled = true;
 +	mutex_init(&t->lock);
 +	spin_lock_init(&t->cache_lock);
@@ -1918,8 +1953,8 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
 +	eth->npu_tunnel = t;
 +	schedule_delayed_work(&t->stats_work, msecs_to_jiffies(2000));
 +	dev_info(eth->dev,
-+		 "npu_tunnel: kernel control plane ready (Core %u, shm=%pa)\n",
-+		 AIROHA_NPU_TUNNEL_HART, &shm_phys);
++		 "npu_tunnel: kernel control plane registered (Core %u, lazy NPU attach)\n",
++		 AIROHA_NPU_TUNNEL_HART);
 +	return;
 +
 +err_unreg_fib:
@@ -1929,7 +1964,6 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
 +err_unreg_netdev:
 +	unregister_netdevice_notifier(&t->netdev_nb);
 +err_free:
-+	airoha_npu_put(npu);
 +	kfree(t);
 +}
 +
@@ -1955,7 +1989,8 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
 +	airoha_npu_tunnel_stop_core_locked(t);
 +	mutex_unlock(&t->lock);
 +
-+	airoha_npu_put(t->npu);
++	if (t->npu)
++		airoha_npu_put(t->npu);
 +	kfree(t);
 +}
 --- a/drivers/net/ethernet/airoha/Makefile
