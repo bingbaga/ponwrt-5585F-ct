@@ -111,8 +111,8 @@ def build_firmware():
     a.emit(CSRRCI(ZERO, 0x300, 8))      # mstatus.MIE = 0
     a.emit(CSRRW(ZERO, 0x304, ZERO))    # mie = 0
 
-    # T0 = 0x84600000 (SHM base, separated from 1 MiB code window 0x84500000..0x845FFFFF)
-    a.emit(LUI(T0, 0x84600))
+    # T0 = 0x44600000 (AN7581 NPU uncached DRAM alias for physical 0x84600000: (phys & 0x3FFFFFFF) | 0x40000000)
+    a.emit(LUI(T0, 0x44600))
 
     # Write magic = 0x56584C4E ("VXLN") = (0x56585 << 12) - 0x3B2
     a.emit(LUI(T1, 0x56585))
@@ -183,7 +183,7 @@ def _sext(val, bits):
 def simulate_self_test(blob):
     """Minimal RV32I simulator verifying boot, heartbeat, PEEK32, and POKE32."""
     BASE = 0x84500000
-    SHM = 0x84600000
+    SHM = 0x44600000
     mem = {}
     for i in range(0, len(blob), 4):
         mem[BASE + i] = struct.unpack_from("<I", blob, i)[0]
