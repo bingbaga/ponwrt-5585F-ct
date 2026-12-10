@@ -193,6 +193,6 @@ PASS: Core 5 dual-firmware PoC verified!
 
 以下项目属于实施规划或工程推论，**尚未在实机跑出压测数据**，将在 Stage-1 ~ Stage-4 逐项补充实测证据：
 - 完整 VXLAN / GRE / IPIP 数据面在 Core 6 上的真实线速 `iperf3` 吞吐、PPS 与 ARM64 降载比例（目前仅验证了单包硬件通道与 5.92M/s 空循环轮询速率）；
-- FE **IFC（`0x1fb50200`）** 独立流分类规则能否替代 `CDM_VIP_QSEL` 精准路由 UDP/4789、IP/4、IP/47 至 `RX17`；
+- FE **IFC（`0x1fb50200`）** 独立流分类规则能否替代 `CDM_VIP_QSEL` 按动态注册的自定义 VXLAN UDP 端口（不限于 `4789`，PoC-3 仅以 `4789` 作测试样本）、`IP/4`、`IP/47` 精准路由至 `RX17`；
 - OAF 流量审计将 Core 4 与 Core 6 合并后在满负载下的扫描延迟与告警准确率；
 - 隧道拆包目标为 MT7916 Wi-Fi 终端（需经 ARM64 `mt7915e` 或 WED 回环）时的实际性能上限。

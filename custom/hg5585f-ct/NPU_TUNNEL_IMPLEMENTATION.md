@@ -73,7 +73,7 @@ AN7581 NPU 的关键总线映射规则（已在 `NPU_TUNNEL_EVIDENCE.md` 实机�
 |---|---|---|---|
 | `QDMA0/1 RX00..09, 15, 21..31` | Linux `airoha_eth` | 启用 | 现网正常流量与 PPE 未绑定流量 |
 | `QDMA0/1 RX16` | **OAF 审计（Core 5）** | 全 4 Bank 屏蔽为 `0` | PPE `CRSN=0x1b` PCE 副本复制（`CDM1/2_CRSN_QSEL[6]`） |
-| **`QDMA0 RX17`** | **隧道拆包（Core 6）** | 全 4 Bank 屏蔽为 `0` | WAN 侧进来的 VXLAN（UDP/4789）、IPIP（IP/4）、GRE（IP/47）独占重定向 |
+| **`QDMA0 RX17`** | **隧道拆包（Core 6）** | 全 4 Bank 屏蔽为 `0` | WAN 侧进来的 VXLAN（按配置动态下发任意自定义 UDP 目的端口，不写死 4789）、IPIP（IP/4）、GRE（IP/47）独占重定向 |
 | **`QDMA0 RX18`** | **隧道封包（Core 6）** | 全 4 Bank 屏蔽为 `0` | LAN 侧发往隧道对端的单播流量重定向 |
 | **`QDMA1 TX31`** | **隧道直发（Core 6）** | Linux 驱动不初始化/不触碰 | 跨 PSE Crossbar 直发 `GDM1`（带 DSA `SP_TAG`）、`GDM4`（WAN 2.5G）、`GDM2`（PON，带 GEM 元数据）或回注 `CDM1` 给 ARM64 |
 | `QDMA Ingress Meter group0 32..126` | **`sqm-npu`** | N/A | 隧道直发 `desc.msg1` 填 `meter=0x7f` 即零冲突绕过；若需限速则可填入 `sqm-npu` 分配的 meter/channel 联动 |
@@ -122,12 +122,13 @@ Core 6 while (1):
   poll QDMA0 RX17 (uncached 0x4484xxxx):
     parse outer Eth + IPv4 (若分片/非 IPv4/非目标协议 → fallback 回注 CDM1)
     switch (outer_ip.proto):
-      UDP && dport==4789:  VXLAN (L2, strip 50B → addr+50, 查 VNI+inner_dmac)
+      UDP && dport in configured_vxlan_ports:
+                           VXLAN (L2, 校验 flags.I==1, strip 50B → addr+50, 查 (outer_dport, VNI, inner_dmac))
       GRE(47) && 0x6558:   GRETAP (L2, strip 38B/42B → addr+38/42, 查 Key+inner_dmac)
       GRE(47) && 0x0800:   L3 GRE (strip 24B/28B, 原地覆写 14B 目标 Eth 头, inner_ttl--)
       IPIP(4):             IPIP (strip 20B, 原地覆写 14B 目标 Eth 头, inner_ttl--)
     查表命中 → 写 QDMA1 TX31 描述符（含 fport + DSA SP_TAG + meter=0x7f 或 SQM meter）→ 敲 doorbell
-    查表 miss / 广播 / 组播 / GRE 带异常选项 → 原样回注 CDM1 交给 ARM64 内核兜底
+    查表 miss / 广播 / 组播 / 非注册 UDP 端口 / GRE 带异常选项 → 原样回注 CDM1 交给 ARM64 内核兜底
 
   // 2. Encap 方向（每次最多批处理 32 帧）
   poll QDMA0 RX18:
@@ -143,9 +144,13 @@ Core 6 while (1):
 ### 4.2 关键硬件约束与规避措施（来自 PoC 实测教训）
 1. **独占环必须在 `airoha_eth` 初始化期摘出**：绝不能在 `TX_DMA_EN=1` 时动态覆盖 Linux 正在管理的 Ring 基址或制造 `cpu != dma` 误触发；内核补丁必须在 `airoha_qdma_init_rx()` / `airoha_qdma_init_tx()` 中跳过 `QDMA0 RX17/RX18` 与 `QDMA1 TX31` 的 Linux NAPI/`page_pool` 绑定，直接将其描述符环与 2048B 报文缓冲区（带 ≥64B headroom）初始化在 `0x84840000` 保留区。
 2. **DSA 交换机口（`GDM1`，即 `lan2/3/4`）必须填写 `SP_TAG`**：PoC-4 证实未带 DSA Tag 向 `GDM1` 发 60B 帧会计入 `GDM1_TX_RUNT`；Core 6 发往 `GDM1` 时必须在 `desc.msg0` 的 `QDMA_ETH_TXMSG_SP_TAG_MASK`（bits 29:14）填入与 `airoha_dev_xmit()` 一致的 MTK DSA 端口掩码（而直连 2.5G 口 `GDM4/lan1` 填 `0`）。
-3. **外层引流与 DHCP/PPPoE 隔离**：PoC-3 使用 `VIP[0]` + `CDM_VIP_QSEL` 虽然立刻可行，但 `CDM_VIP_QSEL` 会把所有 VIP（DHCP/PPPoE/LLDP）一并导入目标环。正式方案二选一：
-   - **保守立即可用**：把 `CDM_VIP_QSEL` 指到 `RX17`，Core 6 对非隧道包（DHCP/PPPoE/LLDP）零拷贝直通回注 `CDM1` 交回 ARM64；
-   - **更优长期方案**：验证并启用 FE **IFC（`0x1fb50200`）** 独立流分类规则，按 `UDP/4789`、`IP/4`、`IP/47` 精准路由至 `RX17`，完全不碰 `CDM_VIP_QSEL`（保持 `RX04` 专供 DHCP/PPPoE）。
+3. **VXLAN 自定义 UDP 端口与外层引流隔离（严禁硬编码 4789）**：
+   - 生产环境中 VXLAN 的 UDP 端口可能是 `4789`、`8472` 或任意自定义端口，且多个 VXLAN 实例可能使用不同端口（本端监听端口与远端 VTEP 目的端口也可不同）。
+   - **硬件引流侧**：控制面从 Linux `vxlan` netdev（`dstport`）动态读取当前生效的 UDP 目的端口集合，写入空闲的 FE `VIP` 槽位（24 槽中尚余 12 槽）或 FE **IFC（`0x1fb50200`）** 规则；隧道删除时自动释放对应硬件槽位。
+   - **Core 6 数据面**：SHM 隧道表每条 VXLAN 记录显式携带 `outer_udp_dport`（拆包匹配键为 `(outer_udp_dport, VNI, inner_dmac)`，封包外层模板自带对端 `remote_udp_dport`），不写死 `4789`。
+   - **与 DHCP/PPPoE 隔离**：PoC-3 使用 `VIP[0]` + `CDM_VIP_QSEL` 虽然立刻可行，但 `CDM_VIP_QSEL` 会把所有 VIP（DHCP/PPPoE/LLDP）一并导入目标环。正式方案二选一：
+     - **保守立即可用**：把 `CDM_VIP_QSEL` 指到 `RX17`，Core 6 对非已注册隧道端口/非隧道包（DHCP/PPPoE/LLDP）零拷贝直通回注 `CDM1` 交回 ARM64；
+     - **更优长期方案**：验证并启用 FE **IFC（`0x1fb50200`）** 独立流分类规则，按动态注册的 VXLAN UDP 端口列表、`IP/4`、`IP/47` 精准路由至 `RX17`，完全不碰 `CDM_VIP_QSEL`（保持 `RX04` 专供 DHCP/PPPoE）。
 4. **回退与异常兜底**：所有 BUM（广播/未知单播/组播）、ARP/ND、分片包、超 MTU 包、GRE 异常标志位、以及隧道配置刚变更尚未刷新的流，统一原封不动回注 `CDM1` 由原生 Linux `vxlan.ko` / `ip_gre.ko` / `ipip.ko` 处理，确保协议 100% 兼容不黑洞。
 
 ---
