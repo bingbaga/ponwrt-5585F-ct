@@ -207,7 +207,24 @@ PASS: Core 5 dual-firmware PoC verified!
 
 ---
 
-## 9. 尚未验证项（明确边界，避免过度宣称）
+## 9. 证据九：热加载 AMP Stub（`998-90`）与三固件并存实机验证（`r43443-9a7ef10c04`）
+
+- **构建与刷机**：分支 `exp/npu-custom-fw @ 9a7ef10c04`（`PonWrt SNAPSHOT r43443-9a7ef10c04`），以 `custom/hg5585f-ct/patches/airoha/998-90-net-airoha-npu-amp-idle-cores.patch` 取代 Stage-0 静态 Core 5 补丁，并保留配置刷入 `192.168.199.100`。
+- **实机现象（`/usr/libexec/verify-npu-amp.sh --hotload`）**：
+  1. 启动日志：`[ 4.088056] airoha-npu 1e900000.npu: AMP aux cores enabled (mask=0x70, stub=0x84400000, tunnel=on)`，`/sys/kernel/debug/airoha_npu_aux/` 暴露 `ctrl`、`status`、`payload`、`shm`、`tunnel_payload`、`tunnel_shm` 共 6 个节点。
+  2. Core 4/5/6 全部自检就绪：`BOOT_BASE=0x84400000`，`magic=0x41555831 ("AUX1")`，`state=0x00000001`，心跳持续递增；Core 0/1/2/3/7 继续运行原厂 98K（`0x84000000`），`lan1`/`lan4`/`br-lan`/`phy0-ap0`/`phy1-ap0` 正常。
+  3. **热加载 / 运行 / 总线读 / 优雅停止闭环**：向 `tunnel_payload`（`0x84700000`）写入 168B `tunnel_poc_rv32.bin` 并执行 `echo "run 6 0x84700000 0x44800000" > ctrl` 后：
+     - Core 6 PC 跳转至 `0x84700040`，`tunnel_shm`（`0x84800000`）上报 `magic=0x56584C4E hart=6 abi=2`，心跳 **3,095,632 次/秒**；
+     - Core 6 侧 `PEEK32` 读取 `QDMA0_GLO_CFG (0x76380065)`、`QDMA1_GLO_CFG (0x76380065)`、`FE_PCE_CFG (0x00000006)`、`QDMA0_RX16_BASE (0x828D9000)` 与 ARM64 逐位一致；
+     - 执行 `echo "stop 6" > ctrl` 后，Core 6 优雅返回 AMP Stub：`state=0x00000001`、`cmd=0x00000000`、`result=0x00000000`、`fault_mcause=0x00000000`、`runs=0x00000001`。
+  4. **双切片并发 + 分区域 busy 锁 + 越界防护实机验证**：
+     - 越界入口 `run 6 0x84520000 0x44800000`（落入 SHM 间隙）被内核拒绝；
+     - Core 5 运行于 OAF 切片 `payload`（`0x84420000`，`shm=0x44520000`）期间，重写 `payload` 被正确拦截（`-EBUSY`），而热写入 `tunnel_payload`（`0x84700000`）**直接成功**；
+     - 并发运行时 8 核快照实测：Core 0/1/2/3/7 运行原厂 98K（`0x8400xxxx`）、Core 4 待命 AMP Stub（`0x84400088`）、Core 5 运行 OAF 切片（`0x84420048`）、Core 6 运行 Tunnel 切片（`0x84700048`），随后双核 `stop` 均零故障返回（`Core 5 runs=1`、`Core 6 runs=2`，`fault_mcause=0`）。
+
+---
+
+## 10. 尚未验证项（明确边界，避免过度宣称）
 
 以下项目属于实施规划或工程推论，**尚未在实机跑出压测数据**，将在 Stage-1 ~ Stage-4 逐项补充实测证据：
 - 完整 VXLAN / GRE / IPIP 数据面在 Core 6 上的真实线速 `iperf3` 吞吐、PPS 与 ARM64 降载比例（目前仅验证了单包硬件通道与 5.92M/s 空循环轮询速率）；

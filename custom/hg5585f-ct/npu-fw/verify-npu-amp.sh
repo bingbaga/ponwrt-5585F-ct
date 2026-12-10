@@ -30,15 +30,15 @@ echo ""
 echo "=== 3. AMP Stub initial status ==="
 cat "$DBG/status"
 
-# Verify Cores 4, 5, 6 all report AMP stub magic 0x41556831 and idle state 0x00000001
+# Verify Cores 4, 5, 6 all report AMP stub magic 0x41555831 ("AUX1") and idle state 0x00000001
 for h in 4 5 6; do
     line=$(grep "^core=$h enabled=1 " "$DBG/status" || true)
     if [ -z "$line" ]; then
         echo "FAIL: core=$h not enabled in AMP status"
         exit 1
     fi
-    echo "$line" | grep -q "magic=0x41556831" || {
-        echo "FAIL: core=$h missing AMP stub magic 0x41556831: $line"
+    echo "$line" | grep -q "magic=0x41555831" || {
+        echo "FAIL: core=$h missing AMP stub magic 0x41555831: $line"
         exit 1
     }
 done
@@ -68,7 +68,7 @@ echo "=== 4. Hot-load Tunnel PoC into tunnel_payload ($TUNNEL_ENTRY) & start Cor
 echo "stop $CORE" > "$DBG/ctrl"
 sleep 1
 
-dd if="$POC_BIN" of="$DBG/tunnel_payload" bs=4096 status=none
+dd if="$POC_BIN" of="$DBG/tunnel_payload" bs=4096 2>/dev/null
 echo "run $CORE $TUNNEL_ENTRY $TUNNEL_SHM_NPU" > "$DBG/ctrl"
 sleep 1
 
