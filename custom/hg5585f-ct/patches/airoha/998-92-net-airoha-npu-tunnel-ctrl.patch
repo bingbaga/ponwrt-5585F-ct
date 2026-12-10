@@ -1,0 +1,1971 @@
+From: HG5585F-CT Maintainer <hg5585f-ct@local>
+Subject: [PATCH] net: airoha: add automatic in-kernel NPU Core 6 tunnel offload control plane
+
+Add airoha_npu_tunnel.c built into airoha-eth to automatically offload
+standard Linux vxlan, gretap, gre, and ipip interfaces onto AN7581 NPU
+Core 6 (exclusive QDMA0 RX17 + QDMA1 TX31 rings) with zero userspace
+daemon or manual devmem configuration.
+
+Watches netdev, inetaddr, IPv4 FIB, and ARP netevent notifiers; lazy-loads
+airoha/tunnel_core6.bin via request_firmware(); manages FE IFC hardware
+steering rules 50..79; hot-updates tunnel_shm via seqlock; and handles
+CDM2->CDM1 slow-path reinjection in airoha_qdma_rx_process() so local,
+ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -742,13 +742,60 @@
+ }
+ 
+ static struct airoha_gdm_dev *
+-airoha_qdma_get_gdm_dev(struct airoha_eth *eth, struct airoha_qdma_desc *desc)
++airoha_qdma_get_cdm_fallback_dev(struct airoha_eth *eth, const void *buf,
++				 int len)
++{
++	const struct ethhdr *eh = (buf && len >= ETH_HLEN) ? buf : NULL;
++	struct airoha_gdm_dev *lan_fb = NULL, *any_fb = NULL;
++	int i, j;
++
++	for (i = 0; i < ARRAY_SIZE(eth->ports); i++) {
++		struct airoha_gdm_port *port = eth->ports[i];
++
++		if (!port)
++			continue;
++		for (j = 0; j < ARRAY_SIZE(port->devs); j++) {
++			struct airoha_gdm_dev *gdev = port->devs[j];
++			struct net_device *ndev;
++
++			if (!gdev)
++				continue;
++			ndev = netdev_from_priv(gdev);
++			if (!ndev || ndev->reg_state != NETREG_REGISTERED ||
++			    !(ndev->flags & IFF_UP) || netdev_uses_dsa(ndev))
++				continue;
++			if (eh && ether_addr_equal(ndev->dev_addr, eh->h_dest))
++				return gdev;
++			if (!lan_fb && airoha_is_lan_gdm_dev(gdev))
++				lan_fb = gdev;
++			if (!any_fb)
++				any_fb = gdev;
++		}
++	}
++
++	if (lan_fb)
++		return lan_fb;
++	return any_fb ? any_fb : ERR_PTR(-ENODEV);
++}
++
++static struct airoha_gdm_dev *
++airoha_qdma_get_gdm_dev(struct airoha_eth *eth, struct airoha_qdma_desc *desc,
++			const void *buf, int len, bool *cdm_fallback)
+ {
+ 	struct airoha_gdm_port *port;
+ 	u16 p, d;
+ 
+-	if (eth->soc->ops.get_dev_from_sport(desc, &p, &d))
++	*cdm_fallback = false;
++	if (eth->soc->ops.get_dev_from_sport(desc, &p, &d)) {
++		u32 sport = FIELD_GET(QDMA_ETH_RXMSG_SPORT_MASK,
++				      le32_to_cpu(READ_ONCE(desc->msg1)));
++
++		if (sport == FE_PSE_PORT_CDM2 || sport == FE_PSE_PORT_CDM1) {
++			*cdm_fallback = true;
++			return airoha_qdma_get_cdm_fallback_dev(eth, buf, len);
++		}
+ 		return ERR_PTR(-ENODEV);
++	}
+ 
+ 	if (p >= ARRAY_SIZE(eth->ports))
+ 		return ERR_PTR(-ENODEV);
+@@ -994,7 +1041,7 @@
+ 		u32 hash, reason, msg0, msg1, desc_ctrl;
+ 		struct airoha_gdm_dev *dev = NULL;
+ 		struct net_device *netdev;
+-		bool pon_control;
++		bool pon_control, cdm_fallback = false;
+ 		int data_len, len;
+ 		struct page *page;
+ 
+@@ -1016,14 +1063,16 @@
+ 		if (!len || data_len < len)
+ 			goto free_frag;
+ 
+-		dev = airoha_qdma_get_gdm_dev(eth, desc);
++		dev = airoha_qdma_get_gdm_dev(eth, desc, e->buf, len,
++					      &cdm_fallback);
+ 		if (IS_ERR(dev))
+ 			goto free_frag;
+ 
+ 		msg0 = le32_to_cpu(READ_ONCE(desc->msg0));
+ 		msg1 = le32_to_cpu(READ_ONCE(desc->msg1));
+ 		netdev = netdev_from_priv(dev);
+-		pon_control = airoha_qdma_is_pon_control(dev, msg0);
++		pon_control = !cdm_fallback &&
++			      airoha_qdma_is_pon_control(dev, msg0);
+ 		if (test_bit(AIROHA_DEV_F_PON, &dev->flags)) {
+ 			u8 channel = FIELD_GET(QDMA_ETH_RXMSG_CHANNEL_MASK, msg0);
+ 
+@@ -1074,7 +1123,7 @@
+ 			__skb_put(q->skb, len);
+ 			skb_mark_for_recycle(q->skb);
+ 			q->skb->dev = netdev;
+-			q->skb->ip_summed = CHECKSUM_UNNECESSARY;
++			q->skb->ip_summed = cdm_fallback ? CHECKSUM_NONE : CHECKSUM_UNNECESSARY;
+ 			skb_record_rx_queue(q->skb, qid);
+ 
+ 			if (airoha_qdma_lro_rx_skb(q, desc, msg1, len)) {
+@@ -5161,6 +5210,8 @@
+ 	if (err)
+ 		goto error_napi_stop;
+ 
++	airoha_npu_tunnel_init(eth);
++
+ 	return 0;
+ 
+ error_napi_stop:
+@@ -5206,6 +5257,8 @@
+ 	struct airoha_eth *eth = platform_get_drvdata(pdev);
+ 	int i;
+ 
++	airoha_npu_tunnel_deinit(eth);
++
+ 	for (i = 0; i < ARRAY_SIZE(eth->qdma); i++) {
+ 		airoha_qdma_stop_napi(&eth->qdma[i]);
+ 		airoha_qdma_tx_cleanup(&eth->qdma[i]);
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -781,6 +781,7 @@
+ 	struct airoha_npu __rcu *npu;
+ 
+ 	struct airoha_ppe *ppe;
++	struct airoha_npu_tunnel *npu_tunnel;
+ 	struct rhashtable flow_table;
+ 
+ 	struct reset_control_bulk_data rsts[AIROHA_MAX_NUM_RSTS];
+@@ -879,6 +880,8 @@
+ 			    enum tc_setup_type type, void *type_data);
+ int airoha_ppe_init(struct airoha_eth *eth);
+ void airoha_ppe_deinit(struct airoha_eth *eth);
++void airoha_npu_tunnel_init(struct airoha_eth *eth);
++void airoha_npu_tunnel_deinit(struct airoha_eth *eth);
+ void airoha_ppe_init_upd_mem(struct airoha_gdm_dev *dev, const u8 *addr);
+ u32 airoha_ppe_get_total_num_entries(struct airoha_ppe *ppe);
+ struct airoha_foe_entry *airoha_ppe_foe_get_entry(struct airoha_ppe *ppe,
+--- a/drivers/net/ethernet/airoha/airoha_npu_tunnel_abi.h
++++ b/drivers/net/ethernet/airoha/airoha_npu_tunnel_abi.h
+@@ -0,0 +1,169 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Shared ABI between Linux kernel control plane (airoha_npu_tunnel.c)
++ * and AN7581 NPU Core 6 RV32IMC data-plane firmware (tunnel_core6.c).
++ *
++ * Lives in uncached tunnel_shm @ 0x84800000 (NPU alias 0x44800000, 256 KiB).
++ */
++#ifndef AIROHA_NPU_TUNNEL_ABI_H
++#define AIROHA_NPU_TUNNEL_ABI_H
++
++#ifdef __KERNEL__
++#include <linux/types.h>
++typedef u8  tun_u8;
++typedef u16 tun_u16;
++typedef u32 tun_u32;
++#else
++#include <stdint.h>
++typedef uint8_t  tun_u8;
++typedef uint16_t tun_u16;
++typedef uint32_t tun_u32;
++#endif
++
++#define TUN3_SHM_MAGIC          0x54554E33U /* "TUN3" */
++#define TUN3_SHM_ABI_VER        3U
++#define TUN3_POOL_MAGIC         0x504F4F4CU /* "POOL" */
++
++/* Physical / NPU-uncached layout inside npu-binary@84000000 (10 MiB) */
++#define TUN3_PAYLOAD_PHYS       0x84700000U
++#define TUN3_SHM_PHYS           0x84800000U
++#define TUN3_SHM_NPU            0x44800000U
++#define TUN3_RX17_DESC_PHYS     0x84840000U
++#define TUN3_TX31_DESC_PHYS     0x84844000U
++#define TUN3_RX17_BUF_PHYS      0x84848000U
++#define TUN3_SPARE_BUF_PHYS     0x848C8000U
++#define TUN3_RING_NDESC         256U
++#define TUN3_RING_MASK          (TUN3_RING_NDESC - 1U)
++#define TUN3_BUF_STRIDE         2048U
++#define TUN3_BUF_HEADROOM       64U
++#define TUN3_BUF_LEN            (TUN3_BUF_STRIDE - TUN3_BUF_HEADROOM)
++
++#define TUN3_MAX_TUNNELS        16U
++#define TUN3_MAX_ENCAP_ROUTES   32U
++#define TUN3_MAX_DECAP_HOSTS    32U
++
++/* Global ctrl_flags */
++#define TUN3_F_OWN_RX17         (1U << 0)
++#define TUN3_F_CDM_FALLBACK     (1U << 1)
++#define TUN3_F_TX31_IRQ1        (1U << 2)
++
++/* Tunnel protocols */
++#define TUN3_PROTO_VXLAN        1U
++#define TUN3_PROTO_GRETAP       2U
++#define TUN3_PROTO_GRE          3U
++#define TUN3_PROTO_IPIP         4U
++
++/* Per-tunnel flags */
++#define TUN3_T_VALID            (1U << 0)
++#define TUN3_T_DECAP_EN         (1U << 1)
++#define TUN3_T_ENCAP_EN         (1U << 2)
++#define TUN3_T_OUTER_READY      (1U << 3)
++#define TUN3_T_HAS_GRE_KEY      (1U << 4)
++#define TUN3_T_MATCH_REMOTE_IP  (1U << 5)
++
++/* Decap host flags */
++#define TUN3_DH_VALID           (1U << 0)
++#define TUN3_DH_REWRITE_L2      (1U << 1)
++#define TUN3_DH_DEC_TTL         (1U << 2)
++
++/* Encap route flags */
++#define TUN3_ER_VALID           (1U << 0)
++#define TUN3_ER_REWRITE_L2      (1U << 1)
++#define TUN3_ER_DEC_TTL         (1U << 2)
++
++struct tun3_tunnel {
++	tun_u32 flags;
++	tun_u32 proto;
++	tun_u32 ifindex;
++	tun_u32 vxlan_vni;        /* 24-bit host VNI (VXLAN) or 32-bit key (GRE) */
++	tun_u32 outer_src_ip;     /* host-order IPv4 (e.g. 0xC0A8C764) */
++	tun_u32 outer_dst_ip;     /* host-order IPv4 (remote peer) */
++	tun_u32 outer_tx_msg0;    /* QDMA TX msg0 (DSA sp_tag / chan / queue) */
++	tun_u32 outer_tx_msg1;    /* QDMA TX msg1 (fport << 20 | 0x7f << 24) */
++	tun_u32 outer_ip_csum_base; /* Precomputed outer IPv4 csum constant (w/ proto) */
++	tun_u16 vxlan_dport_be;   /* Wire-order BE16 UDP dst port */
++	tun_u16 vxlan_dport_host; /* Host-order UDP dst port */
++	tun_u8  outer_eth[16];    /* First 14B: dst_mac(6) + src_mac(6) + 08:00 */
++	/* Live per-tunnel stats written by Core 6 */
++	tun_u32 rx_pkts;
++	tun_u32 rx_bytes_lo;
++	tun_u32 rx_bytes_hi;
++	tun_u32 tx_pkts;
++	tun_u32 tx_bytes_lo;
++	tun_u32 tx_bytes_hi;
++	tun_u32 reserved[2];
++};
++
++struct tun3_encap_route {
++	tun_u32 flags;
++	tun_u32 dst_net;          /* host-order IPv4 network */
++	tun_u32 dst_mask;         /* host-order IPv4 netmask */
++	tun_u32 tunnel_idx;       /* index into tunnels[0..15] */
++	tun_u8  inner_eth[16];    /* optional L2 rewrite for routed VXLAN/GRETAP */
++};
++
++struct tun3_decap_host {
++	tun_u32 flags;
++	tun_u32 dst_net;          /* host-order IPv4 host or subnet */
++	tun_u32 dst_mask;         /* host-order IPv4 mask */
++	tun_u32 tx_msg0;          /* QDMA TX msg0 (DSA sp_tag / chan / queue) */
++	tun_u32 tx_msg1;          /* QDMA TX msg1 (fport << 20 | 0x7f << 24) */
++	tun_u8  eth_hdr[16];      /* First 14B: dst_mac(6) + src_mac(6) + 08:00 */
++	tun_u32 reserved[3];
++};
++
++struct tun3_shm {
++	/* +0x000: Status & global telemetry (written by Core 6) */
++	tun_u32 magic;
++	tun_u32 abi_ver;
++	tun_u32 hart_id;
++	tun_u32 state;            /* 1=init, 2=running, 3=stopped */
++	tun_u32 heartbeat;
++	tun_u32 applied_cfg_seq;  /* Last cfg_seq snapshot loaded by Core 6 */
++	tun_u32 rx_pkts;
++	tun_u32 tx_ok;
++	tun_u32 tx_err;
++	tun_u32 decap_vxlan;
++	tun_u32 decap_gretap;
++	tun_u32 decap_gre;
++	tun_u32 decap_ipip;
++	tun_u32 encap_ok;
++	tun_u32 cdm_fallback;
++	tun_u32 drops_unknown;
++	tun_u32 rx_bytes_lo;
++	tun_u32 rx_bytes_hi;
++	tun_u32 tx_bytes_lo;
++	tun_u32 tx_bytes_hi;
++	tun_u32 busy_cycles_lo;
++	tun_u32 busy_cycles_hi;
++	tun_u32 max_burst;
++	tun_u32 rx_ring_idx;
++	tun_u32 tx_ring_idx;
++	tun_u32 pool_magic;
++	tun_u32 reserved_stat[6];
++
++	/* +0x080: Control header (written by Linux kernel with seqlock cfg_seq) */
++	tun_u32 cfg_seq;          /* Odd = kernel updating, Even = ready */
++	tun_u32 ctrl_flags;
++	tun_u32 tunnel_count;
++	tun_u32 encap_route_count;
++	tun_u32 decap_host_count;
++	tun_u32 reserved_ctrl[3];
++
++	/* +0x0A0: Tables */
++	struct tun3_tunnel      tunnels[TUN3_MAX_TUNNELS];
++	struct tun3_encap_route encap_routes[TUN3_MAX_ENCAP_ROUTES];
++	struct tun3_decap_host  decap_hosts[TUN3_MAX_DECAP_HOSTS];
++
++	/* Persistent zero-copy TX31 buffer ownership table */
++	tun_u32 tx_pool[TUN3_RING_NDESC];
++};
++
++#ifndef __KERNEL__
++_Static_assert(sizeof(struct tun3_tunnel) == 88, "tun3_tunnel size");
++_Static_assert(sizeof(struct tun3_encap_route) == 32, "tun3_encap_route size");
++_Static_assert(sizeof(struct tun3_decap_host) == 48, "tun3_decap_host size");
++_Static_assert(sizeof(struct tun3_shm) < 0x10000, "tun3_shm fits in 64KiB");
++#endif
++
++#endif /* AIROHA_NPU_TUNNEL_ABI_H */
+--- a/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
++++ b/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
+@@ -0,0 +1,1631 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Automatic Linux kernel control plane for AN7581 NPU Core 6 tunnel offload.
++ *
++ * Watches standard Linux tunnel interfaces (vxlan, gretap, gre, ipip), IPv4
++ * addresses/routes, and ARP neighbors via netdev/inetaddr/fib/netevent
++ * notifiers; lazy-loads airoha/tunnel_core6.bin onto NPU Core 6 via the AMP
++ * stub; programs FE IFC hardware steering rules (50..79) to exclusive ring
++ * QDMA0 RX17; and hot-updates tunnel_shm via seqlock with zero packet drops.
++ *
++ * Unmatched/local/ARP/broadcast/Wi-Fi packets are reinjected by Core 6 back
++ * to CDM1 (fport=0) and processed seamlessly by the normal Linux network stack.
++ */
++
++#include <linux/debugfs.h>
++#include <linux/delay.h>
++#include <linux/etherdevice.h>
++#include <linux/firmware.h>
++#include <linux/if_arp.h>
++#include <linux/if_bridge.h>
++#include <linux/in.h>
++#include <linux/inet.h>
++#include <linux/inetdevice.h>
++#include <linux/ip.h>
++#include <linux/mutex.h>
++#include <linux/netdevice.h>
++#include <linux/notifier.h>
++#include <linux/rtnetlink.h>
++#include <linux/seq_file.h>
++#include <linux/soc/airoha/airoha_offload.h>
++#include <linux/spinlock.h>
++#include <linux/workqueue.h>
++#include <net/arp.h>
++#include <net/dsa.h>
++#include <net/fib_notifier.h>
++#include <net/ip_fib.h>
++#include <net/ip_tunnels.h>
++#include <net/neighbour.h>
++#include <net/netevent.h>
++#include <net/nexthop.h>
++#include <net/route.h>
++#include <net/rtnetlink.h>
++#include <net/vxlan.h>
++
++#include "airoha_eth.h"
++#include "airoha_npu_tunnel_abi.h"
++#include "airoha_regs.h"
++
++#define AIROHA_NPU_TUNNEL_FW		"airoha/tunnel_core6.bin"
++#define AIROHA_NPU_TUNNEL_HART		6U
++#define AIROHA_NPU_TUNNEL_IFC_BASE	50U
++#define AIROHA_NPU_TUNNEL_IFC_MAX	30U /* rules 50..79 */
++#define AIROHA_NPU_TUNNEL_MAX_NEIGHS	64U
++#define AIROHA_NPU_TUNNEL_MAX_EPORTS	8U
++#define AIROHA_NPU_TUNNEL_MAX_MANUAL_DH	16U
++
++#define REG_FE_IFC_CMD			(CSR_IFC_BASE + 0x04)
++#define REG_FE_IFC_DATA0		(CSR_IFC_BASE + 0x10)
++#define REG_FE_IFC_DATA1		(CSR_IFC_BASE + 0x14)
++#define REG_FE_IFC_DATA2		(CSR_IFC_BASE + 0x18)
++
++struct airoha_tun_cached_route {
++	bool valid;
++	u32 dst_net;
++	u32 dst_mask;
++	int ifindex;
++};
++
++struct airoha_tun_cached_neigh {
++	bool valid;
++	__be32 ip;
++	int ifindex;
++	u8 mac[ETH_ALEN];
++};
++
++struct airoha_tun_encap_port {
++	bool valid;
++	u8 proto;
++	u16 dport;
++};
++
++struct airoha_tun_manual_dh {
++	bool valid;
++	__be32 ip;
++	u8 mac[ETH_ALEN];
++	char devname[IFNAMSIZ];
++	bool dec_ttl;
++};
++
++struct airoha_npu_tunnel {
++	struct airoha_eth *eth;
++	struct airoha_npu *npu;
++	struct tun3_shm __iomem *shm;
++	phys_addr_t shm_phys;
++
++	struct mutex lock;
++	spinlock_t cache_lock;
++
++	struct delayed_work sync_work;
++	struct delayed_work stats_work;
++
++	struct notifier_block netdev_nb;
++	struct notifier_block inetaddr_nb;
++	struct notifier_block fib_nb;
++	struct notifier_block netevent_nb;
++
++	bool enabled;
++	bool fw_loaded;
++	bool core_running;
++	bool ifc_active;
++	u32 orig_ifc_cfg;
++	u32 cfg_seq;
++	unsigned int ifc_rules_used;
++
++	struct airoha_tun_cached_route cached_routes[TUN3_MAX_ENCAP_ROUTES];
++	struct airoha_tun_cached_neigh cached_neighs[AIROHA_NPU_TUNNEL_MAX_NEIGHS];
++	struct airoha_tun_encap_port encap_ports[AIROHA_NPU_TUNNEL_MAX_EPORTS];
++	struct airoha_tun_manual_dh manual_dh[AIROHA_NPU_TUNNEL_MAX_MANUAL_DH];
++
++	/* Shadow copies for lock-free / clean debugfs display */
++	struct tun3_tunnel shadow_tunnels[TUN3_MAX_TUNNELS];
++	char shadow_names[TUN3_MAX_TUNNELS][IFNAMSIZ];
++	struct tun3_encap_route shadow_encap[TUN3_MAX_ENCAP_ROUTES];
++	struct tun3_decap_host shadow_decap[TUN3_MAX_DECAP_HOSTS];
++	u32 shadow_tun_cnt;
++	u32 shadow_encap_cnt;
++	u32 shadow_decap_cnt;
++
++	struct dentry *debugfs_dir;
++};
++
++static const char *tun3_proto_name(u32 proto)
++{
++	switch (proto) {
++	case TUN3_PROTO_VXLAN:
++		return "vxlan";
++	case TUN3_PROTO_GRETAP:
++		return "gretap";
++	case TUN3_PROTO_GRE:
++		return "gre";
++	case TUN3_PROTO_IPIP:
++		return "ipip";
++	default:
++		return "unknown";
++	}
++}
++
++static u32 tun3_calc_csum_base(u32 src_ip, u32 dst_ip, u8 ip_proto)
++{
++	return 0x4500U + 0x4000U + ((64U << 8) | ip_proto) +
++	       (src_ip >> 16) + (src_ip & 0xFFFFU) +
++	       (dst_ip >> 16) + (dst_ip & 0xFFFFU);
++}
++
++static bool airoha_tun_is_supported_kind(const struct net_device *dev)
++{
++	const char *kind;
++
++	if (!dev || !dev->rtnl_link_ops || !dev->rtnl_link_ops->kind)
++		return false;
++
++	kind = dev->rtnl_link_ops->kind;
++	return !strcmp(kind, "vxlan") || !strcmp(kind, "gretap") ||
++	       !strcmp(kind, "gre") || !strcmp(kind, "ipip");
++}
++
++/* ---------- FE IFC (0x1fb50200) Hardware Steering Rules 50..79 ---------- */
++
++static void airoha_ifc_write_raw(struct airoha_eth *eth, u32 bank, u32 rule,
++				 u32 page, u32 w0, u32 w1, u32 w2, int nwords)
++{
++	u32 cmd = 3U | (bank << 4) | (page << 8) | (rule << 16);
++	int i;
++
++	airoha_fe_wr(eth, REG_FE_IFC_DATA0, w0);
++	if (nwords >= 2)
++		airoha_fe_wr(eth, REG_FE_IFC_DATA1, w1);
++	if (nwords >= 3)
++		airoha_fe_wr(eth, REG_FE_IFC_DATA2, w2);
++	airoha_fe_wr(eth, REG_FE_IFC_CMD, cmd);
++
++	for (i = 0; i < 1000; i++) {
++		if (airoha_fe_rr(eth, REG_FE_IFC_CMD) & BIT(31))
++			break;
++		udelay(1);
++	}
++}
++
++static void airoha_ifc_clear_rule(struct airoha_eth *eth, u32 rule)
++{
++	u32 page;
++
++	airoha_ifc_write_raw(eth, 2, rule, 2, 0, 0, 0, 1);
++	airoha_ifc_write_raw(eth, 2, rule, 1, 0, 0, 0, 3);
++	airoha_ifc_write_raw(eth, 2, rule, 0, 0, 0, 0, 2);
++	for (page = 0; page <= 8; page++)
++		airoha_ifc_write_raw(eth, 0, rule, page, 0, 0, 0, 2);
++}
++
++static void airoha_ifc_set_rx17_rule(struct airoha_eth *eth, u32 rule,
++				     u8 ip_proto, u16 dport, bool match_dport)
++{
++	u32 page;
++
++	/* Bank 0 TCAM pages 0..7 */
++	for (page = 0; page < 8; page++) {
++		u32 v0 = 0, v1 = 0;
++
++		if (page == 1) {
++			v0 = ip_proto;
++			v1 = ip_proto;
++		} else if (page == 6) {
++			if (match_dport) {
++				v0 = dport;
++				v1 = dport;
++			} else {
++				v0 = 0;
++				v1 = 0xFFFFU;
++			}
++		}
++		airoha_ifc_write_raw(eth, 0, rule, page, v0, v1, 0, 2);
++	}
++
++	/* Page 8: IPv4VLD + ip_protocol (+ dport if match_dport) */
++	airoha_ifc_write_raw(eth, 0, rule, 8, 0x42U,
++			     match_dport ? 0xC2U : 0x42U, 0, 2);
++
++	/* Bank 2 Action: forceCPU -> QDMA0 RX17 (nbq=17 << 10 = 0x4400) */
++	airoha_ifc_write_raw(eth, 2, rule, 0, 0, 0, 0, 2);
++	airoha_ifc_write_raw(eth, 2, rule, 1, 0, 0,
++			     (AIROHA_NPU_TUNNEL_RX_RING << 10), 3);
++	airoha_ifc_write_raw(eth, 2, rule, 2, 0xD0000000U, 0, 0, 1);
++}
++
++static void airoha_npu_tunnel_ifc_disable(struct airoha_npu_tunnel *t)
++{
++	unsigned int i;
++
++	if (t->ifc_active) {
++		airoha_fe_wr(t->eth, REG_FE_CSR_IFC_CFG, t->orig_ifc_cfg);
++		t->ifc_active = false;
++	}
++	for (i = 0; i < t->ifc_rules_used; i++)
++		airoha_ifc_clear_rule(t->eth, AIROHA_NPU_TUNNEL_IFC_BASE + i);
++	t->ifc_rules_used = 0;
++}
++
++static void airoha_npu_tunnel_ifc_apply(struct airoha_npu_tunnel *t,
++					const struct tun3_tunnel *tuns,
++					u32 tun_cnt)
++{
++	u16 vx_ports[TUN3_MAX_TUNNELS];
++	unsigned int n_vx = 0, used = 0, i, j;
++	bool need_gre = false, need_ipip = false;
++
++	for (i = 0; i < tun_cnt; i++) {
++		if (!(tuns[i].flags & TUN3_T_DECAP_EN))
++			continue;
++		if (tuns[i].proto == TUN3_PROTO_VXLAN && tuns[i].vxlan_dport_host) {
++			bool dup = false;
++
++			for (j = 0; j < n_vx; j++) {
++				if (vx_ports[j] == tuns[i].vxlan_dport_host) {
++					dup = true;
++					break;
++				}
++			}
++			if (!dup && n_vx < ARRAY_SIZE(vx_ports))
++				vx_ports[n_vx++] = tuns[i].vxlan_dport_host;
++		} else if (tuns[i].proto == TUN3_PROTO_GRETAP ||
++			   tuns[i].proto == TUN3_PROTO_GRE) {
++			need_gre = true;
++		} else if (tuns[i].proto == TUN3_PROTO_IPIP) {
++			need_ipip = true;
++		}
++	}
++
++	for (i = 0; i < n_vx && used < AIROHA_NPU_TUNNEL_IFC_MAX; i++) {
++		airoha_ifc_set_rx17_rule(t->eth,
++					 AIROHA_NPU_TUNNEL_IFC_BASE + used,
++					 IPPROTO_UDP, vx_ports[i], true);
++		used++;
++	}
++	if (need_gre && used < AIROHA_NPU_TUNNEL_IFC_MAX) {
++		airoha_ifc_set_rx17_rule(t->eth,
++					 AIROHA_NPU_TUNNEL_IFC_BASE + used,
++					 IPPROTO_GRE, 0, false);
++		used++;
++	}
++	if (need_ipip && used < AIROHA_NPU_TUNNEL_IFC_MAX) {
++		airoha_ifc_set_rx17_rule(t->eth,
++					 AIROHA_NPU_TUNNEL_IFC_BASE + used,
++					 IPPROTO_IPIP, 0, false);
++		used++;
++	}
++
++	/* Optional L4 encap steering rules configured via debugfs encap_port */
++	spin_lock_bh(&t->cache_lock);
++	for (i = 0; i < AIROHA_NPU_TUNNEL_MAX_EPORTS &&
++	     used < AIROHA_NPU_TUNNEL_IFC_MAX; i++) {
++		if (!t->encap_ports[i].valid)
++			continue;
++		airoha_ifc_set_rx17_rule(t->eth,
++					 AIROHA_NPU_TUNNEL_IFC_BASE + used,
++					 t->encap_ports[i].proto,
++					 t->encap_ports[i].dport, true);
++		used++;
++	}
++	spin_unlock_bh(&t->cache_lock);
++
++	/* Clear any stale rules from previous sync */
++	for (i = used; i < t->ifc_rules_used; i++)
++		airoha_ifc_clear_rule(t->eth, AIROHA_NPU_TUNNEL_IFC_BASE + i);
++	t->ifc_rules_used = used;
++
++	if (used) {
++		if (!t->ifc_active) {
++			t->orig_ifc_cfg = airoha_fe_rr(t->eth, REG_FE_CSR_IFC_CFG);
++			t->ifc_active = true;
++		}
++		airoha_fe_set(t->eth, REG_FE_CSR_IFC_CFG, FE_IFC_EN_MASK);
++	} else {
++		airoha_npu_tunnel_ifc_disable(t);
++	}
++}
++
++/* ---------- Hardware Egress Resolution (GDM / Bridge / DSA / PON) ---------- */
++
++static struct airoha_gdm_dev *
++airoha_npu_tunnel_find_gdm(struct airoha_eth *eth, struct net_device *ndev)
++{
++	int i, j;
++
++	for (i = 0; i < ARRAY_SIZE(eth->ports); i++) {
++		struct airoha_gdm_port *port = eth->ports[i];
++
++		if (!port)
++			continue;
++		for (j = 0; j < ARRAY_SIZE(port->devs); j++) {
++			struct airoha_gdm_dev *gdev = port->devs[j];
++
++			if (gdev && netdev_from_priv(gdev) == ndev)
++				return gdev;
++		}
++	}
++	return NULL;
++}
++
++static int airoha_npu_tunnel_resolve_egress(struct airoha_eth *eth,
++					    struct net_device *dev,
++					    const u8 *dst_mac,
++					    u32 *out_msg0, u32 *out_msg1,
++					    u8 *out_src_mac)
++{
++	struct net_device *phy_dev = dev;
++	struct net_device *held_dev = NULL;
++	struct airoha_gdm_dev *gdev;
++	int dsa_port = -1;
++	int fport;
++	u32 msg0 = 0, msg1 = 0;
++
++	if (!dev || !is_valid_ether_addr(dst_mac))
++		return -EINVAL;
++
++	ether_addr_copy(out_src_mac, dev->dev_addr);
++
++	/* Resolve bridge master -> physical bridge port using FDB */
++	if (netif_is_bridge_master(dev)) {
++		struct net_device_path_stack stack;
++		struct net_device_path_ctx ctx = {
++			.dev = dev,
++		};
++		int i;
++
++		ether_addr_copy(ctx.daddr, dst_mac);
++		rcu_read_lock();
++		if (!dev_fill_forward_path(&ctx, &stack)) {
++			for (i = 0; i < stack.num_paths; i++) {
++				if (stack.path[i].type == DEV_PATH_BRIDGE &&
++				    i + 1 < stack.num_paths &&
++				    stack.path[i + 1].dev) {
++					held_dev = (struct net_device *)
++						   stack.path[i + 1].dev;
++					dev_hold(held_dev);
++					break;
++				}
++			}
++		}
++		rcu_read_unlock();
++		if (!held_dev)
++			return -ENOENT;
++		phy_dev = held_dev;
++	}
++
++#if IS_ENABLED(CONFIG_NET_DSA)
++	{
++		struct dsa_port *dp = dsa_port_from_netdev(phy_dev);
++
++		if (!IS_ERR(dp)) {
++			dsa_port = dp->index;
++			phy_dev = dsa_port_to_conduit(dp);
++		}
++	}
++#endif
++
++	gdev = airoha_npu_tunnel_find_gdm(eth, phy_dev);
++	if (!gdev) {
++		if (held_dev)
++			dev_put(held_dev);
++		return -EOPNOTSUPP;
++	}
++
++	fport = airoha_get_fe_port(gdev);
++	if (test_bit(AIROHA_DEV_F_PON, &gdev->flags)) {
++		u32 pon_tag = READ_ONCE(gdev->pon_qdma_tag);
++		u8 channel;
++
++		if (!(pon_tag & AIROHA_PON_QDMA_VALID)) {
++			if (held_dev)
++				dev_put(held_dev);
++			return -EAGAIN;
++		}
++		channel = FIELD_GET(AIROHA_PON_QDMA_TCONT_MASK, pon_tag);
++		msg0 = FIELD_PREP(QDMA_ETH_TXMSG_CHAN_MASK, channel);
++		if (!(pon_tag & AIROHA_PON_QDMA_EPON))
++			msg0 |= FIELD_PREP(QDMA_ETH_TXMSG_SP_TAG_MASK,
++					   FIELD_GET(AIROHA_PON_QDMA_GEM_MASK,
++						     pon_tag));
++		msg1 = FIELD_PREP(QDMA_ETH_TXMSG_NBOQ_MASK, channel) |
++		       FIELD_PREP(QDMA_ETH_TXMSG_FPORT_MASK, fport) |
++		       FIELD_PREP(QDMA_ETH_TXMSG_METER_MASK, 0x7f) |
++		       FIELD_PREP(QDMA_ETH_TXMSG_ACNT_G0_MASK, 0x1f) |
++		       FIELD_PREP(QDMA_ETH_TXMSG_ACNT_G1_MASK, 0x1f);
++	} else {
++		u32 sp_tag = (dsa_port >= 0) ? (BIT(dsa_port) & 0x3fU) : 0U;
++		u8 chan = (dsa_port >= 0) ?
++			  (dsa_port % AIROHA_NUM_QOS_CHANNELS) : 0U;
++
++		msg0 = FIELD_PREP(QDMA_ETH_TXMSG_CHAN_MASK, chan) |
++		       FIELD_PREP(QDMA_ETH_TXMSG_SP_TAG_MASK, sp_tag);
++		msg1 = FIELD_PREP(QDMA_ETH_TXMSG_NBOQ_MASK, gdev->nbq) |
++		       FIELD_PREP(QDMA_ETH_TXMSG_FPORT_MASK, fport) |
++		       FIELD_PREP(QDMA_ETH_TXMSG_METER_MASK, 0x7f);
++	}
++
++	if (held_dev)
++		dev_put(held_dev);
++
++	*out_msg0 = msg0;
++	*out_msg1 = msg1;
++	return 0;
++}
++
++/* ---------- Core 6 Firmware Lifecycle & Seqlock SHM Publish ---------- */
++
++static void airoha_npu_tunnel_publish_shm(struct airoha_npu_tunnel *t,
++					  const struct tun3_tunnel *tuns,
++					  u32 tun_cnt,
++					  const struct tun3_encap_route *er,
++					  u32 er_cnt,
++					  const struct tun3_decap_host *dh,
++					  u32 dh_cnt)
++{
++	struct tun3_shm __iomem *shm = t->shm;
++	u32 i;
++
++	/* Odd cfg_seq signals Core 6 that update is in progress */
++	t->cfg_seq = (t->cfg_seq & ~1U) + 1U;
++	writel(t->cfg_seq, &shm->cfg_seq);
++	dma_wmb();
++
++	writel(TUN3_F_OWN_RX17 | TUN3_F_CDM_FALLBACK | TUN3_F_TX31_IRQ1,
++	       &shm->ctrl_flags);
++	writel(tun_cnt, &shm->tunnel_count);
++	writel(er_cnt, &shm->encap_route_count);
++	writel(dh_cnt, &shm->decap_host_count);
++
++	for (i = 0; i < tun_cnt; i++) {
++		/* Preserve live per-tunnel stats if same ifindex remains in same slot */
++		struct tun3_tunnel tmp = tuns[i];
++
++		if (readl(&shm->tunnels[i].ifindex) == tmp.ifindex &&
++		    readl(&shm->tunnels[i].proto) == tmp.proto) {
++			tmp.rx_pkts = readl(&shm->tunnels[i].rx_pkts);
++			tmp.rx_bytes_lo = readl(&shm->tunnels[i].rx_bytes_lo);
++			tmp.rx_bytes_hi = readl(&shm->tunnels[i].rx_bytes_hi);
++			tmp.tx_pkts = readl(&shm->tunnels[i].tx_pkts);
++			tmp.tx_bytes_lo = readl(&shm->tunnels[i].tx_bytes_lo);
++			tmp.tx_bytes_hi = readl(&shm->tunnels[i].tx_bytes_hi);
++		}
++		memcpy_toio(&shm->tunnels[i], &tmp, sizeof(tmp));
++	}
++	if (er_cnt)
++		memcpy_toio(shm->encap_routes, er, er_cnt * sizeof(*er));
++	if (dh_cnt)
++		memcpy_toio(shm->decap_hosts, dh, dh_cnt * sizeof(*dh));
++
++	dma_wmb();
++	/* Even cfg_seq commits atomic snapshot to Core 6 */
++	t->cfg_seq++;
++	writel(t->cfg_seq, &shm->cfg_seq);
++	dma_wmb();
++}
++
++static void airoha_npu_tunnel_stop_core_locked(struct airoha_npu_tunnel *t)
++{
++	airoha_npu_tunnel_ifc_disable(t);
++	if (t->core_running) {
++		int err = airoha_npu_aux_tunnel_stop(t->npu,
++						     AIROHA_NPU_TUNNEL_HART);
++		if (err)
++			dev_warn(t->eth->dev,
++				 "npu_tunnel: stop core %u returned %d\n",
++				 AIROHA_NPU_TUNNEL_HART, err);
++		else
++			dev_info(t->eth->dev,
++				 "npu_tunnel: Core %u stopped cleanly (idle)\n",
++				 AIROHA_NPU_TUNNEL_HART);
++		t->core_running = false;
++	}
++}
++
++static bool airoha_npu_tunnel_has_active_dev_rtnl(void)
++{
++	struct net_device *dev;
++
++	for_each_netdev(&init_net, dev) {
++		if ((dev->flags & IFF_UP) && airoha_tun_is_supported_kind(dev))
++			return true;
++	}
++	return false;
++}
++
++static void airoha_npu_tunnel_add_encap_route(struct tun3_encap_route *er,
++					      u32 *cnt, u32 dst_net,
++					      u32 dst_mask, u32 tun_idx,
++					      u32 flags, const u8 *inner_eth)
++{
++	u32 i;
++
++	if (*cnt >= TUN3_MAX_ENCAP_ROUTES)
++		return;
++	dst_net &= dst_mask;
++	for (i = 0; i < *cnt; i++) {
++		if (er[i].dst_net == dst_net && er[i].dst_mask == dst_mask &&
++		    er[i].tunnel_idx == tun_idx)
++			return;
++	}
++	er[*cnt].flags = TUN3_ER_VALID | flags;
++	er[*cnt].dst_net = dst_net;
++	er[*cnt].dst_mask = dst_mask;
++	er[*cnt].tunnel_idx = tun_idx;
++	if (inner_eth)
++		memcpy(er[*cnt].inner_eth, inner_eth, 14);
++	else
++		memset(er[*cnt].inner_eth, 0, sizeof(er[*cnt].inner_eth));
++	(*cnt)++;
++}
++
++static void airoha_npu_tunnel_sort_encap(struct tun3_encap_route *er, u32 cnt)
++{
++	u32 i, j;
++
++	/* Longest prefix match first (highest popcount(dst_mask)) */
++	for (i = 1; i < cnt; i++) {
++		struct tun3_encap_route key = er[i];
++		int kw = hweight32(key.dst_mask);
++
++		j = i;
++		while (j > 0 && hweight32(er[j - 1].dst_mask) < kw) {
++			er[j] = er[j - 1];
++			j--;
++		}
++		er[j] = key;
++	}
++}
++
++static void airoha_npu_tunnel_sync_work(struct work_struct *work)
++{
++	struct airoha_npu_tunnel *t =
++		container_of(to_delayed_work(work), struct airoha_npu_tunnel,
++			     sync_work);
++	struct tun3_tunnel *tuns;
++	struct tun3_encap_route *er;
++	struct tun3_decap_host *dh;
++	char names[TUN3_MAX_TUNNELS][IFNAMSIZ];
++	u32 tun_cnt = 0, er_cnt = 0, dh_cnt = 0;
++	bool want_active, need_retry = false;
++	struct net_device *dev;
++	int i;
++
++	/* Phase 1: Quick check under rtnl_lock whether we need to lazy-load FW */
++	rtnl_lock();
++	want_active = READ_ONCE(t->enabled) &&
++		      airoha_npu_tunnel_has_active_dev_rtnl();
++	rtnl_unlock();
++
++	if (want_active && !READ_ONCE(t->fw_loaded)) {
++		const struct firmware *fw = NULL;
++		int err;
++
++		err = request_firmware(&fw, AIROHA_NPU_TUNNEL_FW, t->eth->dev);
++		if (err) {
++			dev_err_ratelimited(t->eth->dev,
++					    "npu_tunnel: failed to load %s (%d)\n",
++					    AIROHA_NPU_TUNNEL_FW, err);
++			return;
++		}
++		mutex_lock(&t->lock);
++		if (!t->fw_loaded) {
++			err = airoha_npu_aux_tunnel_load(t->npu, fw->data,
++							 fw->size);
++			if (err) {
++				dev_err(t->eth->dev,
++					"npu_tunnel: aux_tunnel_load failed (%d)\n",
++					err);
++			} else {
++				t->fw_loaded = true;
++				dev_info(t->eth->dev,
++					 "npu_tunnel: loaded %s (%zu bytes) to 0x%x\n",
++					 AIROHA_NPU_TUNNEL_FW, fw->size,
++					 TUN3_PAYLOAD_PHYS);
++			}
++		}
++		mutex_unlock(&t->lock);
++		release_firmware(fw);
++		if (!READ_ONCE(t->fw_loaded))
++			return;
++	}
++
++	tuns = kcalloc(TUN3_MAX_TUNNELS, sizeof(*tuns), GFP_KERNEL);
++	er = kcalloc(TUN3_MAX_ENCAP_ROUTES, sizeof(*er), GFP_KERNEL);
++	dh = kcalloc(TUN3_MAX_DECAP_HOSTS, sizeof(*dh), GFP_KERNEL);
++	if (!tuns || !er || !dh)
++		goto out_free;
++
++	/* Phase 2: Snapshot full kernel tunnel + route + neighbor topology */
++	rtnl_lock();
++	mutex_lock(&t->lock);
++
++	if (!t->enabled) {
++		airoha_npu_tunnel_stop_core_locked(t);
++		t->shadow_tun_cnt = 0;
++		t->shadow_encap_cnt = 0;
++		t->shadow_decap_cnt = 0;
++		goto out_unlock;
++	}
++
++	for_each_netdev(&init_net, dev) {
++		const char *kind;
++		struct tun3_tunnel *ent;
++		__be32 saddr = 0, daddr = 0;
++		int oif = 0;
++		u8 ip_proto = 0;
++		struct in_device *in_dev;
++
++		if (!(dev->flags & IFF_UP) || !airoha_tun_is_supported_kind(dev))
++			continue;
++		if (tun_cnt >= TUN3_MAX_TUNNELS)
++			break;
++
++		kind = dev->rtnl_link_ops->kind;
++		ent = &tuns[tun_cnt];
++		ent->ifindex = dev->ifindex;
++		ent->flags = TUN3_T_VALID | TUN3_T_DECAP_EN;
++
++		if (!strcmp(kind, "vxlan")) {
++			const struct vxlan_dev *vx = netdev_priv(dev);
++
++			if (vx->cfg.flags & VXLAN_F_COLLECT_METADATA)
++				continue;
++			if (vx->cfg.saddr.sa.sa_family == AF_INET6 ||
++			    vx->cfg.remote_ip.sa.sa_family == AF_INET6)
++				continue;
++
++			ent->proto = TUN3_PROTO_VXLAN;
++			ent->vxlan_dport_be = vx->cfg.dst_port;
++			ent->vxlan_dport_host = ntohs(vx->cfg.dst_port);
++			ent->vxlan_vni = be32_to_cpu(vx->cfg.vni);
++			if (vx->cfg.saddr.sa.sa_family == AF_INET)
++				saddr = vx->cfg.saddr.sin.sin_addr.s_addr;
++			if (vx->cfg.remote_ip.sa.sa_family == AF_INET)
++				daddr = vx->cfg.remote_ip.sin.sin_addr.s_addr;
++			else if (vx->default_dst.remote_ip.sa.sa_family == AF_INET)
++				daddr = vx->default_dst.remote_ip.sin.sin_addr.s_addr;
++			oif = vx->cfg.remote_ifindex;
++			ip_proto = IPPROTO_UDP;
++		} else {
++			const struct ip_tunnel *ipt = netdev_priv(dev);
++
++			if (ipt->collect_md)
++				continue;
++			if (!strcmp(kind, "gretap")) {
++				ent->proto = TUN3_PROTO_GRETAP;
++				ip_proto = IPPROTO_GRE;
++			} else if (!strcmp(kind, "gre")) {
++				ent->proto = TUN3_PROTO_GRE;
++				ip_proto = IPPROTO_GRE;
++			} else {
++				ent->proto = TUN3_PROTO_IPIP;
++				ip_proto = IPPROTO_IPIP;
++			}
++			saddr = ipt->parms.iph.saddr;
++			daddr = ipt->parms.iph.daddr;
++			oif = ipt->parms.link;
++			if (ip_proto == IPPROTO_GRE &&
++			    (test_bit(IP_TUNNEL_KEY_BIT, ipt->parms.i_flags) ||
++			     test_bit(IP_TUNNEL_KEY_BIT, ipt->parms.o_flags))) {
++				ent->flags |= TUN3_T_HAS_GRE_KEY;
++				ent->vxlan_vni = ntohl(ipt->parms.i_key ?
++						       ipt->parms.i_key :
++						       ipt->parms.o_key);
++			}
++		}
++
++		if (daddr) {
++			struct flowi4 fl4 = {
++				.daddr = daddr,
++				.saddr = saddr,
++				.flowi4_oif = oif,
++				.flowi4_proto = ip_proto,
++			};
++			struct rtable *rt;
++
++			ent->flags |= TUN3_T_MATCH_REMOTE_IP;
++			rt = ip_route_output_key(&init_net, &fl4);
++			if (!IS_ERR(rt)) {
++				__be32 gw = rt_nexthop(rt, daddr);
++				struct net_device *out_dev = rt->dst.dev;
++				struct neighbour *n;
++
++				if (!saddr)
++					saddr = fl4.saddr;
++				n = neigh_lookup(&arp_tbl, &gw, out_dev);
++				if (!n)
++					n = __neigh_create(&arp_tbl, &gw,
++							   out_dev, false);
++				if (!IS_ERR_OR_NULL(n)) {
++					if (n->nud_state & NUD_VALID) {
++						u8 dmac[ETH_ALEN], smac[ETH_ALEN];
++						u32 msg0 = 0, msg1 = 0;
++
++						read_lock_bh(&n->lock);
++						ether_addr_copy(dmac, n->ha);
++						read_unlock_bh(&n->lock);
++
++						if (!airoha_npu_tunnel_resolve_egress(
++								t->eth, out_dev,
++								dmac, &msg0,
++								&msg1, smac)) {
++							ether_addr_copy(ent->outer_eth, dmac);
++							ether_addr_copy(ent->outer_eth + 6, smac);
++							ent->outer_eth[12] = 0x08;
++							ent->outer_eth[13] = 0x00;
++							ent->outer_tx_msg0 = msg0;
++							ent->outer_tx_msg1 = msg1;
++							ent->outer_ip_csum_base =
++								tun3_calc_csum_base(
++									ntohl(saddr),
++									ntohl(daddr),
++									ip_proto);
++							ent->flags |= TUN3_T_OUTER_READY |
++								      TUN3_T_ENCAP_EN;
++						}
++					} else {
++						neigh_event_send(n, NULL);
++						need_retry = true;
++					}
++					neigh_release(n);
++				}
++				ip_rt_put(rt);
++			}
++		}
++
++		ent->outer_src_ip = ntohl(saddr);
++		ent->outer_dst_ip = ntohl(daddr);
++		strscpy(names[tun_cnt], dev->name, IFNAMSIZ);
++
++		/* Auto-add connected IPv4 subnets on this tunnel to encap_routes[] */
++		in_dev = __in_dev_get_rtnl(dev);
++		if (in_dev) {
++			const struct in_ifaddr *ifa;
++
++			in_dev_for_each_ifa_rtnl(ifa, in_dev) {
++				if (ifa->ifa_mask)
++					airoha_npu_tunnel_add_encap_route(
++						er, &er_cnt,
++						ntohl(ifa->ifa_address & ifa->ifa_mask),
++						ntohl(ifa->ifa_mask),
++						tun_cnt, 0, NULL);
++			}
++		}
++
++		/* Auto-add explicit FIB routes pointing to this tunnel */
++		spin_lock_bh(&t->cache_lock);
++		for (i = 0; i < TUN3_MAX_ENCAP_ROUTES; i++) {
++			if (t->cached_routes[i].valid &&
++			    t->cached_routes[i].ifindex == dev->ifindex) {
++				airoha_npu_tunnel_add_encap_route(
++					er, &er_cnt,
++					t->cached_routes[i].dst_net,
++					t->cached_routes[i].dst_mask,
++					tun_cnt, 0, NULL);
++			}
++		}
++		/* Auto-add L3-routed VXLAN/GRETAP peer /32 with inner L2 rewrite */
++		if (ent->proto == TUN3_PROTO_VXLAN ||
++		    ent->proto == TUN3_PROTO_GRETAP) {
++			for (i = 0; i < AIROHA_NPU_TUNNEL_MAX_NEIGHS; i++) {
++				struct airoha_tun_cached_neigh *cn =
++					&t->cached_neighs[i];
++				u8 ieth[14];
++
++				if (!cn->valid || cn->ifindex != dev->ifindex)
++					continue;
++				ether_addr_copy(ieth, cn->mac);
++				ether_addr_copy(ieth + 6, dev->dev_addr);
++				ieth[12] = 0x08;
++				ieth[13] = 0x00;
++				airoha_npu_tunnel_add_encap_route(
++					er, &er_cnt, ntohl(cn->ip),
++					0xFFFFFFFFU, tun_cnt,
++					TUN3_ER_REWRITE_L2 | TUN3_ER_DEC_TTL,
++					ieth);
++			}
++		}
++		spin_unlock_bh(&t->cache_lock);
++
++		tun_cnt++;
++	}
++
++	if (!tun_cnt) {
++		airoha_npu_tunnel_stop_core_locked(t);
++		t->shadow_tun_cnt = 0;
++		t->shadow_encap_cnt = 0;
++		t->shadow_decap_cnt = 0;
++		goto out_unlock;
++	}
++
++	airoha_npu_tunnel_sort_encap(er, er_cnt);
++
++	/* Populate manual decap hosts first (highest priority) */
++	spin_lock_bh(&t->cache_lock);
++	for (i = 0; i < AIROHA_NPU_TUNNEL_MAX_MANUAL_DH &&
++	     dh_cnt < TUN3_MAX_DECAP_HOSTS; i++) {
++		struct airoha_tun_manual_dh mdh = t->manual_dh[i];
++		struct net_device *ndev;
++		u8 smac[ETH_ALEN];
++		u32 msg0 = 0, msg1 = 0;
++
++		if (!mdh.valid)
++			continue;
++		spin_unlock_bh(&t->cache_lock);
++		ndev = dev_get_by_name(&init_net, mdh.devname);
++		if (ndev) {
++			if (!airoha_npu_tunnel_resolve_egress(
++					t->eth, ndev, mdh.mac,
++					&msg0, &msg1, smac)) {
++				struct tun3_decap_host *d = &dh[dh_cnt++];
++
++				d->flags = TUN3_DH_VALID | TUN3_DH_REWRITE_L2 |
++					   (mdh.dec_ttl ? TUN3_DH_DEC_TTL : 0);
++				d->dst_net = ntohl(mdh.ip);
++				d->dst_mask = 0xFFFFFFFFU;
++				d->tx_msg0 = msg0;
++				d->tx_msg1 = msg1;
++				ether_addr_copy(d->eth_hdr, mdh.mac);
++				ether_addr_copy(d->eth_hdr + 6, smac);
++				d->eth_hdr[12] = 0x08;
++				d->eth_hdr[13] = 0x00;
++			}
++			dev_put(ndev);
++		}
++		spin_lock_bh(&t->cache_lock);
++	}
++	spin_unlock_bh(&t->cache_lock);
++
++	/* Auto-populate decap_hosts[] from valid wired ARP neighbors */
++	for (i = 0; i < AIROHA_NPU_TUNNEL_MAX_NEIGHS &&
++	     dh_cnt < TUN3_MAX_DECAP_HOSTS; i++) {
++		struct airoha_tun_cached_neigh cn;
++		struct net_device *ndev;
++		struct neighbour *n;
++		u8 dmac[ETH_ALEN], smac[ETH_ALEN];
++		u32 msg0 = 0, msg1 = 0, host_ip, j;
++		bool dup = false;
++
++		spin_lock_bh(&t->cache_lock);
++		cn = t->cached_neighs[i];
++		spin_unlock_bh(&t->cache_lock);
++
++		if (!cn.valid)
++			continue;
++		if (inet_addr_type(&init_net, cn.ip) == RTN_LOCAL)
++			continue;
++
++		host_ip = ntohl(cn.ip);
++		for (j = 0; j < dh_cnt; j++) {
++			if (dh[j].dst_net == host_ip &&
++			    dh[j].dst_mask == 0xFFFFFFFFU) {
++				dup = true;
++				break;
++			}
++		}
++		if (dup)
++			continue;
++
++		ndev = dev_get_by_index(&init_net, cn.ifindex);
++		if (!ndev)
++			continue;
++		if (!(ndev->flags & IFF_UP) || (ndev->flags & IFF_LOOPBACK) ||
++		    airoha_tun_is_supported_kind(ndev)) {
++			dev_put(ndev);
++			continue;
++		}
++
++		n = neigh_lookup(&arp_tbl, &cn.ip, ndev);
++		if (n) {
++			if (n->nud_state & NUD_VALID) {
++				read_lock_bh(&n->lock);
++				ether_addr_copy(dmac, n->ha);
++				read_unlock_bh(&n->lock);
++				if (!airoha_npu_tunnel_resolve_egress(
++						t->eth, ndev, dmac,
++						&msg0, &msg1, smac)) {
++					struct tun3_decap_host *d = &dh[dh_cnt++];
++
++					d->flags = TUN3_DH_VALID |
++						   TUN3_DH_REWRITE_L2 |
++						   TUN3_DH_DEC_TTL;
++					d->dst_net = host_ip;
++					d->dst_mask = 0xFFFFFFFFU;
++					d->tx_msg0 = msg0;
++					d->tx_msg1 = msg1;
++					ether_addr_copy(d->eth_hdr, dmac);
++					ether_addr_copy(d->eth_hdr + 6, smac);
++					d->eth_hdr[12] = 0x08;
++					d->eth_hdr[13] = 0x00;
++				}
++			}
++			neigh_release(n);
++		}
++		dev_put(ndev);
++	}
++
++	/* Commit table snapshot atomically to tunnel_shm */
++	airoha_npu_tunnel_publish_shm(t, tuns, tun_cnt, er, er_cnt, dh, dh_cnt);
++
++	/* Start Core 6 if not yet running */
++	if (!t->core_running) {
++		int err = airoha_npu_aux_tunnel_run(t->npu,
++						    AIROHA_NPU_TUNNEL_HART,
++						    TUN3_PAYLOAD_PHYS,
++						    TUN3_SHM_NPU);
++		if (err) {
++			dev_err(t->eth->dev,
++				"npu_tunnel: failed to start Core %u (%d)\n",
++				AIROHA_NPU_TUNNEL_HART, err);
++			goto out_unlock;
++		}
++		for (i = 0; i < 50; i++) {
++			if (readl(&t->shm->magic) == TUN3_SHM_MAGIC &&
++			    readl(&t->shm->state) == 2U)
++				break;
++			usleep_range(1000, 1500);
++		}
++		t->core_running = true;
++		dev_info(t->eth->dev,
++			 "npu_tunnel: Core %u auto-started (%u tunnels, %u encap routes, %u decap hosts)\n",
++			 AIROHA_NPU_TUNNEL_HART, tun_cnt, er_cnt, dh_cnt);
++	}
++
++	/* Program FE IFC hardware steering rules 50..79 */
++	airoha_npu_tunnel_ifc_apply(t, tuns, tun_cnt);
++
++	/* Save shadows for debugfs */
++	memcpy(t->shadow_tunnels, tuns, tun_cnt * sizeof(*tuns));
++	memcpy(t->shadow_names, names, tun_cnt * sizeof(names[0]));
++	memcpy(t->shadow_encap, er, er_cnt * sizeof(*er));
++	memcpy(t->shadow_decap, dh, dh_cnt * sizeof(*dh));
++	t->shadow_tun_cnt = tun_cnt;
++	t->shadow_encap_cnt = er_cnt;
++	t->shadow_decap_cnt = dh_cnt;
++
++out_unlock:
++	mutex_unlock(&t->lock);
++	rtnl_unlock();
++
++	if (need_retry)
++		schedule_delayed_work(&t->sync_work, msecs_to_jiffies(500));
++
++out_free:
++	kfree(tuns);
++	kfree(er);
++	kfree(dh);
++}
++
++static void airoha_npu_tunnel_stats_work(struct work_struct *work)
++{
++	struct airoha_npu_tunnel *t =
++		container_of(to_delayed_work(work), struct airoha_npu_tunnel,
++			     stats_work);
++
++	/* Keep ARP entries alive for active outer tunnel peers */
++	if (READ_ONCE(t->core_running)) {
++		bool need_sync = false;
++		u32 i;
++
++		mutex_lock(&t->lock);
++		for (i = 0; i < t->shadow_tun_cnt; i++) {
++			if (t->shadow_tunnels[i].outer_dst_ip &&
++			    !(t->shadow_tunnels[i].flags & TUN3_T_OUTER_READY))
++				need_sync = true;
++		}
++		mutex_unlock(&t->lock);
++
++		if (need_sync)
++			schedule_delayed_work(&t->sync_work, 0);
++	}
++
++	schedule_delayed_work(&t->stats_work, msecs_to_jiffies(2000));
++}
++
++/* ---------- Kernel Event Notifiers ---------- */
++
++static void airoha_npu_tunnel_schedule_sync(struct airoha_npu_tunnel *t)
++{
++	mod_delayed_work(system_wq, &t->sync_work, msecs_to_jiffies(50));
++}
++
++static int airoha_npu_tunnel_netdev_event(struct notifier_block *nb,
++					  unsigned long event, void *ptr)
++{
++	struct airoha_npu_tunnel *t =
++		container_of(nb, struct airoha_npu_tunnel, netdev_nb);
++	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
++
++	if (dev_net(dev) != &init_net)
++		return NOTIFY_DONE;
++
++	switch (event) {
++	case NETDEV_UP:
++	case NETDEV_DOWN:
++	case NETDEV_CHANGE:
++	case NETDEV_CHANGEADDR:
++	case NETDEV_CHANGEUPPER:
++	case NETDEV_UNREGISTER:
++		if (airoha_tun_is_supported_kind(dev) ||
++		    READ_ONCE(t->core_running))
++			airoha_npu_tunnel_schedule_sync(t);
++		break;
++	default:
++		break;
++	}
++
++	return NOTIFY_DONE;
++}
++
++static int airoha_npu_tunnel_inetaddr_event(struct notifier_block *nb,
++					    unsigned long event, void *ptr)
++{
++	struct airoha_npu_tunnel *t =
++		container_of(nb, struct airoha_npu_tunnel, inetaddr_nb);
++	struct in_ifaddr *ifa = ptr;
++	struct net_device *dev = ifa->ifa_dev ? ifa->ifa_dev->dev : NULL;
++
++	if (!dev || dev_net(dev) != &init_net)
++		return NOTIFY_DONE;
++
++	if (airoha_tun_is_supported_kind(dev) || READ_ONCE(t->core_running))
++		airoha_npu_tunnel_schedule_sync(t);
++
++	return NOTIFY_DONE;
++}
++
++static int airoha_npu_tunnel_fib_event(struct notifier_block *nb,
++				       unsigned long event, void *ptr)
++{
++	struct airoha_npu_tunnel *t =
++		container_of(nb, struct airoha_npu_tunnel, fib_nb);
++	struct fib_notifier_info *info = ptr;
++	struct fib_entry_notifier_info *feni;
++	struct fib_nh_common *nhc;
++	struct net_device *dev;
++	u32 mask, net;
++	int i, free_slot = -1;
++
++	if (info->family != AF_INET)
++		return NOTIFY_DONE;
++	if (event != FIB_EVENT_ENTRY_REPLACE && event != FIB_EVENT_ENTRY_DEL)
++		return NOTIFY_DONE;
++
++	feni = container_of(info, struct fib_entry_notifier_info, info);
++	if (!feni->fi || feni->fi->fib_nhs < 1)
++		return NOTIFY_DONE;
++
++	nhc = fib_info_nhc(feni->fi, 0);
++	dev = nhc ? nhc->nhc_dev : NULL;
++	if (!dev || !airoha_tun_is_supported_kind(dev))
++		return NOTIFY_DONE;
++
++	mask = feni->dst_len ? (~0U << (32 - feni->dst_len)) : 0U;
++	net = feni->dst & mask;
++
++	spin_lock_bh(&t->cache_lock);
++	if (event == FIB_EVENT_ENTRY_DEL) {
++		for (i = 0; i < TUN3_MAX_ENCAP_ROUTES; i++) {
++			if (t->cached_routes[i].valid &&
++			    t->cached_routes[i].dst_net == net &&
++			    t->cached_routes[i].dst_mask == mask &&
++			    t->cached_routes[i].ifindex == dev->ifindex)
++				t->cached_routes[i].valid = false;
++		}
++	} else {
++		for (i = 0; i < TUN3_MAX_ENCAP_ROUTES; i++) {
++			if (t->cached_routes[i].valid &&
++			    t->cached_routes[i].dst_net == net &&
++			    t->cached_routes[i].dst_mask == mask) {
++				t->cached_routes[i].ifindex = dev->ifindex;
++				free_slot = -2;
++				break;
++			}
++			if (!t->cached_routes[i].valid && free_slot == -1)
++				free_slot = i;
++		}
++		if (free_slot >= 0) {
++			t->cached_routes[free_slot].valid = true;
++			t->cached_routes[free_slot].dst_net = net;
++			t->cached_routes[free_slot].dst_mask = mask;
++			t->cached_routes[free_slot].ifindex = dev->ifindex;
++		}
++	}
++	spin_unlock_bh(&t->cache_lock);
++
++	airoha_npu_tunnel_schedule_sync(t);
++	return NOTIFY_DONE;
++}
++
++static int airoha_npu_tunnel_netevent(struct notifier_block *nb,
++				      unsigned long event, void *ptr)
++{
++	struct airoha_npu_tunnel *t =
++		container_of(nb, struct airoha_npu_tunnel, netevent_nb);
++	struct neighbour *n = ptr;
++	__be32 ip;
++	int i, free_slot = -1;
++	bool valid, changed = false;
++
++	if (event != NETEVENT_NEIGH_UPDATE || !n || n->tbl != &arp_tbl || !n->dev)
++		return NOTIFY_DONE;
++	if (dev_net(n->dev) != &init_net)
++		return NOTIFY_DONE;
++
++	memcpy(&ip, n->primary_key, sizeof(ip));
++	valid = !!(n->nud_state & NUD_VALID) && is_valid_ether_addr(n->ha);
++
++	spin_lock_bh(&t->cache_lock);
++	for (i = 0; i < AIROHA_NPU_TUNNEL_MAX_NEIGHS; i++) {
++		if (t->cached_neighs[i].valid &&
++		    t->cached_neighs[i].ip == ip &&
++		    t->cached_neighs[i].ifindex == n->dev->ifindex) {
++			if (!valid) {
++				t->cached_neighs[i].valid = false;
++				changed = true;
++			} else if (!ether_addr_equal(t->cached_neighs[i].mac,
++						     n->ha)) {
++				ether_addr_copy(t->cached_neighs[i].mac, n->ha);
++				changed = true;
++			}
++			free_slot = -2;
++			break;
++		}
++		if (!t->cached_neighs[i].valid && free_slot == -1)
++			free_slot = i;
++	}
++	if (free_slot >= 0 && valid) {
++		t->cached_neighs[free_slot].valid = true;
++		t->cached_neighs[free_slot].ip = ip;
++		t->cached_neighs[free_slot].ifindex = n->dev->ifindex;
++		ether_addr_copy(t->cached_neighs[free_slot].mac, n->ha);
++		changed = true;
++	}
++	spin_unlock_bh(&t->cache_lock);
++
++	if (changed && (READ_ONCE(t->core_running) ||
++			airoha_tun_is_supported_kind(n->dev)))
++		airoha_npu_tunnel_schedule_sync(t);
++
++	return NOTIFY_DONE;
++}
++
++/* ---------- DebugFS Interface (/sys/kernel/debug/airoha_npu_tunnel/) ---------- */
++
++static int airoha_npu_tunnel_status_show(struct seq_file *s, void *unused)
++{
++	struct airoha_npu_tunnel *t = s->private;
++	struct tun3_shm __iomem *shm = t->shm;
++	u64 rxb, txb, cyc;
++
++	rxb = readl(&shm->rx_bytes_lo) | ((u64)readl(&shm->rx_bytes_hi) << 32);
++	txb = readl(&shm->tx_bytes_lo) | ((u64)readl(&shm->tx_bytes_hi) << 32);
++	cyc = readl(&shm->busy_cycles_lo) |
++	      ((u64)readl(&shm->busy_cycles_hi) << 32);
++
++	seq_printf(s, "enabled=%u fw_loaded=%u core_running=%u hart=%u\n",
++		   t->enabled, t->fw_loaded, t->core_running,
++		   AIROHA_NPU_TUNNEL_HART);
++	seq_printf(s, "ifc_active=%u ifc_rules=%u ifc_cfg=0x%08x\n",
++		   t->ifc_active, t->ifc_rules_used,
++		   airoha_fe_rr(t->eth, REG_FE_CSR_IFC_CFG));
++	seq_printf(s, "shm_phys=%pa magic=0x%08x abi=%u state=%u hb=%u\n",
++		   &t->shm_phys, readl(&shm->magic), readl(&shm->abi_ver),
++		   readl(&shm->state), readl(&shm->heartbeat));
++	seq_printf(s, "cfg_seq=%u applied_cfg_seq=%u ctrl_flags=0x%08x\n",
++		   readl(&shm->cfg_seq), readl(&shm->applied_cfg_seq),
++		   readl(&shm->ctrl_flags));
++	seq_printf(s, "rx_pkts=%u tx_ok=%u tx_err=%u max_burst=%u\n",
++		   readl(&shm->rx_pkts), readl(&shm->tx_ok),
++		   readl(&shm->tx_err), readl(&shm->max_burst));
++	seq_printf(s, "decap_vxlan=%u decap_gretap=%u decap_gre=%u decap_ipip=%u\n",
++		   readl(&shm->decap_vxlan), readl(&shm->decap_gretap),
++		   readl(&shm->decap_gre), readl(&shm->decap_ipip));
++	seq_printf(s, "encap_ok=%u cdm_fallback=%u drops_unknown=%u\n",
++		   readl(&shm->encap_ok), readl(&shm->cdm_fallback),
++		   readl(&shm->drops_unknown));
++	seq_printf(s, "rx_bytes=%llu tx_bytes=%llu busy_cycles=%llu\n",
++		   rxb, txb, cyc);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(airoha_npu_tunnel_status);
++
++static int airoha_npu_tunnel_table_show(struct seq_file *s, void *unused)
++{
++	struct airoha_npu_tunnel *t = s->private;
++	u32 i;
++
++	mutex_lock(&t->lock);
++	seq_printf(s, "=== Tunnels (%u) ===\n", t->shadow_tun_cnt);
++	for (i = 0; i < t->shadow_tun_cnt; i++) {
++		const struct tun3_tunnel *tu = &t->shadow_tunnels[i];
++		__be32 sip = htonl(tu->outer_src_ip);
++		__be32 dip = htonl(tu->outer_dst_ip);
++		u32 rxp = readl(&t->shm->tunnels[i].rx_pkts);
++		u32 txp = readl(&t->shm->tunnels[i].tx_pkts);
++		u64 rxb = readl(&t->shm->tunnels[i].rx_bytes_lo) |
++			  ((u64)readl(&t->shm->tunnels[i].rx_bytes_hi) << 32);
++		u64 txb = readl(&t->shm->tunnels[i].tx_bytes_lo) |
++			  ((u64)readl(&t->shm->tunnels[i].tx_bytes_hi) << 32);
++
++		seq_printf(s,
++			   "[%u] %s proto=%s ifindex=%u dport=%u vni_key=%u %pI4->%pI4 ready=%u msg0=0x%08x msg1=0x%08x dmac=%pM rx=%u(%lluB) tx=%u(%lluB)\n",
++			   i, t->shadow_names[i], tun3_proto_name(tu->proto),
++			   tu->ifindex, tu->vxlan_dport_host, tu->vxlan_vni,
++			   &sip, &dip, !!(tu->flags & TUN3_T_OUTER_READY),
++			   tu->outer_tx_msg0, tu->outer_tx_msg1, tu->outer_eth,
++			   rxp, rxb, txp, txb);
++	}
++
++	seq_printf(s, "=== Encap Routes (%u) ===\n", t->shadow_encap_cnt);
++	for (i = 0; i < t->shadow_encap_cnt; i++) {
++		const struct tun3_encap_route *er = &t->shadow_encap[i];
++		__be32 net = htonl(er->dst_net);
++
++		seq_printf(s, "[%u] %pI4/%u -> tun[%u] flags=0x%x\n",
++			   i, &net, hweight32(er->dst_mask),
++			   er->tunnel_idx, er->flags);
++	}
++
++	seq_printf(s, "=== Decap Hosts (%u) ===\n", t->shadow_decap_cnt);
++	for (i = 0; i < t->shadow_decap_cnt; i++) {
++		const struct tun3_decap_host *dh = &t->shadow_decap[i];
++		__be32 net = htonl(dh->dst_net);
++
++		seq_printf(s,
++			   "[%u] %pI4/%u dmac=%pM smac=%pM msg0=0x%08x msg1=0x%08x flags=0x%x\n",
++			   i, &net, hweight32(dh->dst_mask), dh->eth_hdr,
++			   dh->eth_hdr + 6, dh->tx_msg0, dh->tx_msg1, dh->flags);
++	}
++
++	seq_puts(s, "=== Encap Steering Ports ===\n");
++	spin_lock_bh(&t->cache_lock);
++	for (i = 0; i < AIROHA_NPU_TUNNEL_MAX_EPORTS; i++) {
++		if (!t->encap_ports[i].valid)
++			continue;
++		seq_printf(s, "[%u] proto=%u dport=%u\n", i,
++			   t->encap_ports[i].proto, t->encap_ports[i].dport);
++	}
++	spin_unlock_bh(&t->cache_lock);
++	mutex_unlock(&t->lock);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(airoha_npu_tunnel_table);
++
++static ssize_t airoha_npu_tunnel_enable_read(struct file *file,
++					     char __user *buf, size_t count,
++					     loff_t *ppos)
++{
++	struct airoha_npu_tunnel *t = file->private_data;
++	char tmp[4];
++
++	snprintf(tmp, sizeof(tmp), "%u\n", READ_ONCE(t->enabled) ? 1 : 0);
++	return simple_read_from_buffer(buf, count, ppos, tmp, strlen(tmp));
++}
++
++static ssize_t airoha_npu_tunnel_enable_write(struct file *file,
++					      const char __user *buf,
++					      size_t count, loff_t *ppos)
++{
++	struct airoha_npu_tunnel *t = file->private_data;
++	bool val;
++	int err;
++
++	err = kstrtobool_from_user(buf, count, &val);
++	if (err)
++		return err;
++
++	WRITE_ONCE(t->enabled, val);
++	airoha_npu_tunnel_schedule_sync(t);
++	flush_delayed_work(&t->sync_work);
++	return count;
++}
++
++static const struct file_operations airoha_npu_tunnel_enable_fops = {
++	.owner = THIS_MODULE,
++	.open = simple_open,
++	.read = airoha_npu_tunnel_enable_read,
++	.write = airoha_npu_tunnel_enable_write,
++};
++
++static ssize_t airoha_npu_tunnel_encap_port_write(struct file *file,
++						  const char __user *buf,
++						  size_t count, loff_t *ppos)
++{
++	struct airoha_npu_tunnel *t = file->private_data;
++	char *text, **argv;
++	int argc, i, err = -EINVAL;
++	u8 proto = 0;
++	u16 dport = 0;
++
++	if (!count || count > 128)
++		return -EINVAL;
++	text = memdup_user_nul(buf, count);
++	if (IS_ERR(text))
++		return PTR_ERR(text);
++	argv = argv_split(GFP_KERNEL, text, &argc);
++	kfree(text);
++	if (!argv)
++		return -ENOMEM;
++
++	if (argc == 1 && !strcmp(argv[0], "clear")) {
++		spin_lock_bh(&t->cache_lock);
++		memset(t->encap_ports, 0, sizeof(t->encap_ports));
++		spin_unlock_bh(&t->cache_lock);
++		err = 0;
++	} else if (argc == 3 &&
++		   (!strcmp(argv[0], "add") || !strcmp(argv[0], "del"))) {
++		if (!strcmp(argv[1], "tcp"))
++			proto = IPPROTO_TCP;
++		else if (!strcmp(argv[1], "udp"))
++			proto = IPPROTO_UDP;
++		else
++			goto out;
++		if (kstrtou16(argv[2], 10, &dport) || !dport)
++			goto out;
++
++		spin_lock_bh(&t->cache_lock);
++		if (!strcmp(argv[0], "del")) {
++			for (i = 0; i < AIROHA_NPU_TUNNEL_MAX_EPORTS; i++) {
++				if (t->encap_ports[i].valid &&
++				    t->encap_ports[i].proto == proto &&
++				    t->encap_ports[i].dport == dport)
++					t->encap_ports[i].valid = false;
++			}
++			err = 0;
++		} else {
++			int slot = -1;
++
++			for (i = 0; i < AIROHA_NPU_TUNNEL_MAX_EPORTS; i++) {
++				if (t->encap_ports[i].valid &&
++				    t->encap_ports[i].proto == proto &&
++				    t->encap_ports[i].dport == dport) {
++					slot = -2;
++					break;
++				}
++				if (!t->encap_ports[i].valid && slot == -1)
++					slot = i;
++			}
++			if (slot >= 0) {
++				t->encap_ports[slot].valid = true;
++				t->encap_ports[slot].proto = proto;
++				t->encap_ports[slot].dport = dport;
++				err = 0;
++			} else if (slot == -2) {
++				err = 0;
++			} else {
++				err = -ENOSPC;
++			}
++		}
++		spin_unlock_bh(&t->cache_lock);
++	}
++
++	if (!err) {
++		airoha_npu_tunnel_schedule_sync(t);
++		flush_delayed_work(&t->sync_work);
++	}
++out:
++	argv_free(argv);
++	return err ? err : count;
++}
++
++static const struct file_operations airoha_npu_tunnel_encap_port_fops = {
++	.owner = THIS_MODULE,
++	.open = simple_open,
++	.write = airoha_npu_tunnel_encap_port_write,
++};
++
++static ssize_t airoha_npu_tunnel_decap_host_write(struct file *file,
++						  const char __user *buf,
++						  size_t count, loff_t *ppos)
++{
++	struct airoha_npu_tunnel *t = file->private_data;
++	char *text, **argv;
++	int argc, i, err = -EINVAL;
++	__be32 ip;
++	u8 mac[ETH_ALEN];
++
++	if (!count || count > 128)
++		return -EINVAL;
++	text = memdup_user_nul(buf, count);
++	if (IS_ERR(text))
++		return PTR_ERR(text);
++	argv = argv_split(GFP_KERNEL, text, &argc);
++	kfree(text);
++	if (!argv)
++		return -ENOMEM;
++
++	if (argc == 1 && !strcmp(argv[0], "clear")) {
++		spin_lock_bh(&t->cache_lock);
++		memset(t->manual_dh, 0, sizeof(t->manual_dh));
++		spin_unlock_bh(&t->cache_lock);
++		err = 0;
++	} else if (argc == 2 && !strcmp(argv[0], "del")) {
++		if (!in4_pton(argv[1], -1, (u8 *)&ip, -1, NULL))
++			goto out;
++		spin_lock_bh(&t->cache_lock);
++		for (i = 0; i < AIROHA_NPU_TUNNEL_MAX_MANUAL_DH; i++) {
++			if (t->manual_dh[i].valid && t->manual_dh[i].ip == ip)
++				t->manual_dh[i].valid = false;
++		}
++		spin_unlock_bh(&t->cache_lock);
++		err = 0;
++	} else if ((argc == 4 || argc == 5) && !strcmp(argv[0], "add")) {
++		bool dec_ttl = !(argc == 5 && !strcmp(argv[4], "no_ttl"));
++		int slot = -1;
++
++		if (!in4_pton(argv[1], -1, (u8 *)&ip, -1, NULL))
++			goto out;
++		if (!mac_pton(argv[2], mac))
++			goto out;
++
++		spin_lock_bh(&t->cache_lock);
++		for (i = 0; i < AIROHA_NPU_TUNNEL_MAX_MANUAL_DH; i++) {
++			if (t->manual_dh[i].valid && t->manual_dh[i].ip == ip) {
++				slot = i;
++				break;
++			}
++			if (!t->manual_dh[i].valid && slot == -1)
++				slot = i;
++		}
++		if (slot >= 0) {
++			t->manual_dh[slot].valid = true;
++			t->manual_dh[slot].ip = ip;
++			ether_addr_copy(t->manual_dh[slot].mac, mac);
++			strscpy(t->manual_dh[slot].devname, argv[3], IFNAMSIZ);
++			t->manual_dh[slot].dec_ttl = dec_ttl;
++			err = 0;
++		} else {
++			err = -ENOSPC;
++		}
++		spin_unlock_bh(&t->cache_lock);
++	}
++
++	if (!err) {
++		airoha_npu_tunnel_schedule_sync(t);
++		flush_delayed_work(&t->sync_work);
++	}
++out:
++	argv_free(argv);
++	return err ? err : count;
++}
++
++static const struct file_operations airoha_npu_tunnel_decap_host_fops = {
++	.owner = THIS_MODULE,
++	.open = simple_open,
++	.write = airoha_npu_tunnel_decap_host_write,
++};
++
++static ssize_t airoha_npu_tunnel_sync_write(struct file *file,
++					    const char __user *buf,
++					    size_t count, loff_t *ppos)
++{
++	struct airoha_npu_tunnel *t = file->private_data;
++
++	airoha_npu_tunnel_schedule_sync(t);
++	flush_delayed_work(&t->sync_work);
++	return count;
++}
++
++static const struct file_operations airoha_npu_tunnel_sync_fops = {
++	.owner = THIS_MODULE,
++	.open = simple_open,
++	.write = airoha_npu_tunnel_sync_write,
++};
++
++/* ---------- Init & Deinit ---------- */
++
++void airoha_npu_tunnel_init(struct airoha_eth *eth)
++{
++	struct airoha_npu_tunnel *t;
++	struct airoha_npu *npu;
++	void __iomem *shm_base;
++	phys_addr_t shm_phys = 0;
++	int err;
++
++	if (!eth->qdma[0].npu_tunnel_rx17_owned ||
++	    !eth->qdma[1].npu_tunnel_tx31_owned)
++		return;
++
++	npu = airoha_npu_get(eth->dev);
++	if (IS_ERR(npu))
++		return;
++
++	shm_base = airoha_npu_aux_tunnel_shm(npu, &shm_phys);
++	if (!shm_base) {
++		airoha_npu_put(npu);
++		return;
++	}
++
++	t = kzalloc(sizeof(*t), GFP_KERNEL);
++	if (!t) {
++		airoha_npu_put(npu);
++		return;
++	}
++
++	t->eth = eth;
++	t->npu = npu;
++	t->shm = shm_base;
++	t->shm_phys = shm_phys;
++	t->enabled = true;
++	mutex_init(&t->lock);
++	spin_lock_init(&t->cache_lock);
++	INIT_DELAYED_WORK(&t->sync_work, airoha_npu_tunnel_sync_work);
++	INIT_DELAYED_WORK(&t->stats_work, airoha_npu_tunnel_stats_work);
++
++	t->netdev_nb.notifier_call = airoha_npu_tunnel_netdev_event;
++	t->inetaddr_nb.notifier_call = airoha_npu_tunnel_inetaddr_event;
++	t->fib_nb.notifier_call = airoha_npu_tunnel_fib_event;
++	t->netevent_nb.notifier_call = airoha_npu_tunnel_netevent;
++
++	err = register_netdevice_notifier(&t->netdev_nb);
++	if (err)
++		goto err_free;
++	err = register_inetaddr_notifier(&t->inetaddr_nb);
++	if (err)
++		goto err_unreg_netdev;
++	err = register_fib_notifier(&init_net, &t->fib_nb, NULL, NULL);
++	if (err)
++		goto err_unreg_inetaddr;
++	err = register_netevent_notifier(&t->netevent_nb);
++	if (err)
++		goto err_unreg_fib;
++
++	t->debugfs_dir = debugfs_create_dir("airoha_npu_tunnel", NULL);
++	if (!IS_ERR_OR_NULL(t->debugfs_dir)) {
++		debugfs_create_file("status", 0400, t->debugfs_dir, t,
++				    &airoha_npu_tunnel_status_fops);
++		debugfs_create_file("table", 0400, t->debugfs_dir, t,
++				    &airoha_npu_tunnel_table_fops);
++		debugfs_create_file("enable", 0600, t->debugfs_dir, t,
++				    &airoha_npu_tunnel_enable_fops);
++		debugfs_create_file("encap_port", 0200, t->debugfs_dir, t,
++				    &airoha_npu_tunnel_encap_port_fops);
++		debugfs_create_file("decap_host", 0200, t->debugfs_dir, t,
++				    &airoha_npu_tunnel_decap_host_fops);
++		debugfs_create_file("sync", 0200, t->debugfs_dir, t,
++				    &airoha_npu_tunnel_sync_fops);
++	}
++
++	eth->npu_tunnel = t;
++	schedule_delayed_work(&t->stats_work, msecs_to_jiffies(2000));
++	dev_info(eth->dev,
++		 "npu_tunnel: kernel control plane ready (Core %u, shm=%pa)\n",
++		 AIROHA_NPU_TUNNEL_HART, &shm_phys);
++	return;
++
++err_unreg_fib:
++	unregister_fib_notifier(&init_net, &t->fib_nb);
++err_unreg_inetaddr:
++	unregister_inetaddr_notifier(&t->inetaddr_nb);
++err_unreg_netdev:
++	unregister_netdevice_notifier(&t->netdev_nb);
++err_free:
++	airoha_npu_put(npu);
++	kfree(t);
++}
++
++void airoha_npu_tunnel_deinit(struct airoha_eth *eth)
++{
++	struct airoha_npu_tunnel *t = eth->npu_tunnel;
++
++	if (!t)
++		return;
++
++	eth->npu_tunnel = NULL;
++	unregister_netevent_notifier(&t->netevent_nb);
++	unregister_fib_notifier(&init_net, &t->fib_nb);
++	unregister_inetaddr_notifier(&t->inetaddr_nb);
++	unregister_netdevice_notifier(&t->netdev_nb);
++
++	cancel_delayed_work_sync(&t->sync_work);
++	cancel_delayed_work_sync(&t->stats_work);
++
++	debugfs_remove_recursive(t->debugfs_dir);
++
++	mutex_lock(&t->lock);
++	airoha_npu_tunnel_stop_core_locked(t);
++	mutex_unlock(&t->lock);
++
++	airoha_npu_put(t->npu);
++	kfree(t);
++}
+--- a/drivers/net/ethernet/airoha/Makefile
++++ b/drivers/net/ethernet/airoha/Makefile
+@@ -4,7 +4,7 @@
+ #
+ 
+ obj-$(CONFIG_NET_AIROHA) += airoha-eth.o
+-airoha-eth-y := airoha_eth.o airoha_ppe.o
++airoha-eth-y := airoha_eth.o airoha_ppe.o airoha_npu_tunnel.o
+ airoha-eth-$(CONFIG_DEBUG_FS) += airoha_ppe_debugfs.o
+ airoha-eth-$(CONFIG_NET_AIROHA_SOC_WED) += airoha_wed.o
+ ifdef CONFIG_DEBUG_FS
