@@ -1,0 +1,198 @@
+# HG5585F-CT（AN7581）双 NPU 固件、热加载 AMP Stub 与隧道卸载证据文档
+
+> 记录日期：2026-12-10  
+> 目标设备：`ponwrt`（`FiberHome HG5585F CT`，WAN `lan1`=`192.168.199.100`，LAN `br-lan`=`192.168.99.1`）  
+> 代码分支：`exp/npu-custom-fw`（基线 `master@6143fbec53`，Stage-0 初始提交 `8b94be9aba`，uncached 别名修复提交 `96e7f49dfb`）  
+> 原则：本文档仅记录**实际观测到的寄存器读数、抓包结果、固件反汇编、源码行号与构建日志**；对尚未跑实测的项目在末尾第 9 节单列说明，不混淆实测与推论。
+
+---
+
+## 1. 证据一：NPU 8 核真实分工与 Core 4/5/6 空闲实测
+
+### 1.1 实机寄存器观测（`ponwrt`，原厂 98K MT7916 RX-only 固件）
+只读复现命令：
+```sh
+ssh ponwrt 'for i in 0 1 2 3 4 5 6 7; do printf "Core%d: BASE=%s PC=%s WDT=%s\n" $i $(devmem $((0x1ec06020+i*4))) $(devmem $((0x1ec05000+i*0x100))) $(devmem $((0x1ec10100+i*0x100))); done'
+```
+实测输出：
+```text
+Core0: BASE=0x84000000 PC=0x84000102 WDT=0x00000001  # Mailbox 控制核（空闲待命，中断唤醒）
+Core1: BASE=0x84000000 PC=0x84007D98 WDT=0x00000000  # 活跃：MT7916 5GHz RX 流水线
+Core2: BASE=0x84000000 PC=0x84008DC6 WDT=0x00000000  # 活跃：MT7916 5GHz RX 后段 (npu_offload_5G_2)
+Core3: BASE=0x84000000 PC=0x8400533A WDT=0x00000000  # 活跃：MT7916 2.4GHz RX (core3_wifi_init_wrapper)
+Core4: BASE=0x84000000 PC=0x84000102 WDT=0x00000000  # 100% 空闲
+Core5: BASE=0x84000000 PC=0x84000102 WDT=0x00000000  # 100% 空闲
+Core6: BASE=0x84000000 PC=0x84000102 WDT=0x00000000  # 100% 空闲
+Core7: BASE=0x84000000 PC=0x840003B2 WDT=0x00000000  # 活跃：98K 公共辅助主循环 (core7_main)
+```
+
+### 1.2 二进制固件与驱动源码交叉证据
+- **Linux 6.18.60 `drivers/net/ethernet/airoha/airoha_npu.c`**：
+  - `REG_PC_DBG(_n)` = `0x305000 + (_n) * 0x100`（加基址 `0x1e900000` 即 `0x1ec05000 + n*0x100`）
+  - `REG_CR_BOOT_TRIGGER` = `0x306000`（`0x1ec06000`）
+  - `REG_CR_BOOT_CONFIG` = `0x306004`（`0x1ec06004`）
+  - `REG_CR_BOOT_BASE(_n)` = `0x306020 + (_n << 2)`（`0x1ec06020 + 4n`，每核独立启动向量）
+- **本仓库固件 `package/firmware/airoha-en7581-mt7916-npu-firmware/files/en7581_MT7916_npu_rv32.bin`**：
+  - 偏移 `+0x24..+0x70` 读取 `mhartid` 分发 8 核；偏移 `+0x102` 为 16 位 RV32C 指令 `0xa001`（`c.j 0` 原地死循环）。
+  - 符号表证实 5GHz 双核快流水线（`npu_offload_5G_2`，配合 `package/kernel/mt76/patches/135-mt76-mt7915-npu-98k-fast-pipeline-and-cacheable-rx.patch` L4-L7）、2.4GHz（`core3_wifi_init_wrapper`）、Core 7 辅助循环（`core7_main`）。
+  - 符号表同时包含原厂 NPU 隧道卸载字符串：`npu_tunnel_offload_common_op`、`npu_tunnel_offload_fragment_op`、`npu_tunnel_offload_reassemble_v4/v6`、`tunnel_mail_npu_store_srv6_hdr`、`set vxlan mtu %d`，印证原厂 SDK 亦是在 NPU 而非纯 PPE 中实现 VXLAN/SRv6 隧道处理。
+
+---
+
+## 2. 证据二：QDMA0/QDMA1 硬件环与 `RX16 ~ RX20` 未绑中断实测
+
+### 2.1 Linux 6.18.60 源码证据（`drivers/net/ethernet/airoha/airoha_eth.h` L505-L512）
+```c
+#define RX_IRQ0_BANK_PIN_MASK   0x839f      // RX 0..4, 7..9, 15
+#define RX_IRQ1_BANK_PIN_MASK   0xffe00000  // RX 21..31 (bit 16..20 全部为 0)
+#define RX_IRQ2_BANK_PIN_MASK   0x20        // RX 5
+#define RX_IRQ3_BANK_PIN_MASK   0x40        // RX 6
+```
+
+### 2.2 `ponwrt` 实机 4 个 IRQ Bank 寄存器实测
+```text
+QDMA0 Bank 0: IE0=0x839FFF33 IE1=0x839F839F IE2=0x00000000 IE3=0x00000000
+QDMA0 Bank 1: IE0=0x00000000 IE1=0x00000000 IE2=0xFFE0FFE0 IE3=0xFFE00000
+QDMA0 Bank 2: IE0=0x00200000 IE1=0x00200020 IE2=0x00000000 IE3=0x00000000
+QDMA0 Bank 3: IE0=0x00400000 IE1=0x00400040 IE2=0x00000000 IE3=0x00000000
+```
+- `0xFFE0` 二进制为 `1111_1111_1110_0000`，低 5 位（`RX16 ~ RX20`）在全部 4 个 Bank 中均为 `0`，ARM64 NAPI 永不响应这 5 条高区 RX 环（此外低 16 环中 `RX10 ~ RX14` 亦未绑中断）。
+- 同时扫描 QDMA1（`0x1fb56000`，`pon0` 未连光路时）：32 条 TX 环与 32 条 RX 环全部 `cpu == dma == 0` 闲置。
+
+---
+
+## 3. 证据三：运行期翻转 `REG_CR_BOOT_CONFIG` 不触发单核热复位（PoC-1）
+
+在 `ponwrt` 运行期将 `REG_CR_BOOT_BASE(5)`（`0x1ec06034`）写入 `0x84500000` 并单独翻转 `REG_CR_BOOT_CONFIG`（`0x1ec06004`）bit 5（`0xFF -> 0xDF -> 0xFF`，不触碰 `REG_CR_BOOT_TRIGGER`）：
+```text
+After bit5=0: Core5 PC=0x84000102 Core1 PC=0x84007A56 Core3 PC=0x8400533A
+After bit5=1: Core5 PC=0x84000102 (未跳转至 0x84500000，其余 7 核未受影响)
+```
+**结论**：`REG_CR_BOOT_BASE(n)` 仅在 `REG_CR_BOOT_TRIGGER`（`0x1ec06000`）集群启动时锁存。因此自定义固件**必须在 `airoha_npu_probe()` 写 `BOOT_TRIGGER` 之前配置 `BOOT_BASE`**，或通过开机载入的常驻 **AMP Stub** 实现运行期热切换。
+
+---
+
+## 4. 证据四：独立 QDMA TX 环跨 PSE 硬件直发（PoC-2）
+
+在 `npu-binary` 未使用保留区 `0x84502000` 构造 2 槽标准 `struct airoha_qdma_desc`、`0x84503000` 构造 64 字节测试帧（EtherType `0x88b5`），通过空闲的 `QDMA1 TX31`（`0x1fb56de0`）敲响 `REG_TX_CPU_IDX(31)` doorbell：
+```text
+Saved QDMA1 TX31: base=0x83BB8000 blk=0x00000004 cpu=0x00000000 dma=0x00000000
+Test 2a (fport=GDM4/9, lan1): desc0.ctrl=0x80000040 cpu=0x00000001 dma=0x00000001
+  CDM2_TX: 0x00000000 -> 0x00000001 | GDM4_TX_OK: 0x000017C2 -> 0x000017C3
+Test 2b (fport=GDM1/1, eth0): desc1.ctrl=0x80000040 dma=0x00000000
+  CDM2_TX: 0x00000001 -> 0x00000002 | GDM1_TX_OK: 0x00000017 -> 0x00000018
+Restored QDMA1 TX31: base=0x83BB8000 cpu=0x00000000 dma=0x00000000
+```
+- `QDMA1`（`CDM2`）成功跨 PSE Crossbar 向 `GDM4`（WAN 2.5G）与 `GDM1`（LAN 内部交换机）硬件直发，`desc.ctrl` 硬件置位 `DONE`（`BIT(31)`），`dmesg` 零告警。
+
+---
+
+## 5. 证据五：VXLAN（UDP/4789）硬件独占 Redirect 至 `QDMA0 RX16`（PoC-3）
+
+### 5.1 A/B 对照实测
+发送真实 96 字节 VXLAN 报文至 `192.168.199.100:4789`（`flags=0x08`, `VNI=1100 [0x00044c]`, 内层 MAC `02:00:11:22:33:44 -> 02:00:56:58:4c:4e`, EtherType `0x88b5`, payload `INNER-VXLAN-POC3-REDIRECT-OK!!!!`）：
+- **基线（`VIP[0]` 关闭）**：`ponwrt` 上 `tcpdump -i any -nn udp port 4789` 正常捕获全部 VXLAN 包。
+- **开启硬件引流**（`VIP[0]`: `0x1fb50304=0x12B50000`, `0x1fb50300=0x000000A9`；`CDM1_FWD_CFG 0x1fb50408=0x09000000` 指向 `RX16`）：
+  - **ARM64 `tcpdump -i lan1 -nn udp port 4789`**：**`0 packets captured / 0 packets received by filter`**（证实为独占 Redirect，非 Mirror 复制）。
+  - **`QDMA0 RX16 desc[0]`（`0x81654000`）**：
+    ```text
+    desc0+0x04 (ctrl) = 0x80000060  (DONE=1, 长度=0x60=96 字节精确吻合)
+    desc0+0x08 (addr) = 0x815D4040
+    desc0+0x14 (msg1) = 0x2B1E0000  (IP4=1, L4_VALID=1, SPORT=9 [GDM4/lan1], CRSN=0x1E [VIP命中])
+    ```
+  - **缓冲区 `0x815D4040` 逐字节核对**：
+    - `+0x00 .. +0x31`：完整 50 字节外层 Eth + IPv4 + UDP(`0x12b5`=4789) + VXLAN(`08 00 00 00 00 04 4c 00`)；
+    - `+0x32 (0x815D4072) .. +0x5f`：完整内层以太网帧及 ASCII `INNER-VXLAN-POC3-REDIRECT-OK!!!!`。
+
+---
+
+## 6. 证据六：零拷贝 `+50`（2 字节对齐）发包与两项实战硬坑（PoC-4）
+
+直接把 `QDMA1 TX31` 描述符地址指向 `0x815D4040 + 50 = 0x815D4072`（仅 2 字节对齐，零 `memcpy`），长度 `60`（`0x3c`），`fport = GDM1 (1)`：
+```text
+Zero-copy +50 (0x815D4072) TX: desc0.ctrl=0x8000003C dma=0x00000001
+  CDM2_TX: 0x00000002 -> 0x00000003
+  GDM1_TX_OK: 0x00000018 -> 0x00000019 | DROP: 0 -> 0 | RUNT: 0x00000002 -> 0x00000003
+```
+**同步暴露出的 2 条重要硬件约束**：
+1. **`GDM1` DSA Tag 约束**：向 MT7530 DSA 交换机口 `GDM1` 发送 60B 无 DSA Tag 帧时，虽 `GDM1_TX_OK` +1，但 `GDM1_TX_RUNT` 也 +1；正式实现发往 `lan2/3/4` 必须在 `desc.msg0` 的 `SP_TAG`（bits 29:14）填入目标 DSA 端口掩码。
+2. **禁止在 `TX_DMA_EN=1` 时动态覆盖运行中 Ring 的 `BASE/CPU/DMA`**：PoC-4 恢复寄存器时在 `dma=1` 状态下先改 `BASE` 再写 `CPU=0`（制造 `cpu=0 != dma=1` 误触发），引发一次看门狗重启（重启后全部接口与 Wi-Fi 自动恢复）。证明正式实现必须在 `airoha_eth.c` 初始化期（`TX_DMA_EN=1` 前）预留独占环。
+
+---
+
+## 7. 证据七：双独立 NPU 固件实机启动、SHM 心跳与总线直连全线验证（Stage-0）
+
+### 7.1 踩坑与底层定位记录（commit `8b94be9aba` -> `96e7f49dfb`）
+1. **首轮刷机（`r43438-8b94be9aba`）实测**：
+   - `dmesg` 确认内核成功在 `0x84500000` 加载独立 160B 固件；
+   - 连续采样 `REG_PC_DBG(5)` 读出 `0x84500058 -> 0x84500054 -> 0x8450004C -> 0x84500058`，证实 **Core 5 已脱离原厂固件独立高速运行**，且 Core 0/1/2/3/7 原厂 Wi-Fi 完全正常；
+   - 但 ARM64 读 `0x84600000` 为 `0x00000000`。
+2. **两项根因定位**：
+   - **根因 A（AN7581 NPU uncached DRAM 别名）**：反汇编原厂 `en7581_MT7916_npu_rv32.bin` 偏移 `0x09d78..0x09d86`（`hostadpt` 环基址转换）：
+     ```text
+     0x84009d78: LW   x14, 384(x15)        # 读 REG_RX_BASE(0) 物理地址 0x8xxxxxxx
+     0x84009d7c: LUI  x12, 0x40000000
+     0x84009d80: ADDI x11, x12, -1         # x11 = 0x3FFFFFFF
+     0x84009d84: c.and x14, x11            # phys & 0x3FFFFFFF
+     0x84009d86: c.or  x14, x12            # | 0x40000000 -> 0x4xxxxxxx (UNCACHED!)
+     ```
+     同时反汇编 `0x0b2a6` 证实 `LUI x14, 0x1fb54000` 直接 1:1 读写 QDMA0。
+   - **根因 B（`/rom` 早于 `/overlay`）**：`airoha-npu` 于 `t=3.95s` 加载固件，早于 `t=11s` 挂载 `/overlay`，直接覆盖 `/lib/firmware` 不会在下次开机生效，必须打入 `/rom` 或使用热加载 AMP Stub。
+   - **附加观测**：通过 `devmem 0x1e93f000` 探测 NPU Local SRAM 尾部会触发 ARM64 总线异常（NPU Local SRAM 有效窗口低于 `0x1e93f000`，不可盲目探测未映射 SRAM 偏移）。
+
+### 7.2 修复后实机终验（commit `96e7f49dfb`，`PonWrt SNAPSHOT r43439-96e7f49dfb`）
+- **固件 SHA256**：
+  - `ponwrt-airoha-an7581-fiberhome_hg5585f-ct-squashfs-sysupgrade.itb`：`0c2595bcd9bac6ae1e0974e0c3487d106531d0157453bb2b95286ba1008b668d`
+  - `/lib/firmware/airoha/hg5585f_core5_rv32.bin`（160 字节）：`99ea94bd0fa67ee19f34ad7620725acb856dd453b89a7d8ff3f2ec574b4ed4fa`
+- **刷机方式**：先备份 `/etc/backup.tar.gz` 与本地 `output/hg5585f-ct-8b94be9aba/ponwrt-backup-pre-8b94be9aba.tar.gz`，再经 `sysupgrade -T` + `sysupgrade -c -v` 保留配置刷入；开机后 `maofan` 主题、`lan1`/`lan4`/`br-lan`/`phy0-ap0`/`phy1-ap0` 全部无损在线。
+- **实机 `/usr/libexec/verify-npu-core5.sh --peek` 完整输出**：
+```text
+=== 1. Kernel NPU boot log ===
+[    3.953024] airoha-npu 1e900000.npu: loaded aux core5 firmware airoha/hg5585f_core5_rv32.bin (160 bytes) at 0x84500000
+[    4.171913] airoha-npu 1e900000.npu: MT7916 98K RX-only NPU booted (hostadpt=0x0000000082950000)
+
+=== 2. NPU 8-Core BOOT_BASE / PC / WDT ===
+Core0: BASE=0x84000000 PC=0x84000102 WDT=0x00000001
+Core1: BASE=0x84000000 PC=0x84007D9C WDT=0x00000000
+Core2: BASE=0x84000000 PC=0x84008DCA WDT=0x00000000
+Core3: BASE=0x84000000 PC=0x8400983E WDT=0x00000000
+Core4: BASE=0x84000000 PC=0x84000102 WDT=0x00000000
+Core5: BASE=0x84500000 PC=0x8450004C WDT=0x00000000
+Core6: BASE=0x84000000 PC=0x84000102 WDT=0x00000000
+Core7: BASE=0x84000000 PC=0x840003EE WDT=0x00000000
+
+=== 3. Core 5 SHM Telemetry (0x84600000) ===
+magic=0x56584C4E (expect 0x56584C4E) hart=0x00000005 (expect 5) abi=0x00000001
+heartbeat: 0x0B9C299E -> 0x0BF6932F (delta=5925265 / sec)
+
+=== 4. Core 5 Bus Visibility Test (PEEK32 from NPU side) ===
+QDMA0_GLO_CFG    (0x1fb54004): ARM64=0x76380065  NPU_Core5=0x76380065  cmd=0x80000001 cnt=0x00000001
+QDMA1_GLO_CFG    (0x1fb56004): ARM64=0x76380065  NPU_Core5=0x76380065  cmd=0x80000001 cnt=0x00000002
+FE_PCE_CFG       (0x1fb50070): ARM64=0x00000006  NPU_Core5=0x00000006  cmd=0x80000001 cnt=0x00000003
+QDMA0_RX16_BASE  (0x1fb54e00): ARM64=0x83282000  NPU_Core5=0x83282000  cmd=0x80000001 cnt=0x00000004
+
+PASS: Core 5 dual-firmware PoC verified!
+```
+
+---
+
+## 8. 证据八：上游参考分支兼容核查（`Enceka/ponwrt`）
+
+1. **`Enceka/ponwrt` `wifi/custom-instructions`（`sqm-npu`）**：
+   - 核查文件：`package/custom/sqm-npu/README.md`、`NATIVE_METERS.md` 及 `target/linux/airoha/patches-6.18/997-*`、`998-*`。
+   - 事实结论：`sqm-npu` 通过 `nf_sqm` + `PPE FOE ts_id` + `QDMA Ingress TRTCM Meter (group0 ID 32..126)` + `QDMA HTB Shaper` + `switch-cpu` 硬件限速实现，**不修改 `airoha_npu.c`、不占用任何 NPU RISC-V 核心（0 核占用）**，与自定义 NPU 固件零核冲突。
+2. **`Enceka/ponwrt` `exp/npu-idle-cores`（AMP Stub + OAF 流量审计）**：
+   - 核查文件：`target/linux/airoha/patches-6.18/999-01-net-airoha-npu-amp-idle-cores.patch`、`target/linux/airoha/hg5585f-ct/npu-aux/audit/README.md`。
+   - 事实结论：
+     - `999-01` 将 Core 4/5/6（`aux_cores_mask=0x70`）引导至 `0x84400000` 常驻 AMP Stub，控制槽位于 `0x84401000`（uncached `0x44401000`），payload `0x84420000`，SHM `0x84520000`（1 MiB），`QDMA0/1 RX16` 描述符与缓冲池占 `0x84620000 ~ 0x846FFFFF`。
+     - 原样叠加会与我们 Stage-0 临时地址（`0x84500000`/`0x84600000`）、Core 5 及 `RX16` 冲突；但 `0x84700000 ~ 0x849FFFFF` 尚余 **3 MiB 完全空闲**，且 `RX17 ~ RX20` 未被占用，具备按实施文档第 2 节无冲突切分的全部硬件基础。
+
+---
+
+## 9. 尚未验证项（明确边界，避免过度宣称）
+
+以下项目属于实施规划或工程推论，**尚未在实机跑出压测数据**，将在 Stage-1 ~ Stage-4 逐项补充实测证据：
+- 完整 VXLAN / GRE / IPIP 数据面在 Core 6 上的真实线速 `iperf3` 吞吐、PPS 与 ARM64 降载比例（目前仅验证了单包硬件通道与 5.92M/s 空循环轮询速率）；
+- FE **IFC（`0x1fb50200`）** 独立流分类规则能否替代 `CDM_VIP_QSEL` 精准路由 UDP/4789、IP/4、IP/47 至 `RX17`；
+- OAF 流量审计将 Core 4 与 Core 6 合并后在满负载下的扫描延迟与告警准确率；
+- 隧道拆包目标为 MT7916 Wi-Fi 终端（需经 ARM64 `mt7915e` 或 WED 回环）时的实际性能上限。
