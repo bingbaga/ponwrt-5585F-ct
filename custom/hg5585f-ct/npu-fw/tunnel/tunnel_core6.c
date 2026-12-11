@@ -14,6 +14,7 @@
  */
 
 #include "tunnel_core6_abi.h"
+#include "tunnel_core6_policy.h"
 
 #define QDMA0_BASE         0x1FB54000U
 #define QDMA0_RX17_BASE    (QDMA0_BASE + 0x0E20U)
@@ -88,9 +89,11 @@ struct local_tables {
 	uint32_t tunnel_count;
 	uint32_t encap_route_count;
 	uint32_t decap_host_count;
+	uint32_t policy_rule_count;
 	struct local_tunnel     tunnels[TUN3_MAX_TUNNELS];
 	struct tun3_encap_route encap_routes[TUN3_MAX_ENCAP_ROUTES];
 	struct tun3_decap_host  decap_hosts[TUN3_MAX_DECAP_HOSTS];
+	struct tun3_policy_rule policies[TUN3_MAX_POLICIES];
 };
 
 static inline uint32_t npu_uncached(uint32_t phys)
@@ -304,6 +307,10 @@ static void reload_tables(struct local_tables *lt, volatile struct tun3_shm *shm
 		if (dc > TUN3_MAX_DECAP_HOSTS) dc = TUN3_MAX_DECAP_HOSTS;
 		lt->decap_host_count = dc;
 
+		uint32_t pc = shm->policy_rule_count;
+		if (pc > TUN3_MAX_POLICIES) pc = TUN3_MAX_POLICIES;
+		lt->policy_rule_count = pc;
+
 		for (uint32_t i = 0; i < tc; i++) {
 			volatile struct tun3_tunnel *st = &shm->tunnels[i];
 			struct local_tunnel *dt = &lt->tunnels[i];
@@ -353,6 +360,9 @@ static void reload_tables(struct local_tables *lt, volatile struct tun3_shm *shm
 			for (uint32_t k = 0; k < 14U; k++)
 				lt->decap_hosts[i].eth_hdr[k] = shm->decap_hosts[i].eth_hdr[k];
 		}
+
+		for (uint32_t i = 0; i < pc; i++)
+			lt->policies[i] = shm->policies[i];
 
 		io_fence();
 		seq2 = shm->cfg_seq;
@@ -518,9 +528,60 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 					volatile uint8_t *pkt = (volatile uint8_t *)pw;
 					uint8_t ip_proto = (uint8_t)(pw[5] >> 24);
 					uint32_t tc = lt.tunnel_count;
+					uint32_t pkt_mark = 0U;
+
+					/*
+					 * Stateless policy runs before tunnel transforms.
+					 * No conntrack state is required, so asymmetric
+					 * side-router return traffic cannot invalidate it.
+					 */
+					if (lt.policy_rule_count) {
+						uint32_t src_ip = get_be32(pkt + 26U);
+						uint32_t dst_ip = get_be32(pkt + 30U);
+						uint32_t dport = 0U;
+						uint32_t ihl = (uint32_t)(pkt[14] & 0x0FU) * 4U;
+
+						if (ihl >= 20U && len >= 14U + ihl + 4U &&
+						    (get_be16(pkt + 20U) & 0x3FFFU) == 0U &&
+						    (ip_proto == 6U || ip_proto == 17U))
+							dport = get_be16(pkt + 14U + ihl + 2U);
+
+						for (uint32_t i = 0; i < lt.policy_rule_count; i++) {
+							struct tun3_policy_rule *pr = &lt.policies[i];
+
+							if (!tun3_policy_mark_matches(pr, pkt_mark) ||
+							    !tun3_policy_matches(pr, src_ip, dst_ip,
+										 ip_proto, dport))
+								continue;
+							if (pr->flags & TUN3_POLICY_SET_MARK)
+								pkt_mark = (pkt_mark & ~pr->set_mark_mask) |
+									   (pr->set_mark & pr->set_mark_mask);
+							if (!(pr->flags & TUN3_POLICY_REDIRECT))
+								continue;
+							if ((pr->flags & TUN3_POLICY_DEC_TTL) &&
+							    !dec_ipv4_ttl(pkt + 14U))
+								break;
+							if (pr->flags & TUN3_POLICY_REWRITE_L2)
+								copy_bytes_local(pkt, pr->eth_hdr, 14U);
+							tx_phys = pkt_phys;
+							tx_len = len;
+							tx_msg0 = pr->tx_msg0;
+							tx_msg1 = pr->tx_msg1;
+							shm->policies[i].rx_pkts++;
+							shm->policies[i].tx_pkts++;
+							add64(&shm->policies[i].rx_bytes_lo,
+							      &shm->policies[i].rx_bytes_hi, len);
+							add64(&shm->policies[i].tx_bytes_lo,
+							      &shm->policies[i].tx_bytes_hi, len);
+							matched = 1;
+							break;
+						}
+					}
 
 					/* 1. Try DECAP match across configured tunnels */
-					if (ip_proto == 17U && len >= 64U && ((pw[10] >> 16) & 0x08U)) {
+					if (!matched) {
+					if (ip_proto == 17U && len >= 64U &&
+					    ((pw[10] >> 16) & 0x08U)) {
 						uint16_t dport_be = (uint16_t)(pw[9] & 0xFFFFU);
 						uint32_t w11 = pw[11];
 						uint32_t vni = (((w11 >> 16) & 0xFFU) << 16) |
@@ -684,6 +745,7 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 							}
 							break;
 						}
+					}
 					}
 
 					/* 2. If not decapsulated, check ENCAP routes (LPM on inner dst IP) */

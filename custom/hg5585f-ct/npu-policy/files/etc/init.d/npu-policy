@@ -1,0 +1,16 @@
+#!/bin/sh /etc/rc.common
+
+START=95
+STOP=10
+
+start() {
+	/usr/sbin/npu-policyctl apply || logger -t npu-policy "NPU policy failed; nftables fallback active"
+}
+
+reload() {
+	start
+}
+
+stop() {
+	/usr/sbin/npu-policyctl clear
+}

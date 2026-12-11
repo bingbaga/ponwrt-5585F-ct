@@ -1,0 +1,667 @@
+From: HG5585F-CT Maintainer <hg5585f-ct@local>
+Subject: [PATCH] net: airoha: add stateless NPU policy generic-netlink control
+
+Add an IPv4 generic-netlink family for one declarative stateless redirect
+policy.  The control plane resolves the side-router neighbor and egress DSA
+metadata, publishes policy through the existing Core 6 seqlock SHM, and uses
+the live-verified FE IFC DIPv4 page-2 key/mask with IPv4-valid page-8
+value/mask 0x42/0xc2.  Unsupported traffic retains CDM1 Linux fallback.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
++++ b/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
+@@ -27,11 +27,13 @@
+ #include <linux/notifier.h>
+ #include <linux/rtnetlink.h>
+ #include <linux/seq_file.h>
++#include <linux/skbuff.h>
+ #include <linux/soc/airoha/airoha_offload.h>
+ #include <linux/spinlock.h>
+ #include <linux/workqueue.h>
+ #include <net/arp.h>
+ #include <net/dsa.h>
++#include <net/genetlink.h>
+ #include <net/fib_notifier.h>
+ #include <net/ip_fib.h>
+ #include <net/ip_tunnels.h>
+@@ -43,6 +45,7 @@
+ #include <net/vxlan.h>
+ 
+ #include "airoha_eth.h"
++#include "airoha_npu_policy_abi.h"
+ #include "airoha_npu_tunnel_abi.h"
+ #include "airoha_regs.h"
+ 
+@@ -50,6 +53,7 @@
+ #define AIROHA_NPU_TUNNEL_HART		6U
+ #define AIROHA_NPU_TUNNEL_IFC_BASE	50U
+ #define AIROHA_NPU_TUNNEL_IFC_MAX	30U /* rules 50..79 */
++#define AIROHA_NPU_POLICY_IFC_BASE	40U
+ #define AIROHA_NPU_TUNNEL_MAX_NEIGHS	64U
+ #define AIROHA_NPU_TUNNEL_MAX_EPORTS	8U
+ #define AIROHA_NPU_TUNNEL_MAX_MANUAL_DH	16U
+@@ -87,6 +91,11 @@
+ 	bool dec_ttl;
+ };
+ 
++struct airoha_npu_policy_state {
++	bool active;
++	struct tun3_policy_rule rule;
++};
++
+ struct airoha_npu_tunnel {
+ 	struct airoha_eth *eth;
+ 	struct airoha_npu *npu;
+@@ -116,6 +125,7 @@
+ 	struct airoha_tun_cached_neigh cached_neighs[AIROHA_NPU_TUNNEL_MAX_NEIGHS];
+ 	struct airoha_tun_encap_port encap_ports[AIROHA_NPU_TUNNEL_MAX_EPORTS];
+ 	struct airoha_tun_manual_dh manual_dh[AIROHA_NPU_TUNNEL_MAX_MANUAL_DH];
++	struct airoha_npu_policy_state policy;
+ 
+ 	/* Shadow copies for lock-free / clean debugfs display */
+ 	struct tun3_tunnel shadow_tunnels[TUN3_MAX_TUNNELS];
+@@ -232,6 +242,29 @@
+ 	airoha_ifc_write_raw(eth, 2, rule, 2, 0xD0000000U, 0, 0, 1);
+ }
+ 
++static void airoha_ifc_set_rx17_dip_rule(struct airoha_eth *eth, u32 rule,
++					 u32 dst_net, u32 dst_mask)
++{
++	u32 page;
++
++	airoha_ifc_clear_rule(eth, rule);
++	for (page = 0; page < 9; page++) {
++		u32 key = page == 2 ? dst_net : 0;
++		u32 mask = page == 2 ? dst_mask : 0;
++
++		if (page == 8) {
++			key = 0x42;
++			mask = 0xc2;
++		}
++		airoha_ifc_write_raw(eth, 0, rule, page, key, mask, 0, 2);
++	}
++
++	airoha_ifc_write_raw(eth, 2, rule, 0, 0, 0, 0, 2);
++	airoha_ifc_write_raw(eth, 2, rule, 1, 0, 0,
++			     (AIROHA_NPU_TUNNEL_RX_RING << 10), 3);
++	airoha_ifc_write_raw(eth, 2, rule, 2, 0xD0000000U, 0, 0, 1);
++}
++
+ static void airoha_npu_tunnel_ifc_disable(struct airoha_npu_tunnel *t)
+ {
+ 	unsigned int i;
+@@ -240,6 +273,7 @@
+ 		airoha_fe_wr(t->eth, REG_FE_CSR_IFC_CFG, t->orig_ifc_cfg);
+ 		t->ifc_active = false;
+ 	}
++	airoha_ifc_clear_rule(t->eth, AIROHA_NPU_POLICY_IFC_BASE);
+ 	for (i = 0; i < t->ifc_rules_used; i++)
+ 		airoha_ifc_clear_rule(t->eth, AIROHA_NPU_TUNNEL_IFC_BASE + i);
+ 	t->ifc_rules_used = 0;
+@@ -251,7 +285,10 @@
+ {
+ 	u16 vx_ports[TUN3_MAX_TUNNELS];
+ 	unsigned int n_vx = 0, used = 0, i, j;
+-	bool need_gre = false, need_ipip = false;
++	bool need_gre = false, need_ipip = false, policy_active;
++
++	policy_active = t->policy.active &&
++			(t->policy.rule.flags & TUN3_POLICY_VALID);
+ 
+ 	for (i = 0; i < tun_cnt; i++) {
+ 		if (!(tuns[i].flags & TUN3_T_DECAP_EN))
+@@ -308,12 +345,19 @@
+ 	}
+ 	spin_unlock_bh(&t->cache_lock);
+ 
++	if (policy_active)
++		airoha_ifc_set_rx17_dip_rule(t->eth, AIROHA_NPU_POLICY_IFC_BASE,
++						 t->policy.rule.dst_net,
++						 t->policy.rule.dst_mask);
++	else
++		airoha_ifc_clear_rule(t->eth, AIROHA_NPU_POLICY_IFC_BASE);
++
+ 	/* Clear any stale rules from previous sync */
+ 	for (i = used; i < t->ifc_rules_used; i++)
+ 		airoha_ifc_clear_rule(t->eth, AIROHA_NPU_TUNNEL_IFC_BASE + i);
+ 	t->ifc_rules_used = used;
+ 
+-	if (used) {
++	if (used || policy_active) {
+ 		if (!t->ifc_active) {
+ 			t->orig_ifc_cfg = airoha_fe_rr(t->eth, REG_FE_CSR_IFC_CFG);
+ 			t->ifc_active = true;
+@@ -474,6 +518,7 @@
+ 	writel(tun_cnt, &shm->tunnel_count);
+ 	writel(er_cnt, &shm->encap_route_count);
+ 	writel(dh_cnt, &shm->decap_host_count);
++	writel(t->policy.active ? 1U : 0U, &shm->policy_rule_count);
+ 
+ 	for (i = 0; i < tun_cnt; i++) {
+ 		/* Preserve live per-tunnel stats if same ifindex remains in same slot */
+@@ -494,6 +539,21 @@
+ 		memcpy_toio(shm->encap_routes, er, er_cnt * sizeof(*er));
+ 	if (dh_cnt)
+ 		memcpy_toio(shm->decap_hosts, dh, dh_cnt * sizeof(*dh));
++	if (t->policy.active) {
++		struct tun3_policy_rule policy = t->policy.rule;
++
++		if (readl(&shm->policies[0].flags) == policy.flags &&
++		    readl(&shm->policies[0].dst_net) == policy.dst_net &&
++		    readl(&shm->policies[0].dst_mask) == policy.dst_mask) {
++			policy.rx_pkts = readl(&shm->policies[0].rx_pkts);
++			policy.rx_bytes_lo = readl(&shm->policies[0].rx_bytes_lo);
++			policy.rx_bytes_hi = readl(&shm->policies[0].rx_bytes_hi);
++			policy.tx_pkts = readl(&shm->policies[0].tx_pkts);
++			policy.tx_bytes_lo = readl(&shm->policies[0].tx_bytes_lo);
++			policy.tx_bytes_hi = readl(&shm->policies[0].tx_bytes_hi);
++		}
++		memcpy_toio(&shm->policies[0], &policy, sizeof(policy));
++	}
+ 
+ 	dma_wmb();
+ 	/* Even cfg_seq commits atomic snapshot to Core 6 */
+@@ -548,10 +608,12 @@
+ 	}
+ }
+ 
+-static bool airoha_npu_tunnel_has_active_dev_rtnl(void)
++static bool airoha_npu_tunnel_has_active_dev_rtnl(struct airoha_npu_tunnel *t)
+ {
+ 	struct net_device *dev;
+ 
++	if (READ_ONCE(t->policy.active))
++		return true;
+ 	for_each_netdev(&init_net, dev) {
+ 		if ((dev->flags & IFF_UP) && airoha_tun_is_supported_kind(dev))
+ 			return true;
+@@ -629,7 +691,7 @@
+ 	/* Phase 1: Quick check under rtnl_lock whether we need to lazy-load FW */
+ 	rtnl_lock();
+ 	want_active = READ_ONCE(t->enabled) &&
+-		      airoha_npu_tunnel_has_active_dev_rtnl();
++		      airoha_npu_tunnel_has_active_dev_rtnl(t);
+ 	rtnl_unlock();
+ 
+ 	if (want_active && !READ_ONCE(t->fw_loaded)) {
+@@ -866,7 +928,7 @@
+ 		tun_cnt++;
+ 	}
+ 
+-	if (!tun_cnt) {
++	if (!tun_cnt && !t->policy.active) {
+ 		airoha_npu_tunnel_stop_core_locked(t);
+ 		t->shadow_tun_cnt = 0;
+ 		t->shadow_encap_cnt = 0;
+@@ -1003,8 +1065,8 @@
+ 		}
+ 		t->core_running = true;
+ 		dev_info(t->eth->dev,
+-			 "npu_tunnel: Core %u auto-started (%u tunnels, %u encap routes, %u decap hosts)\n",
+-			 AIROHA_NPU_TUNNEL_HART, tun_cnt, er_cnt, dh_cnt);
++			 "npu_tunnel: Core %u auto-started (%u tunnels, %u encap routes, %u decap hosts, policy=%u)\n",
++			 AIROHA_NPU_TUNNEL_HART, tun_cnt, er_cnt, dh_cnt, t->policy.active);
+ 	}
+ 
+ 	/* Program FE IFC hardware steering rules 50..79 */
+@@ -1231,6 +1293,264 @@
+ 	return NOTIFY_DONE;
+ }
+ 
++/* ---------- Generic Netlink: airoha_npu_policy ---------- */
++
++static struct airoha_npu_tunnel *policy_instance;
++static struct genl_family airoha_npu_policy_family;
++
++static int airoha_policy_parse_ipv4(const struct nlattr *attr, u32 *address)
++{
++	char text[INET_ADDRSTRLEN];
++	u8 raw[4];
++
++	if (!attr || nla_len(attr) > sizeof(text))
++		return -EINVAL;
++	if (nla_strscpy(text, attr, sizeof(text)) < 0)
++		return -EINVAL;
++	if (!in4_pton(text, -1, raw, -1, NULL))
++		return -EINVAL;
++	*address = ntohl(get_unaligned((__be32 *)raw));
++	return 0;
++}
++
++static int airoha_policy_resolve(struct airoha_npu_tunnel *t,
++				 struct tun3_policy_rule *rule,
++				 const char *egress, __be32 next_hop)
++{
++	struct net_device *out;
++	struct neighbour *neigh;
++	u8 dmac[ETH_ALEN], smac[ETH_ALEN];
++	u32 msg0 = 0, msg1 = 0;
++	int err = -ENODEV;
++
++	out = dev_get_by_name(&init_net, egress);
++	if (!out || !(out->flags & IFF_UP))
++		goto out_put;
++
++	neigh = neigh_lookup(&arp_tbl, &next_hop, out);
++	if (!neigh)
++		neigh = __neigh_create(&arp_tbl, &next_hop, out, false);
++	if (!neigh || IS_ERR(neigh)) {
++		err = neigh ? PTR_ERR(neigh) : -ENOMEM;
++		goto out_put;
++	}
++	if (!(neigh->nud_state & NUD_VALID)) {
++		neigh_event_send(neigh, NULL);
++		err = -EAGAIN;
++		neigh_release(neigh);
++		goto out_put;
++	}
++	read_lock_bh(&neigh->lock);
++	ether_addr_copy(dmac, neigh->ha);
++	read_unlock_bh(&neigh->lock);
++	neigh_release(neigh);
++
++	err = airoha_npu_tunnel_resolve_egress(t->eth, out, dmac,
++					       &msg0, &msg1, smac);
++	if (err)
++		goto out_put;
++
++	ether_addr_copy(rule->eth_hdr, dmac);
++	ether_addr_copy(rule->eth_hdr + ETH_ALEN, smac);
++	rule->eth_hdr[12] = 0x08;
++	rule->eth_hdr[13] = 0x00;
++	rule->tx_msg0 = msg0;
++	rule->tx_msg1 = msg1;
++	rule->flags |= TUN3_POLICY_REWRITE_L2;
++	err = 0;
++
++out_put:
++	if (out)
++		dev_put(out);
++	return err;
++}
++
++static int airoha_policy_set(struct sk_buff *skb, struct genl_info *info)
++{
++	struct airoha_npu_tunnel *t = policy_instance;
++	struct tun3_policy_rule next = {};
++	struct net_device *in;
++	char ingress[IFNAMSIZ], egress[IFNAMSIZ], next_hop_text[INET_ADDRSTRLEN];
++	__be32 next_hop;
++	u32 src, dst, mark, prefix_src, prefix_dst;
++	int err;
++
++	if (!t)
++		return -ENODEV;
++	if (!info->attrs[AIROHA_NPU_POLICY_A_INGRESS] ||
++	    !info->attrs[AIROHA_NPU_POLICY_A_EGRESS] ||
++	    !info->attrs[AIROHA_NPU_POLICY_A_SRC] ||
++	    !info->attrs[AIROHA_NPU_POLICY_A_DST] ||
++	    !info->attrs[AIROHA_NPU_POLICY_A_NEXT_HOP] ||
++	    !info->attrs[AIROHA_NPU_POLICY_A_SRC_PLEN] ||
++	    !info->attrs[AIROHA_NPU_POLICY_A_DST_PLEN] ||
++	    !info->attrs[AIROHA_NPU_POLICY_A_MARK])
++		return -EINVAL;
++
++	if (nla_strscpy(ingress, info->attrs[AIROHA_NPU_POLICY_A_INGRESS],
++			sizeof(ingress)) < 0 ||
++	    nla_strscpy(egress, info->attrs[AIROHA_NPU_POLICY_A_EGRESS],
++			sizeof(egress)) < 0 ||
++	    nla_strscpy(next_hop_text, info->attrs[AIROHA_NPU_POLICY_A_NEXT_HOP],
++			sizeof(next_hop_text)) < 0)
++		return -EINVAL;
++	if (!in4_pton(next_hop_text, -1, (u8 *)&next_hop, -1, NULL))
++		return -EINVAL;
++	prefix_src = nla_get_u8(info->attrs[AIROHA_NPU_POLICY_A_SRC_PLEN]);
++	prefix_dst = nla_get_u8(info->attrs[AIROHA_NPU_POLICY_A_DST_PLEN]);
++	mark = nla_get_u32(info->attrs[AIROHA_NPU_POLICY_A_MARK]);
++	if (prefix_src > 32 || prefix_dst > 32 || !mark)
++		return -EINVAL;
++	err = airoha_policy_parse_ipv4(info->attrs[AIROHA_NPU_POLICY_A_SRC], &src);
++	if (err)
++		return err;
++	err = airoha_policy_parse_ipv4(info->attrs[AIROHA_NPU_POLICY_A_DST], &dst);
++	if (err)
++		return err;
++
++	next.flags = TUN3_POLICY_VALID | TUN3_POLICY_MATCH_SRC |
++		     TUN3_POLICY_MATCH_DST | TUN3_POLICY_DEC_TTL |
++		     TUN3_POLICY_REDIRECT;
++	next.src_mask = prefix_src ? GENMASK(31, 32 - prefix_src) : 0;
++	next.dst_mask = prefix_dst ? GENMASK(31, 32 - prefix_dst) : 0;
++	next.src_net = src & next.src_mask;
++	next.dst_net = dst & next.dst_mask;
++	next.set_mark = mark;
++	next.set_mark_mask = ~0U;
++	next.flags |= TUN3_POLICY_SET_MARK;
++
++	if (info->attrs[AIROHA_NPU_POLICY_A_PROTOCOL])
++		next.proto = nla_get_u8(info->attrs[AIROHA_NPU_POLICY_A_PROTOCOL]);
++	if (info->attrs[AIROHA_NPU_POLICY_A_DPORT_MIN])
++		next.dport_min = nla_get_u16(info->attrs[AIROHA_NPU_POLICY_A_DPORT_MIN]);
++	else
++		next.dport_min = 0;
++	if (info->attrs[AIROHA_NPU_POLICY_A_DPORT_MAX])
++		next.dport_max = nla_get_u16(info->attrs[AIROHA_NPU_POLICY_A_DPORT_MAX]);
++	else
++		next.dport_max = 65535;
++	if (next.proto)
++		next.flags |= TUN3_POLICY_MATCH_PROTO;
++	if (next.dport_min || next.dport_max != 65535) {
++		if (!next.proto || next.dport_min > next.dport_max)
++			return -EINVAL;
++		next.flags |= TUN3_POLICY_MATCH_DPORT;
++	}
++	if (info->attrs[AIROHA_NPU_POLICY_A_DEC_TTL])
++		next.flags &= ~TUN3_POLICY_DEC_TTL;
++	else
++		next.flags |= TUN3_POLICY_DEC_TTL;
++
++	rtnl_lock();
++	in = dev_get_by_name(&init_net, ingress);
++	if (!in || !(in->flags & IFF_UP)) {
++		err = -ENODEV;
++		if (in)
++			dev_put(in);
++		goto out_unlock;
++	}
++	next.ingress_ifindex = in->ifindex;
++	dev_put(in);
++
++	mutex_lock(&t->lock);
++	err = airoha_policy_resolve(t, &next, egress, next_hop);
++	if (!err) {
++		t->policy.rule = next;
++		WRITE_ONCE(t->policy.active, true);
++	}
++	mutex_unlock(&t->lock);
++	if (!err) {
++		airoha_npu_tunnel_schedule_sync(t);
++		flush_delayed_work(&t->sync_work);
++	}
++
++out_unlock:
++	rtnl_unlock();
++	return err;
++}
++
++static int airoha_policy_get(struct sk_buff *skb, struct genl_info *info)
++{
++	struct airoha_npu_tunnel *t = policy_instance;
++	struct sk_buff *reply;
++	struct tun3_policy_rule rule;
++	struct genlmsghdr *hdr;
++	void *msg;
++	u32 active;
++	int err = 0;
++
++	if (!t)
++		return -ENODEV;
++	mutex_lock(&t->lock);
++	active = READ_ONCE(t->policy.active);
++	rule = t->policy.rule;
++	mutex_unlock(&t->lock);
++
++	reply = genlmsg_new(NLMSG_GOODSIZE, GFP_KERNEL);
++	if (!reply)
++		return -ENOMEM;
++	msg = genlmsg_put_reply(reply, info, &airoha_npu_policy_family, 0,
++				AIROHA_NPU_POLICY_CMD_GET);
++	if (!msg) {
++		nlmsg_free(reply);
++		return -EMSGSIZE;
++	}
++	err = nla_put_u32(reply, AIROHA_NPU_POLICY_A_ENABLED, active);
++	if (!err)
++		err = nla_put_u32(reply, AIROHA_NPU_POLICY_A_MARK, rule.set_mark);
++	if (!err)
++		err = nla_put_u32(reply, AIROHA_NPU_POLICY_A_RX_PACKETS, rule.rx_pkts);
++	if (!err)
++		err = nla_put_u32(reply, AIROHA_NPU_POLICY_A_TX_PACKETS, rule.tx_pkts);
++	if (err) {
++		nlmsg_free(reply);
++		return err;
++	}
++	genlmsg_end(reply, msg);
++	return genlmsg_reply(reply, info);
++}
++
++static int airoha_policy_clear(struct sk_buff *skb, struct genl_info *info)
++{
++	struct airoha_npu_tunnel *t = policy_instance;
++
++	if (!t)
++		return -ENODEV;
++	mutex_lock(&t->lock);
++	WRITE_ONCE(t->policy.active, false);
++	memset(&t->policy.rule, 0, sizeof(t->policy.rule));
++	mutex_unlock(&t->lock);
++	airoha_npu_tunnel_schedule_sync(t);
++	flush_delayed_work(&t->sync_work);
++	return 0;
++}
++
++static const struct genl_small_ops airoha_npu_policy_ops[] = {
++	{
++		.cmd = AIROHA_NPU_POLICY_CMD_SET,
++		.validate = GENL_DONT_VALIDATE_STRICT | GENL_DONT_VALIDATE_DUMP,
++		.doit = airoha_policy_set,
++	},
++	{
++		.cmd = AIROHA_NPU_POLICY_CMD_GET,
++		.validate = GENL_DONT_VALIDATE_STRICT | GENL_DONT_VALIDATE_DUMP,
++		.doit = airoha_policy_get,
++	},
++	{
++		.cmd = AIROHA_NPU_POLICY_CMD_CLEAR,
++		.validate = GENL_DONT_VALIDATE_STRICT | GENL_DONT_VALIDATE_DUMP,
++		.doit = airoha_policy_clear,
++	},
++};
++
++static struct genl_family airoha_npu_policy_family = {
++	.name = AIROHA_NPU_POLICY_FAMILY_NAME,
++	.version = AIROHA_NPU_POLICY_FAMILY_VERSION,
++	.small_ops = airoha_npu_policy_ops,
++	.n_small_ops = ARRAY_SIZE(airoha_npu_policy_ops),
++	.maxattr = AIROHA_NPU_POLICY_A_MAX,
++};
++
+ /* ---------- DebugFS Interface (/sys/kernel/debug/airoha_npu_tunnel/) ---------- */
+ 
+ static int airoha_npu_tunnel_status_show(struct seq_file *s, void *unused)
+@@ -1254,9 +1574,9 @@
+ 	cyc = readl(&shm->busy_cycles_lo) |
+ 	      ((u64)readl(&shm->busy_cycles_hi) << 32);
+ 
+-	seq_printf(s, "enabled=%u fw_loaded=%u core_running=%u hart=%u\n",
++	seq_printf(s, "enabled=%u fw_loaded=%u core_running=%u hart=%u policy=%u\n",
+ 		   t->enabled, t->fw_loaded, t->core_running,
+-		   AIROHA_NPU_TUNNEL_HART);
++		   AIROHA_NPU_TUNNEL_HART, t->policy.active);
+ 	seq_printf(s, "ifc_active=%u ifc_rules=%u ifc_cfg=0x%08x\n",
+ 		   t->ifc_active, t->ifc_rules_used,
+ 		   airoha_fe_rr(t->eth, REG_FE_CSR_IFC_CFG));
+@@ -1329,6 +1649,19 @@
+ 			   dh->eth_hdr + 6, dh->tx_msg0, dh->tx_msg1, dh->flags);
+ 	}
+ 
++	seq_printf(s, "=== Policies (%u) ===\n", t->policy.active ? 1 : 0);
++	if (t->policy.active) {
++		__be32 src = htonl(t->policy.rule.src_net);
++		__be32 dst = htonl(t->policy.rule.dst_net);
++
++		seq_printf(s, "[0] %pI4/%u -> %pI4/%u mark=0x%x rx=%u tx=%u\n",
++			   &src, hweight32(t->policy.rule.src_mask),
++			   &dst, hweight32(t->policy.rule.dst_mask),
++			   t->policy.rule.set_mark,
++			   readl(&t->shm->policies[0].rx_pkts),
++			   readl(&t->shm->policies[0].tx_pkts));
++	}
++
+ 	seq_puts(s, "=== Encap Steering Ports ===\n");
+ 	spin_lock_bh(&t->cache_lock);
+ 	for (i = 0; i < AIROHA_NPU_TUNNEL_MAX_EPORTS; i++) {
+@@ -1603,6 +1936,10 @@
+ 	err = register_netevent_notifier(&t->netevent_nb);
+ 	if (err)
+ 		goto err_unreg_fib;
++	err = genl_register_family(&airoha_npu_policy_family);
++	if (err)
++		goto err_unreg_netevent;
++	policy_instance = t;
+ 
+ 	t->debugfs_dir = debugfs_create_dir("airoha_npu_tunnel", NULL);
+ 	if (!IS_ERR_OR_NULL(t->debugfs_dir)) {
+@@ -1627,6 +1964,8 @@
+ 		 AIROHA_NPU_TUNNEL_HART);
+ 	return;
+ 
++err_unreg_netevent:
++	unregister_netevent_notifier(&t->netevent_nb);
+ err_unreg_fib:
+ 	unregister_fib_notifier(&init_net, &t->fib_nb);
+ err_unreg_inetaddr:
+@@ -1645,6 +1984,8 @@
+ 		return;
+ 
+ 	eth->npu_tunnel = NULL;
++	policy_instance = NULL;
++	genl_unregister_family(&airoha_npu_policy_family);
+ 	unregister_netevent_notifier(&t->netevent_nb);
+ 	unregister_fib_notifier(&init_net, &t->fib_nb);
+ 	unregister_inetaddr_notifier(&t->inetaddr_nb);
+--- a/drivers/net/ethernet/airoha/airoha_npu_tunnel_abi.h
++++ b/drivers/net/ethernet/airoha/airoha_npu_tunnel_abi.h
+@@ -21,7 +21,7 @@
+ #endif
+ 
+ #define TUN3_SHM_MAGIC          0x54554E33U /* "TUN3" */
+-#define TUN3_SHM_ABI_VER        3U
++#define TUN3_SHM_ABI_VER        4U
+ #define TUN3_POOL_MAGIC         0x504F4F4CU /* "POOL" */
+ 
+ /* Physical / NPU-uncached layout inside npu-binary@84000000 (10 MiB) */
+@@ -41,6 +41,7 @@
+ #define TUN3_MAX_TUNNELS        16U
+ #define TUN3_MAX_ENCAP_ROUTES   32U
+ #define TUN3_MAX_DECAP_HOSTS    32U
++#define TUN3_MAX_POLICIES        8U
+ 
+ /* Global ctrl_flags */
+ #define TUN3_F_OWN_RX17         (1U << 0)
+@@ -112,6 +113,49 @@
+ 	tun_u32 reserved[3];
+ };
+ 
++#define TUN3_POLICY_VALID          (1U << 0)
++#define TUN3_POLICY_MATCH_DST      (1U << 1)
++#define TUN3_POLICY_DST_PREFIX     TUN3_POLICY_MATCH_DST
++#define TUN3_POLICY_DST_INVERT     (1U << 2)
++#define TUN3_POLICY_MATCH_SRC      (1U << 3)
++#define TUN3_POLICY_SRC_INVERT     (1U << 4)
++#define TUN3_POLICY_MATCH_PROTO    (1U << 5)
++#define TUN3_POLICY_MATCH_DPORT    (1U << 6)
++#define TUN3_POLICY_MATCH_MARK     (1U << 7)
++#define TUN3_POLICY_MATCH_MARK_INV (1U << 8)
++#define TUN3_POLICY_SET_MARK       (1U << 9)
++#define TUN3_POLICY_REDIRECT       (1U << 10)
++#define TUN3_POLICY_REWRITE_L2     (1U << 11)
++#define TUN3_POLICY_DEC_TTL        (1U << 12)
++
++struct tun3_policy_rule {
++	tun_u32 flags;
++	tun_u32 priority;
++	tun_u32 ingress_ifindex;
++	tun_u32 src_net;
++	tun_u32 src_mask;
++	tun_u32 dst_net;
++	tun_u32 dst_mask;
++	tun_u32 proto;            /* 0 = any, otherwise IANA protocol number */
++	tun_u16 dport_min;
++	tun_u16 dport_max;
++	tun_u16 ingress_sport;    /* QDMA msg1.SPORT when MATCH_SPORT is used */
++	tun_u16 reserved0;
++	tun_u32 match_mark;
++	tun_u32 match_mark_mask;
++	tun_u32 set_mark;
++	tun_u32 set_mark_mask;
++	tun_u32 tx_msg0;
++	tun_u32 tx_msg1;
++	tun_u8  eth_hdr[16];
++	tun_u32 rx_pkts;
++	tun_u32 tx_pkts;
++	tun_u32 rx_bytes_lo;
++	tun_u32 rx_bytes_hi;
++	tun_u32 tx_bytes_lo;
++	tun_u32 tx_bytes_hi;
++};
++
+ struct tun3_shm {
+ 	/* +0x000: Status & global telemetry (written by Core 6) */
+ 	tun_u32 magic;
+@@ -148,12 +192,14 @@
+ 	tun_u32 tunnel_count;
+ 	tun_u32 encap_route_count;
+ 	tun_u32 decap_host_count;
+-	tun_u32 reserved_ctrl[3];
++	tun_u32 policy_rule_count;
++	tun_u32 reserved_ctrl[2];
+ 
+ 	/* +0x0A0: Tables */
+ 	struct tun3_tunnel      tunnels[TUN3_MAX_TUNNELS];
+ 	struct tun3_encap_route encap_routes[TUN3_MAX_ENCAP_ROUTES];
+ 	struct tun3_decap_host  decap_hosts[TUN3_MAX_DECAP_HOSTS];
++	struct tun3_policy_rule policies[TUN3_MAX_POLICIES];
+ 
+ 	/* Persistent zero-copy TX31 buffer ownership table */
+ 	tun_u32 tx_pool[TUN3_RING_NDESC];
+@@ -163,6 +209,7 @@
+ _Static_assert(sizeof(struct tun3_tunnel) == 88, "tun3_tunnel size");
+ _Static_assert(sizeof(struct tun3_encap_route) == 32, "tun3_encap_route size");
+ _Static_assert(sizeof(struct tun3_decap_host) == 48, "tun3_decap_host size");
++_Static_assert(sizeof(struct tun3_policy_rule) == 104, "tun3_policy_rule size");
+ _Static_assert(sizeof(struct tun3_shm) < 0x10000, "tun3_shm fits in 64KiB");
+ #endif
+ 
+--- /dev/null
++++ b/drivers/net/ethernet/airoha/airoha_npu_policy_abi.h
+@@ -0,0 +1,38 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef AIROHA_NPU_POLICY_ABI_H
++#define AIROHA_NPU_POLICY_ABI_H
++
++#define AIROHA_NPU_POLICY_FAMILY_NAME "airoha_npu_policy"
++#define AIROHA_NPU_POLICY_FAMILY_VERSION 1
++
++enum airoha_npu_policy_cmd {
++	AIROHA_NPU_POLICY_CMD_UNSPEC,
++	AIROHA_NPU_POLICY_CMD_SET,
++	AIROHA_NPU_POLICY_CMD_GET,
++	AIROHA_NPU_POLICY_CMD_CLEAR,
++	__AIROHA_NPU_POLICY_CMD_MAX,
++};
++#define AIROHA_NPU_POLICY_CMD_MAX (__AIROHA_NPU_POLICY_CMD_MAX - 1)
++
++enum airoha_npu_policy_attr {
++	AIROHA_NPU_POLICY_A_UNSPEC,
++	AIROHA_NPU_POLICY_A_ENABLED,
++	AIROHA_NPU_POLICY_A_INGRESS,
++	AIROHA_NPU_POLICY_A_EGRESS,
++	AIROHA_NPU_POLICY_A_SRC,
++	AIROHA_NPU_POLICY_A_SRC_PLEN,
++	AIROHA_NPU_POLICY_A_DST,
++	AIROHA_NPU_POLICY_A_DST_PLEN,
++	AIROHA_NPU_POLICY_A_NEXT_HOP,
++	AIROHA_NPU_POLICY_A_PROTOCOL,
++	AIROHA_NPU_POLICY_A_DPORT_MIN,
++	AIROHA_NPU_POLICY_A_DPORT_MAX,
++	AIROHA_NPU_POLICY_A_MARK,
++	AIROHA_NPU_POLICY_A_DEC_TTL,
++	AIROHA_NPU_POLICY_A_RX_PACKETS,
++	AIROHA_NPU_POLICY_A_TX_PACKETS,
++	__AIROHA_NPU_POLICY_A_MAX,
++};
++#define AIROHA_NPU_POLICY_A_MAX (__AIROHA_NPU_POLICY_A_MAX - 1)
++
++#endif
+

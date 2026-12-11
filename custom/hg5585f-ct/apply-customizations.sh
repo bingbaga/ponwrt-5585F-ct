@@ -13,6 +13,10 @@ NPU_TUNNEL_RING_PATCH_SRC="$SCRIPT_DIR/patches/airoha/998-91-net-airoha-npu-excl
 NPU_TUNNEL_RING_PATCH_DST=target/linux/airoha/patches-6.18/998-91-net-airoha-npu-exclusive-tunnel-rx17.patch
 NPU_TUNNEL_CTRL_PATCH_SRC="$SCRIPT_DIR/patches/airoha/998-92-net-airoha-npu-tunnel-ctrl.patch"
 NPU_TUNNEL_CTRL_PATCH_DST=target/linux/airoha/patches-6.18/998-92-net-airoha-npu-tunnel-ctrl.patch
+NPU_POLICY_PATCH_SRC="$SCRIPT_DIR/patches/airoha/998-93-net-airoha-npu-policy-netlink.patch"
+NPU_POLICY_PATCH_DST=target/linux/airoha/patches-6.18/998-93-net-airoha-npu-policy-netlink.patch
+NPU_POLICY_PACKAGE_SRC="$SCRIPT_DIR/npu-policy"
+NPU_POLICY_PACKAGE_DST=package/npu-policy
 NPU_AUX_FW_GEN="$SCRIPT_DIR/npu-fw/gen_amp_tunnel_poc.py"
 NPU_AUX_FW_SRC="$SCRIPT_DIR/npu-fw/tunnel_poc_rv32.bin"
 NPU_AUX_FW_DST=files/usr/share/airoha-npu-poc/tunnel_poc_rv32.bin
@@ -345,6 +349,7 @@ log "patched worktree AN7581 PPE default bind_rate to 0x00050005"
 [ -f "$NPU_AUX_PATCH_SRC" ] || die "missing $NPU_AUX_PATCH_SRC"
 [ -f "$NPU_TUNNEL_RING_PATCH_SRC" ] || die "missing $NPU_TUNNEL_RING_PATCH_SRC"
 [ -f "$NPU_TUNNEL_CTRL_PATCH_SRC" ] || die "missing $NPU_TUNNEL_CTRL_PATCH_SRC"
+[ -f "$NPU_POLICY_PATCH_SRC" ] || die "missing $NPU_POLICY_PATCH_SRC"
 [ -f "$NPU_AUX_FW_GEN" ] || die "missing $NPU_AUX_FW_GEN"
 [ -f "$NPU_AUX_VERIFY_SRC" ] || die "missing $NPU_AUX_VERIFY_SRC"
 rm -f target/linux/airoha/patches-6.18/998-net-airoha-npu-aux-core5-firmware.patch \
@@ -353,6 +358,7 @@ rm -f target/linux/airoha/patches-6.18/998-net-airoha-npu-aux-core5-firmware.pat
 cp -f "$NPU_AUX_PATCH_SRC" "$NPU_AUX_PATCH_DST"
 cp -f "$NPU_TUNNEL_RING_PATCH_SRC" "$NPU_TUNNEL_RING_PATCH_DST"
 cp -f "$NPU_TUNNEL_CTRL_PATCH_SRC" "$NPU_TUNNEL_CTRL_PATCH_DST"
+cp -f "$NPU_POLICY_PATCH_SRC" "$NPU_POLICY_PATCH_DST"
 mkdir -p files/usr/share/airoha-npu-poc files/lib/firmware/airoha files/usr/libexec
 if command -v python3 >/dev/null 2>&1; then
     python3 "$NPU_AUX_FW_GEN" --self-test -o "$NPU_AUX_FW_DST"
@@ -370,6 +376,18 @@ fi
 cp -f "$NPU_AUX_VERIFY_SRC" "$NPU_AUX_VERIFY_DST"
 chmod 0755 "$NPU_AUX_VERIFY_DST"
 log "injected NPU AMP Stub (998-90), exclusive Tunnel RX17/TX31 rings (998-91), automatic tunnel control plane (998-92), Core 6 firmware, and verify-npu-amp.sh"
+
+# 4) Declarative stateless side-router policy: UCI service, generic netlink,
+# nftables fail-open, and Core 6 policy table.
+rm -rf "$NPU_POLICY_PACKAGE_DST"
+mkdir -p "$NPU_POLICY_PACKAGE_DST"
+cp -f "$NPU_POLICY_PACKAGE_SRC/Makefile" "$NPU_POLICY_PACKAGE_DST/Makefile"
+cp -f "$NPU_POLICY_PACKAGE_SRC/npu-policy-netlink.c" "$NPU_POLICY_PACKAGE_DST/npu-policy-netlink.c"
+cp -f "$NPU_POLICY_PACKAGE_SRC/npu_policy_abi.h" "$NPU_POLICY_PACKAGE_DST/npu_policy_abi.h"
+cp -a "$NPU_POLICY_PACKAGE_SRC/files" "$NPU_POLICY_PACKAGE_DST/files"
+chmod 0755 "$NPU_POLICY_PACKAGE_DST/files/usr/sbin/npu-policyctl" \
+	"$NPU_POLICY_PACKAGE_DST/files/etc/init.d/npu-policy"
+log "injected npu-policy package and 998-93 generic-netlink policy control"
 
 stress_maofan() {
     grep -q 'CONFIG_PACKAGE_maofan-data=y' .config || die 'maofan-data is not enabled'
@@ -401,6 +419,7 @@ assert_config 'CONFIG_PACKAGE_supervisord=y'
 assert_config 'CONFIG_PACKAGE_kmod-vxlan=y'
 assert_config 'CONFIG_PACKAGE_kmod-gre=y'
 assert_config 'CONFIG_PACKAGE_kmod-ipip=y'
+assert_config 'CONFIG_PACKAGE_npu-policy=y'
 [ -f package/supervisor-go/Makefile ] || die "supervisor-go source was not imported"
 grep -q 'START=95' package/supervisor-go/files/supervisord.init || die "supervisord init script is missing"
 for pkg in tailscale luci-app-tailscale-community luci-theme-vantage luci-app-vantage luci-app-cpufreq cpufreq luci-app-ttyd ttyd; do
@@ -418,12 +437,14 @@ grep -q 'airoha_fe_wr(eth, REG_PPE_BIND_RATE(i), 0x00050005);' "$PPE_BIND_PATCH"
 [ -f "$NPU_AUX_PATCH_DST" ] || die "NPU AMP stub kernel patch missing"
 [ -f "$NPU_TUNNEL_RING_PATCH_DST" ] || die "NPU exclusive tunnel RX17/TX31 kernel patch missing"
 [ -f "$NPU_TUNNEL_CTRL_PATCH_DST" ] || die "NPU automatic tunnel control plane kernel patch missing"
+[ -f "$NPU_POLICY_PATCH_DST" ] || die "NPU generic-netlink policy patch missing"
 [ -s "$NPU_AUX_FW_DST" ] || die "NPU AMP Tunnel PoC RV32 binary missing"
 if command -v clang >/dev/null 2>&1 && command -v ld.lld >/dev/null 2>&1; then
     [ -s "$NPU_TUNNEL_FW_DST" ] || die "NPU Core 6 tunnel firmware missing in /usr/share/airoha-npu-poc"
     [ -s "$NPU_TUNNEL_FW_LIB_DST" ] || die "NPU Core 6 tunnel firmware missing in /lib/firmware/airoha"
 fi
 [ -x "$NPU_AUX_VERIFY_DST" ] || die "verify-npu-amp.sh is not executable"
+[ -x "$NPU_POLICY_PACKAGE_DST/files/usr/sbin/npu-policyctl" ] || die "npu-policyctl is not executable"
 [ -x files/usr/libexec/ponwrt-net-tuning.sh ] || die "ponwrt-net-tuning.sh is not executable"
 grep -q 'phy1-ap0' files/usr/libexec/ponwrt-net-tuning.sh || die "phy1-ap0 light RPS rule missing"
 [ -f files/usr/share/luci/menu.d/luci-app-vantage.json ] || die "vantage menu file missing"

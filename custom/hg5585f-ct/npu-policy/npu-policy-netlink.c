@@ -1,0 +1,456 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include <arpa/inet.h>
+#include <errno.h>
+#include <getopt.h>
+#include <linux/genetlink.h>
+#include <linux/netlink.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include "npu_policy_abi.h"
+
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define POLICY_REQUEST_SIZE 4096
+
+#ifndef NLA_ALIGNTO
+#define NLA_ALIGNTO 4
+#define NLA_ALIGN(len) (((len) + NLA_ALIGNTO - 1) & ~(NLA_ALIGNTO - 1))
+#endif
+#ifndef NLA_OK
+#define NLA_OK(nla, len) ((len) >= (int)sizeof(struct nlattr) && (nla)->nla_len >= sizeof(struct nlattr) && (nla)->nla_len <= (len))
+#endif
+#ifndef NLA_NEXT
+#define NLA_NEXT(nla, attrlen) ((attrlen) -= NLA_ALIGN((nla)->nla_len), (struct nlattr *)(((char *)(nla)) + NLA_ALIGN((nla)->nla_len)))
+#endif
+#ifndef NLA_TYPE_MASK
+#define NLA_TYPE_MASK (~(NLA_F_NESTED | NLA_F_NET_BYTEORDER))
+#endif
+
+struct request {
+	struct nlmsghdr nlh;
+	struct genlmsghdr genlh;
+	char attributes[POLICY_REQUEST_SIZE];
+};
+
+struct cidr {
+	char address[INET_ADDRSTRLEN];
+	uint8_t prefix;
+};
+
+static int parse_cidr(const char *text, struct cidr *cidr)
+{
+	char buffer[INET_ADDRSTRLEN + 4];
+	char *slash;
+	char *end;
+	unsigned long prefix;
+	struct in_addr address;
+	size_t length;
+
+	length = strlen(text);
+	if (!length || length >= sizeof(buffer))
+		return -EINVAL;
+	memcpy(buffer, text, length + 1);
+	slash = strchr(buffer, '/');
+	if (!slash)
+		return -EINVAL;
+	*slash++ = '\0';
+	errno = 0;
+	prefix = strtoul(slash, &end, 10);
+	if (errno || *end || prefix > 32)
+		return -EINVAL;
+	if (inet_pton(AF_INET, buffer, &address) != 1)
+		return -EINVAL;
+	snprintf(cidr->address, sizeof(cidr->address), "%.15s", buffer);
+	cidr->prefix = prefix;
+	return 0;
+}
+
+static struct nlattr *put_attr(struct request *request, uint16_t type,
+			       const void *data, size_t length)
+{
+	size_t offset = NLMSG_HDRLEN + GENL_HDRLEN;
+	size_t attr_length = NLA_HDRLEN + length;
+	struct nlattr *attr;
+
+	if (NLMSG_ALIGN(request->nlh.nlmsg_len) != offset)
+		return NULL;
+	if (offset + NLA_ALIGN(attr_length) > sizeof(*request))
+		return NULL;
+	attr = (struct nlattr *)((char *)request + offset);
+	attr->nla_type = type;
+	attr->nla_len = attr_length;
+	memcpy((char *)attr + NLA_HDRLEN, data, length);
+	memset((char *)attr + attr_length, 0, NLA_ALIGN(attr_length) - attr_length);
+	request->nlh.nlmsg_len = offset + NLA_ALIGN(attr_length);
+	return attr;
+}
+
+static int put_string(struct request *request, uint16_t type, const char *value)
+{
+	return put_attr(request, type, value, strlen(value) + 1) ? 0 : -EMSGSIZE;
+}
+
+static int put_u8(struct request *request, uint16_t type, uint8_t value)
+{
+	return put_attr(request, type, &value, sizeof(value)) ? 0 : -EMSGSIZE;
+}
+
+static int put_u16(struct request *request, uint16_t type, uint16_t value)
+{
+	return put_attr(request, type, &value, sizeof(value)) ? 0 : -EMSGSIZE;
+}
+
+static int put_u32(struct request *request, uint16_t type, uint32_t value)
+{
+	return put_attr(request, type, &value, sizeof(value)) ? 0 : -EMSGSIZE;
+}
+
+static void request_init(struct request *request, uint16_t command)
+{
+	memset(request, 0, sizeof(*request));
+	request->nlh.nlmsg_len = NLMSG_LENGTH(GENL_HDRLEN);
+	request->nlh.nlmsg_type = 0;
+	request->nlh.nlmsg_flags = NLM_F_REQUEST;
+	request->nlh.nlmsg_seq = (uint32_t)getpid();
+	request->genlh.cmd = command;
+	request->genlh.version = AIROHA_NPU_POLICY_FAMILY_VERSION;
+}
+
+static int open_netlink(void)
+{
+	struct sockaddr_nl address = {
+		.nl_family = AF_NETLINK,
+		.nl_pid = 0,
+	};
+	int fd;
+
+	fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_GENERIC);
+	if (fd < 0)
+		return -errno;
+	if (bind(fd, (struct sockaddr *)&address, sizeof(address)) < 0) {
+		int err = -errno;
+
+		close(fd);
+		return err;
+	}
+	return fd;
+}
+
+static int send_request(int fd, struct request *request)
+{
+	struct sockaddr_nl address = {
+		.nl_family = AF_NETLINK,
+	};
+	ssize_t sent;
+
+	sent = sendto(fd, request, request->nlh.nlmsg_len, 0,
+		      (struct sockaddr *)&address, sizeof(address));
+	if (sent < 0)
+		return -errno;
+	return sent == (ssize_t)request->nlh.nlmsg_len ? 0 : -EIO;
+}
+
+static int receive_ack(int fd, uint32_t sequence)
+{
+	char buffer[8192];
+
+	for (;;) {
+		struct nlmsghdr *header;
+		ssize_t received = recv(fd, buffer, sizeof(buffer), 0);
+
+		if (received < 0)
+			return -errno;
+		for (header = (struct nlmsghdr *)buffer;
+		     NLMSG_OK(header, received); header = NLMSG_NEXT(header, received)) {
+			if (header->nlmsg_seq != sequence)
+				continue;
+			if (header->nlmsg_type == NLMSG_ERROR) {
+				struct nlmsgerr *error = NLMSG_DATA(header);
+
+				return error->error;
+			}
+			if (header->nlmsg_type == NLMSG_DONE)
+				return 0;
+		}
+	}
+}
+
+static int resolve_family(int fd)
+{
+	char buffer[8192];
+	struct request request;
+	uint32_t sequence;
+	int err;
+
+	request_init(&request, CTRL_CMD_GETFAMILY);
+	request.nlh.nlmsg_type = GENL_ID_CTRL;
+	request.nlh.nlmsg_seq = sequence = (uint32_t)getpid() ^ 0x5a5aU;
+	err = put_string(&request, CTRL_ATTR_FAMILY_NAME,
+			 AIROHA_NPU_POLICY_FAMILY_NAME);
+	if (err)
+		return err;
+	err = send_request(fd, &request);
+	if (err)
+		return err;
+
+	for (;;) {
+		struct nlmsghdr *header;
+		ssize_t received = recv(fd, buffer, sizeof(buffer), 0);
+
+		if (received < 0)
+			return -errno;
+		for (header = (struct nlmsghdr *)buffer;
+		     NLMSG_OK(header, received); header = NLMSG_NEXT(header, received)) {
+			struct genlmsghdr *genlh;
+			struct nlattr *attr;
+			int remaining;
+
+			if (header->nlmsg_seq != sequence)
+				continue;
+			if (header->nlmsg_type == NLMSG_ERROR)
+				return ((struct nlmsgerr *)NLMSG_DATA(header))->error;
+			genlh = NLMSG_DATA(header);
+			remaining = header->nlmsg_len - NLMSG_LENGTH(GENL_HDRLEN);
+			attr = (struct nlattr *)((char *)genlh + GENL_HDRLEN);
+			while (NLA_OK(attr, remaining)) {
+				if ((attr->nla_type & NLA_TYPE_MASK) ==
+				    CTRL_ATTR_FAMILY_ID) {
+					uint16_t family;
+
+					memcpy(&family, (char *)attr + NLA_HDRLEN,
+					       sizeof(family));
+					return family;
+				}
+				attr = NLA_NEXT(attr, remaining);
+			}
+		}
+	}
+}
+
+static int send_policy(int fd, int family, struct request *request)
+{
+	int err;
+
+	request->nlh.nlmsg_type = family;
+	request->nlh.nlmsg_flags |= NLM_F_ACK;
+	err = send_request(fd, request);
+	if (err)
+		return err;
+	return receive_ack(fd, request->nlh.nlmsg_seq);
+}
+
+static int set_policy(int fd, int family, int argc, char **argv)
+{
+	const char *ingress = NULL, *egress = NULL, *source = NULL;
+	const char *destination = NULL, *next_hop = NULL, *mark_text = NULL;
+	uint16_t dport_min = 0, dport_max = 65535;
+	uint8_t protocol = 0;
+	int dec_ttl = 1;
+	struct cidr src, dst;
+	struct request request;
+	unsigned long mark;
+	char *end;
+	int option;
+	int err;
+
+	static const struct option options[] = {
+		{ "ingress", required_argument, NULL, 'i' },
+		{ "egress", required_argument, NULL, 'e' },
+		{ "src-ip", required_argument, NULL, 's' },
+		{ "src-plen", required_argument, NULL, 'S' },
+		{ "dst-ip", required_argument, NULL, 'd' },
+		{ "dst-plen", required_argument, NULL, 'D' },
+		{ "next-hop", required_argument, NULL, 'n' },
+		{ "protocol", required_argument, NULL, 'p' },
+		{ "dport-min", required_argument, NULL, 'l' },
+		{ "dport-max", required_argument, NULL, 'u' },
+		{ "mark", required_argument, NULL, 'm' },
+		{ "no-dec-ttl", no_argument, NULL, 'T' },
+		{ NULL, 0, NULL, 0 },
+	};
+	char source_cidr[INET_ADDRSTRLEN + 4] = {};
+	char destination_cidr[INET_ADDRSTRLEN + 4] = {};
+
+	optind = 1;
+	while ((option = getopt_long(argc, argv, "", options, NULL)) != -1) {
+		switch (option) {
+		case 'i': ingress = optarg; break;
+		case 'e': egress = optarg; break;
+		case 's': source = optarg; break;
+		case 'S':
+			snprintf(source_cidr, sizeof(source_cidr), "%s/%s",
+				 source ? source : "", optarg);
+			break;
+		case 'd': destination = optarg; break;
+		case 'D':
+			snprintf(destination_cidr, sizeof(destination_cidr), "%s/%s",
+				 destination ? destination : "", optarg);
+			break;
+		case 'n': next_hop = optarg; break;
+		case 'p': protocol = strtoul(optarg, &end, 0); break;
+		case 'l': dport_min = strtoul(optarg, &end, 0); break;
+		case 'u': dport_max = strtoul(optarg, &end, 0); break;
+		case 'm': mark_text = optarg; break;
+		case 'T': dec_ttl = 0; break;
+		default: return -EINVAL;
+		}
+	}
+	if (!ingress || !egress || !source_cidr[0] || !destination_cidr[0] ||
+	    !next_hop || !mark_text || dport_min > dport_max)
+		return -EINVAL;
+	mark = strtoul(mark_text, &end, 0);
+	if (*end || !mark || mark > UINT32_MAX)
+		return -EINVAL;
+	if (parse_cidr(source_cidr, &src) || parse_cidr(destination_cidr, &dst))
+		return -EINVAL;
+
+	request_init(&request, AIROHA_NPU_POLICY_CMD_SET);
+	if ((err = put_string(&request, AIROHA_NPU_POLICY_A_INGRESS, ingress)) ||
+	    (err = put_string(&request, AIROHA_NPU_POLICY_A_EGRESS, egress)) ||
+	    (err = put_string(&request, AIROHA_NPU_POLICY_A_SRC, src.address)) ||
+	    (err = put_u8(&request, AIROHA_NPU_POLICY_A_SRC_PLEN, src.prefix)) ||
+	    (err = put_string(&request, AIROHA_NPU_POLICY_A_DST, dst.address)) ||
+	    (err = put_u8(&request, AIROHA_NPU_POLICY_A_DST_PLEN, dst.prefix)) ||
+	    (err = put_string(&request, AIROHA_NPU_POLICY_A_NEXT_HOP, next_hop)) ||
+	    (err = put_u32(&request, AIROHA_NPU_POLICY_A_MARK, (uint32_t)mark)) ||
+	    (err = put_u16(&request, AIROHA_NPU_POLICY_A_DPORT_MIN, dport_min)) ||
+	    (err = put_u16(&request, AIROHA_NPU_POLICY_A_DPORT_MAX, dport_max)))
+		return err;
+	if (protocol &&
+	    (err = put_u8(&request, AIROHA_NPU_POLICY_A_PROTOCOL, protocol)))
+		return err;
+	if (!dec_ttl &&
+	    (err = put_u8(&request, AIROHA_NPU_POLICY_A_DEC_TTL, 0)))
+		return err;
+	return send_policy(fd, family, &request);
+}
+
+static int simple_command(int fd, int family, uint16_t command)
+{
+	struct request request;
+
+	request_init(&request, command);
+	return send_policy(fd, family, &request);
+}
+
+static int status(int fd, int family)
+{
+	char buffer[8192];
+	struct request request;
+	uint32_t sequence;
+	int err;
+
+	request_init(&request, AIROHA_NPU_POLICY_CMD_GET);
+	request.nlh.nlmsg_type = family;
+	request.nlh.nlmsg_seq = sequence = (uint32_t)getpid() ^ 0xa5a5U;
+	err = send_request(fd, &request);
+	if (err)
+		return err;
+	for (;;) {
+		struct nlmsghdr *header;
+		ssize_t received = recv(fd, buffer, sizeof(buffer), 0);
+
+		if (received < 0)
+			return -errno;
+		for (header = (struct nlmsghdr *)buffer;
+		     NLMSG_OK(header, received); header = NLMSG_NEXT(header, received)) {
+			struct genlmsghdr *genlh;
+			struct nlattr *attr;
+			int remaining;
+
+			if (header->nlmsg_seq != sequence)
+				continue;
+			if (header->nlmsg_type == NLMSG_ERROR)
+				return ((struct nlmsgerr *)NLMSG_DATA(header))->error;
+			genlh = NLMSG_DATA(header);
+			remaining = header->nlmsg_len - NLMSG_LENGTH(GENL_HDRLEN);
+			attr = (struct nlattr *)((char *)genlh + GENL_HDRLEN);
+			while (NLA_OK(attr, remaining)) {
+				uint32_t value = 0;
+
+				if (attr->nla_len >= NLA_HDRLEN + sizeof(value))
+					memcpy(&value, (char *)attr + NLA_HDRLEN,
+					       sizeof(value));
+				switch (attr->nla_type & NLA_TYPE_MASK) {
+				case AIROHA_NPU_POLICY_A_ENABLED:
+					printf("enabled=%u\n", value);
+					break;
+				case AIROHA_NPU_POLICY_A_MARK:
+					printf("mark=0x%x\n", value);
+					break;
+				case AIROHA_NPU_POLICY_A_RX_PACKETS:
+					printf("rx_packets=%u\n", value);
+					break;
+				case AIROHA_NPU_POLICY_A_TX_PACKETS:
+					printf("tx_packets=%u\n", value);
+					break;
+				default:
+					break;
+				}
+				attr = NLA_NEXT(attr, remaining);
+			}
+			return 0;
+		}
+	}
+}
+
+static int self_test(void)
+{
+	struct cidr cidr;
+
+	if (parse_cidr("192.168.199.1/24", &cidr) ||
+	    strcmp(cidr.address, "192.168.199.1") || cidr.prefix != 24)
+		return 1;
+	if (!parse_cidr("192.168.199.1/33", &cidr))
+		return 1;
+	if (!parse_cidr("fd00::1/64", &cidr))
+		return 1;
+	return 0;
+}
+
+int main(int argc, char **argv)
+{
+	int fd, family, err;
+
+	if (argc == 2 && !strcmp(argv[1], "self-test")) {
+		if (self_test()) {
+			fprintf(stderr, "self-test failed\n");
+			return 1;
+		}
+		return 0;
+	}
+	if (argc < 2) {
+		fprintf(stderr, "usage: %s set|status|clear\n", argv[0]);
+		return 2;
+	}
+	fd = open_netlink();
+	if (fd < 0) {
+		fprintf(stderr, "netlink open: %s\n", strerror(-fd));
+		return 1;
+	}
+	family = resolve_family(fd);
+	if (family < 0) {
+		fprintf(stderr, "resolve %s: %s\n", AIROHA_NPU_POLICY_FAMILY_NAME,
+			strerror(-family));
+		close(fd);
+		return 1;
+	}
+	if (!strcmp(argv[1], "set"))
+		err = set_policy(fd, family, argc - 1, argv + 1);
+	else if (!strcmp(argv[1], "status"))
+		err = status(fd, family);
+	else if (!strcmp(argv[1], "clear"))
+		err = simple_command(fd, family, AIROHA_NPU_POLICY_CMD_CLEAR);
+	else
+		err = -EINVAL;
+	close(fd);
+	if (err < 0) {
+		fprintf(stderr, "airoha_npu_policy: %s\n", strerror(-err));
+		return 1;
+	}
+	return 0;
+}

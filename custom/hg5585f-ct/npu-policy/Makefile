@@ -1,0 +1,44 @@
+include $(TOPDIR)/rules.mk
+
+PKG_NAME:=npu-policy
+PKG_RELEASE:=1
+
+PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)
+
+include $(INCLUDE_DIR)/package.mk
+
+define Package/npu-policy
+  SECTION:=net
+  CATEGORY:=Network
+  TITLE:=AN7581 stateless NPU policy PoC
+  DEPENDS:=+nftables-nojson +ip-tiny
+  DEFAULT:=y
+endef
+
+define Package/npu-policy/description
+Declarative destination-prefix policy for AN7581 NPU Core 6 with nftables fail-open.
+endef
+
+define Build/Prepare
+	mkdir -p $(PKG_BUILD_DIR)
+	$(CP) ./npu-policy-netlink.c $(PKG_BUILD_DIR)/
+	$(CP) ./npu_policy_abi.h $(PKG_BUILD_DIR)/
+endef
+
+define Build/Compile
+	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_CPPFLAGS) -I$(PKG_BUILD_DIR) \
+		-Wall -Wextra -Werror \
+		$(PKG_BUILD_DIR)/npu-policy-netlink.c -o $(PKG_BUILD_DIR)/npu-policy-netlink
+endef
+
+define Package/npu-policy/install
+	$(INSTALL_DIR) $(1)/usr/sbin
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/npu-policy-netlink $(1)/usr/sbin/npu-policy-netlink
+	$(INSTALL_BIN) ./files/usr/sbin/npu-policyctl $(1)/usr/sbin/npu-policyctl
+	$(INSTALL_DIR) $(1)/etc/init.d
+	$(INSTALL_BIN) ./files/etc/init.d/npu-policy $(1)/etc/init.d/npu-policy
+	$(INSTALL_DIR) $(1)/etc/config
+	$(INSTALL_CONF) ./files/etc/config/npu_policy $(1)/etc/config/npu_policy
+endef
+
+$(eval $(call BuildPackage,npu-policy))
