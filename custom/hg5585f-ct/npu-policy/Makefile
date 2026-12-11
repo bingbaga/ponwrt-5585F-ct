@@ -44,6 +44,7 @@ define Package/npu-policy/install
 	$(INSTALL_BIN) ./files/usr/libexec/rpcd/luci.npu_policy $(1)/usr/libexec/rpcd/luci.npu_policy
 	$(INSTALL_DIR) $(1)/usr/libexec/npu-policy
 	$(INSTALL_BIN) ./probes/ppe-probe.sh $(1)/usr/libexec/npu-policy/ppe-probe.sh
+	$(INSTALL_BIN) ./probes/ppe-one-way-probe.sh $(1)/usr/libexec/npu-policy/ppe-one-way-probe.sh
 endef
 
 $(eval $(call BuildPackage,npu-policy))

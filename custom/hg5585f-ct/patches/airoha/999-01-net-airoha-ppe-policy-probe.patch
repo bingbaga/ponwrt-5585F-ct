@@ -1,0 +1,586 @@
+From: HG5585F-CT Maintainer <hg5585f-ct@local>
+Subject: [PATCH] net: airoha: add isolated one-way PPe policy probe
+
+Add a default-disarmed probe that turns one exact marked IPv4 TCP/UDP tuple
+into a software PPe candidate. PPe miss arbitration may bind the candidate
+through the existing FOE commit path; unsupported metadata and failures keep
+the packet on Linux's normal xmit path. Debugfs exposes the probe state and
+counters for the one-way acceptance test.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-11 17:06:41.190367321 +0000
++++ b/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-11 20:43:36.065669158 +0000
+@@ -737,6 +737,42 @@
+ #define AIROHA_RXD4_PPE_CPU_REASON	GENMASK(20, 16)
+ #define AIROHA_RXD4_FOE_ENTRY		GENMASK(15, 0)
+ 
++struct airoha_ppe_policy_probe {
++	spinlock_t lock;
++	bool armed;
++	bool busy;
++	bool registered;
++	u32 mark;
++	struct airoha_flow_table_entry *candidate;
++	unsigned int candidates;
++	unsigned int bound;
++	unsigned int tuple_matches;
++	unsigned int collisions;
++	unsigned int tuple_mismatch;
++	unsigned int failure_stage;
++	unsigned int check_calls;
++	unsigned int hash_invalid;
++	unsigned int insert_calls;
++	int commit_error;
++};
++
++struct airoha_ppe_policy_probe_status {
++	bool armed;
++	bool registered;
++	u32 mark;
++	unsigned int candidates;
++	unsigned int bound;
++	unsigned int tuple_matches;
++	unsigned int collisions;
++	unsigned int tuple_mismatch;
++	unsigned int failure_stage;
++	unsigned int check_calls;
++	unsigned int hash_invalid;
++	unsigned int insert_calls;
++	int commit_error;
++	u64 foe_packets;
++};
++
+ struct airoha_ppe {
+ 	struct airoha_ppe_dev dev;
+ 	struct airoha_eth *eth;
+@@ -754,6 +790,7 @@
+ 	dma_addr_t foe_stats_dma;
+ 
+ 	struct dentry *debugfs_dir;
++	struct airoha_ppe_policy_probe policy_probe;
+ 	bool hw_initialized;
+ };
+ 
+@@ -873,6 +910,12 @@
+ void airoha_ppe_set_cpu_port(struct airoha_gdm_dev *dev, u8 ppe_id, u8 fport);
+ void airoha_ppe_remove_egress_flows(struct airoha_gdm_dev *dev);
+ bool airoha_ppe_is_enabled(struct airoha_eth *eth, int index);
++int airoha_ppe_policy_probe_arm(struct airoha_ppe *ppe, u32 mark);
++void airoha_ppe_policy_probe_clear(struct airoha_ppe *ppe);
++int airoha_ppe_policy_probe_xmit(struct airoha_eth *eth, struct sk_buff *skb,
++				 struct net_device *egress);
++void airoha_ppe_policy_probe_status(struct airoha_ppe *ppe,
++				   struct airoha_ppe_policy_probe_status *status);
+ void airoha_ppe_check_skb(struct airoha_ppe_dev *dev, struct sk_buff *skb,
+ 			  u16 hash, bool rx_wlan);
+ int airoha_ppe_setup_tc_block_cb(struct airoha_ppe_dev *dev, void *type_data);
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c	2026-12-11 17:06:41.190750259 +0000
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c	2026-12-11 20:43:36.066248892 +0000
+@@ -12,10 +12,13 @@
+ #include <linux/rhashtable.h>
+ #include <net/ipv6.h>
+ #include <net/pkt_cls.h>
++#include <net/ip.h>
+ #include <net/route.h>
+ 
+ #include "airoha_regs.h"
+ #include "airoha_eth.h"
++
++static int airoha_ppe_offload_setup(struct airoha_eth *eth);
+ #include "airoha_wed.h"
+ 
+ /* Serialize airoha_gdm_dev flags, QDMA pointer and PPE CPU port
+@@ -1232,7 +1235,9 @@
+ 	struct airoha_foe_bridge br = {};
+ 	struct airoha_foe_entry *hwe;
+ 	bool commit_done = false;
++	struct airoha_flow_table_entry *probe_candidate;
+ 	struct hlist_node *n;
++	int err;
+ 	u32 index, state;
+ 
+ 	spin_lock_bh(&ppe_lock);
+@@ -1241,6 +1246,59 @@
+ 	if (!hwe)
+ 		goto unlock;
+ 
++	probe_candidate = READ_ONCE(ppe->policy_probe.candidate);
++	if (probe_candidate && probe_candidate->hash == 0xffff) {
++		u32 candidate_hash;
++
++		candidate_hash = hash;
++		hwe = airoha_ppe_foe_get_entry_locked(ppe, candidate_hash);
++		if (!hwe)
++			goto probe_collision;
++
++		state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1);
++		if (state == AIROHA_FOE_STATE_BIND) {
++			if (!airoha_ppe_foe_compare_entry(probe_candidate, hwe))
++				goto probe_collision;
++
++			spin_lock(&ppe->policy_probe.lock);
++			if (ppe->policy_probe.candidate == probe_candidate) {
++				probe_candidate->hash = candidate_hash;
++				ppe->policy_probe.tuple_matches++;
++				ppe->policy_probe.bound++;
++			}
++			spin_unlock(&ppe->policy_probe.lock);
++			goto unlock;
++		}
++
++		if (memcmp(&hwe->ipv4.orig_tuple,
++			   &probe_candidate->data.ipv4.orig_tuple,
++			   sizeof(hwe->ipv4.orig_tuple)))
++			goto probe_collision;
++
++		err = airoha_ppe_foe_commit_entry(ppe, &probe_candidate->data,
++					 hash, rx_wlan);
++		spin_lock(&ppe->policy_probe.lock);
++		if (ppe->policy_probe.candidate == probe_candidate) {
++			if (!err) {
++				probe_candidate->hash = hash;
++				ppe->policy_probe.tuple_matches++;
++				ppe->policy_probe.bound++;
++			} else {
++				ppe->policy_probe.commit_error = err;
++				ppe->policy_probe.collisions++;
++			}
++		}
++		spin_unlock(&ppe->policy_probe.lock);
++		goto unlock;
++
++probe_collision:
++		spin_lock(&ppe->policy_probe.lock);
++		if (ppe->policy_probe.candidate == probe_candidate)
++			ppe->policy_probe.collisions++;
++		spin_unlock(&ppe->policy_probe.lock);
++		goto unlock;
++	}
++
+ 	state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1);
+ 	if (state == AIROHA_FOE_STATE_BIND)
+ 		goto unlock;
+@@ -1262,12 +1320,27 @@
+ 			continue;
+ 		}
+ 
+-		if (!airoha_ppe_foe_compare_entry(e, hwe))
++		if (!airoha_ppe_foe_compare_entry(e, hwe)) {
++			if (e == probe_candidate) {
++				spin_lock(&ppe->policy_probe.lock);
++				if (ppe->policy_probe.candidate == probe_candidate)
++					ppe->policy_probe.tuple_mismatch++;
++				spin_unlock(&ppe->policy_probe.lock);
++			}
+ 			continue;
++		}
+ 
+ 		airoha_ppe_foe_commit_entry(ppe, &e->data, hash, rx_wlan);
+ 		commit_done = true;
+ 		e->hash = hash;
++		if (e == probe_candidate) {
++			spin_lock(&ppe->policy_probe.lock);
++			if (ppe->policy_probe.candidate == probe_candidate) {
++				ppe->policy_probe.tuple_matches++;
++				ppe->policy_probe.bound++;
++			}
++			spin_unlock(&ppe->policy_probe.lock);
++		}
+ 	}
+ 
+ 	if (commit_done)
+@@ -1323,6 +1396,247 @@
+ 	return 0;
+ }
+ 
++int airoha_ppe_policy_probe_arm(struct airoha_ppe *ppe, u32 mark)
++{
++	struct airoha_flow_table_entry *candidate;
++	int err;
++
++	if (!mark)
++		return -EINVAL;
++
++	mutex_lock(&flow_offload_mutex);
++	err = 0;
++	if (!READ_ONCE(ppe->hw_initialized))
++		err = airoha_ppe_offload_setup(ppe->eth);
++	mutex_unlock(&flow_offload_mutex);
++	if (err)
++		return err;
++
++	spin_lock_bh(&ppe->policy_probe.lock);
++	if (ppe->policy_probe.armed) {
++		spin_unlock_bh(&ppe->policy_probe.lock);
++		return -EBUSY;
++	}
++	spin_unlock_bh(&ppe->policy_probe.lock);
++
++	candidate = kzalloc(sizeof(*candidate), GFP_KERNEL);
++	if (!candidate)
++		return -ENOMEM;
++	INIT_LIST_HEAD(&candidate->gc_node);
++	candidate->hash = 0xffff;
++
++	spin_lock_bh(&ppe->policy_probe.lock);
++	if (ppe->policy_probe.armed) {
++		spin_unlock_bh(&ppe->policy_probe.lock);
++		kfree(candidate);
++		return -EBUSY;
++	}
++	ppe->policy_probe.candidate = candidate;
++	ppe->policy_probe.mark = mark;
++	ppe->policy_probe.busy = false;
++	ppe->policy_probe.registered = false;
++	ppe->policy_probe.candidates = 0;
++	ppe->policy_probe.bound = 0;
++	ppe->policy_probe.tuple_matches = 0;
++	ppe->policy_probe.collisions = 0;
++	ppe->policy_probe.tuple_mismatch = 0;
++	ppe->policy_probe.failure_stage = 0;
++	ppe->policy_probe.check_calls = 0;
++	ppe->policy_probe.hash_invalid = 0;
++	ppe->policy_probe.insert_calls = 0;
++	ppe->policy_probe.commit_error = 0;
++	ppe->policy_probe.armed = true;
++	spin_unlock_bh(&ppe->policy_probe.lock);
++
++	return 0;
++}
++
++void airoha_ppe_policy_probe_clear(struct airoha_ppe *ppe)
++{
++	struct airoha_flow_table_entry *candidate;
++	bool registered;
++
++	for (;;) {
++		spin_lock_bh(&ppe->policy_probe.lock);
++		if (!READ_ONCE(ppe->policy_probe.busy))
++			break;
++		spin_unlock_bh(&ppe->policy_probe.lock);
++		cpu_relax();
++		cond_resched();
++	}
++	ppe->policy_probe.armed = false;
++	ppe->policy_probe.mark = 0;
++	registered = ppe->policy_probe.registered;
++	ppe->policy_probe.registered = false;
++	candidate = ppe->policy_probe.candidate;
++	ppe->policy_probe.candidate = NULL;
++	spin_unlock_bh(&ppe->policy_probe.lock);
++
++	if (!candidate)
++		return;
++	if (registered)
++		airoha_ppe_foe_flow_remove_entry(ppe, candidate);
++	kfree(candidate);
++}
++
++int airoha_ppe_policy_probe_xmit(struct airoha_eth *eth, struct sk_buff *skb,
++				 struct net_device *egress)
++{
++	struct airoha_foe_ipv4_tuple *new_tuple, *orig_tuple;
++	struct airoha_flow_table_entry *candidate;
++	struct airoha_gdm_dev *egress_dev = NULL;
++	struct airoha_ppe *ppe;
++	struct airoha_flow_data data = {};
++	struct ethhdr eth_buf, *eth_hdr;
++	struct iphdr ip_buf, *iph;
++	union {
++		struct tcphdr tcp;
++		struct udphdr udp;
++	} transport_buf, *transport;
++	u32 l4_off, l4_len;
++	u32 failure_stage = 0;
++	int err;
++
++	if (!eth || !eth->ppe || !skb || !egress)
++		return -EINVAL;
++	ppe = eth->ppe;
++
++	spin_lock_bh(&ppe->policy_probe.lock);
++	if (!READ_ONCE(ppe->policy_probe.armed) ||
++	    skb->mark != READ_ONCE(ppe->policy_probe.mark) ||
++	    !ppe->policy_probe.candidate ||
++	    READ_ONCE(ppe->policy_probe.busy) ||
++	    READ_ONCE(ppe->policy_probe.registered)) {
++		spin_unlock_bh(&ppe->policy_probe.lock);
++		return 0;
++	}
++	candidate = ppe->policy_probe.candidate;
++	ppe->policy_probe.busy = true;
++	spin_unlock_bh(&ppe->policy_probe.lock);
++
++	if (skb_vlan_tag_present(skb)) {
++		failure_stage = 1;
++		goto unsupported;
++	}
++	eth_hdr = skb_header_pointer(skb, 0, sizeof(*eth_hdr), &eth_buf);
++	if (!eth_hdr || eth_hdr->h_proto != htons(ETH_P_IP)) {
++		failure_stage = 2;
++		goto unsupported;
++	}
++	memcpy(&data.eth, eth_hdr, sizeof(data.eth));
++
++	iph = skb_header_pointer(skb, sizeof(*eth_hdr), sizeof(*iph), &ip_buf);
++	if (!iph || iph->version != 4 || iph->ihl < 5 ||
++	    ip_is_fragment(iph) ||
++	    (iph->protocol != IPPROTO_TCP && iph->protocol != IPPROTO_UDP)) {
++		failure_stage = 3;
++		goto unsupported;
++	}
++	l4_off = sizeof(*eth_hdr) + iph->ihl * 4;
++	if (iph->protocol == IPPROTO_TCP) {
++		transport = skb_header_pointer(skb, l4_off, sizeof(transport->tcp),
++					       &transport_buf.tcp);
++		l4_len = transport ? transport->tcp.doff * 4 : 0;
++		if (!transport || l4_len < sizeof(transport->tcp)) {
++			failure_stage = 4;
++			goto unsupported;
++		}
++		data.src_port = transport->tcp.source;
++		data.dst_port = transport->tcp.dest;
++	} else {
++		transport = skb_header_pointer(skb, l4_off, sizeof(transport->udp),
++					       &transport_buf.udp);
++		l4_len = transport ? ntohs(transport->udp.len) : 0;
++		if (!transport || l4_len < sizeof(transport->udp)) {
++			failure_stage = 4;
++			goto unsupported;
++		}
++		data.src_port = transport->udp.source;
++		data.dst_port = transport->udp.dest;
++	}
++	data.v4.src_addr = iph->saddr;
++	data.v4.dst_addr = iph->daddr;
++
++	err = airoha_ppe_foe_entry_prepare(eth, &candidate->data, egress,
++					   PPE_PKT_TYPE_IPV4_HNAPT, &data,
++					   iph->protocol, iph->tos, &egress_dev,
++					   netif_is_bridge_master(egress));
++	if (err || !egress_dev) {
++		failure_stage = 5;
++		goto unsupported;
++	}
++	err = airoha_ppe_foe_entry_set_ipv4_tuple(&candidate->data, &data, false);
++	if (err) {
++		failure_stage = 6;
++		goto unsupported;
++	}
++	err = airoha_ppe_foe_entry_set_ipv4_tuple(&candidate->data, &data, true);
++	if (err) {
++		failure_stage = 6;
++		goto unsupported;
++	}
++	orig_tuple = &candidate->data.ipv4.orig_tuple;
++	new_tuple = &candidate->data.ipv4.new_tuple;
++	if (memcmp(orig_tuple, new_tuple, sizeof(*orig_tuple))) {
++		failure_stage = 6;
++		goto unsupported;
++	}
++
++	candidate->cookie = ppe->policy_probe.mark;
++	candidate->egress_dev = egress_dev;
++	candidate->type = FLOW_TYPE_L4;
++	err = airoha_ppe_foe_flow_commit_entry(ppe, candidate);
++
++	spin_lock_bh(&ppe->policy_probe.lock);
++	if (ppe->policy_probe.candidate == candidate) {
++		ppe->policy_probe.busy = false;
++		if (!err) {
++			ppe->policy_probe.registered = true;
++			ppe->policy_probe.candidates++;
++		}
++	}
++	spin_unlock_bh(&ppe->policy_probe.lock);
++	return err;
++
++unsupported:
++	spin_lock_bh(&ppe->policy_probe.lock);
++	if (ppe->policy_probe.candidate == candidate) {
++		ppe->policy_probe.failure_stage = failure_stage;
++		ppe->policy_probe.tuple_mismatch++;
++		ppe->policy_probe.busy = false;
++	}
++	spin_unlock_bh(&ppe->policy_probe.lock);
++	return -EOPNOTSUPP;
++}
++
++void airoha_ppe_policy_probe_status(struct airoha_ppe *ppe,
++				   struct airoha_ppe_policy_probe_status *status)
++{
++	struct airoha_foe_stats64 stats = {};
++	u32 hash = 0xffff;
++
++	spin_lock_bh(&ppe->policy_probe.lock);
++	status->armed = ppe->policy_probe.armed;
++	status->registered = ppe->policy_probe.registered;
++	status->mark = ppe->policy_probe.mark;
++	status->candidates = ppe->policy_probe.candidates;
++	status->bound = ppe->policy_probe.bound;
++	status->tuple_matches = ppe->policy_probe.tuple_matches;
++	status->collisions = ppe->policy_probe.collisions;
++	status->tuple_mismatch = ppe->policy_probe.tuple_mismatch;
++	status->failure_stage = ppe->policy_probe.failure_stage;
++	status->check_calls = ppe->policy_probe.check_calls;
++	status->hash_invalid = ppe->policy_probe.hash_invalid;
++	status->insert_calls = ppe->policy_probe.insert_calls;
++	status->commit_error = ppe->policy_probe.commit_error;
++	if (ppe->policy_probe.candidate)
++		hash = ppe->policy_probe.candidate->hash;
++	spin_unlock_bh(&ppe->policy_probe.lock);
++	if (hash != 0xffff)
++		airoha_ppe_foe_entry_get_stats(ppe, hash, &stats);
++	status->foe_packets = stats.packets;
++}
++
+ static int airoha_ppe_get_entry_idle_time(struct airoha_ppe *ppe, u32 ib1)
+ {
+ 	u32 state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, ib1);
+@@ -2175,8 +2489,25 @@
+ 	u32 ppe_hash_mask = airoha_ppe_get_total_num_entries(ppe) - 1;
+ 	u16 now, diff;
+ 
+-	if (hash > ppe_hash_mask)
++	spin_lock_bh(&ppe->policy_probe.lock);
++	ppe->policy_probe.check_calls++;
++	spin_unlock_bh(&ppe->policy_probe.lock);
++
++	if (hash > ppe_hash_mask) {
++		spin_lock_bh(&ppe->policy_probe.lock);
++		ppe->policy_probe.hash_invalid++;
++		spin_unlock_bh(&ppe->policy_probe.lock);
+ 		return;
++	}
++
++	if (READ_ONCE(ppe->policy_probe.registered) &&
++	    !READ_ONCE(ppe->policy_probe.bound)) {
++		spin_lock_bh(&ppe->policy_probe.lock);
++		ppe->policy_probe.insert_calls++;
++		spin_unlock_bh(&ppe->policy_probe.lock);
++		airoha_ppe_foe_insert_entry(ppe, skb, hash, rx_wlan);
++		return;
++	}
+ 
+ 	now = (u16)jiffies;
+ 	diff = now - ppe->foe_check_time[hash];
+@@ -2280,6 +2611,7 @@
+ 	ppe->dev.ops.check_skb = airoha_ppe_check_skb;
+ 	ppe->dev.priv = ppe;
+ 	ppe->eth = eth;
++	spin_lock_init(&ppe->policy_probe.lock);
+ 	eth->ppe = ppe;
+ 	INIT_LIST_HEAD(&ppe->wed_block_cb_list);
+ 
+@@ -2344,6 +2676,7 @@
+ 	struct airoha_npu *npu;
+ 	bool was_initialized;
+ 
++	airoha_ppe_policy_probe_clear(ppe);
+ 	mutex_lock(&flow_offload_mutex);
+ 
+ 	spin_lock_bh(&ppe_lock);
+--- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-11 17:06:41.191334174 +0000
++++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-11 20:43:36.066826611 +0000
+@@ -1172,7 +1172,8 @@
+ 				     PKT_HASH_TYPE_L4);
+ 
+ 		reason = FIELD_GET(AIROHA_RXD4_PPE_CPU_REASON, msg1);
+-		if (reason == PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED)
++		if (reason == PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED ||
++		    READ_ONCE(eth->ppe->policy_probe.registered))
+ 			airoha_ppe_check_skb(&eth->ppe->dev, q->skb, hash,
+ 					     false);
+ 
+@@ -3308,6 +3309,8 @@
+ 		nboq = channel;
+ 	} else {
+ 		tag = airoha_get_dsa_tag(skb, owner_netdev);
++		if (!ctrl && !pon)
++			airoha_ppe_policy_probe_xmit(dev->eth, skb, owner_netdev);
+ 		msg0 = FIELD_PREP(QDMA_ETH_TXMSG_CHAN_MASK,
+ 				  qid / AIROHA_NUM_QOS_QUEUES) |
+ 		       FIELD_PREP(QDMA_ETH_TXMSG_QUEUE_MASK,
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c	2026-12-11 17:06:41.191837258 +0000
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c	2026-12-11 20:43:36.067002450 +0000
+@@ -309,6 +309,71 @@
+ 	.write = airoha_ppe_debugfs_bind_rate_write,
+ };
+ 
++static int airoha_ppe_policy_probe_show(struct seq_file *m, void *private)
++{
++	struct airoha_ppe *ppe = m->private;
++	struct airoha_ppe_policy_probe_status status;
++	u32 ifc_cfg, rx17_dma;
++
++	airoha_ppe_policy_probe_status(ppe, &status);
++	ifc_cfg = airoha_fe_rr(ppe->eth, REG_FE_CSR_IFC_CFG);
++	rx17_dma = airoha_qdma_rr(&ppe->eth->qdma[0],
++				  REG_RX_DMA_IDX(AIROHA_NPU_TUNNEL_RX_RING));
++	seq_printf(m,
++		   "armed=%u register=%u mark=%u candidates=%u bound=%u tuple_matches=%u collisions=%u tuple_mismatch=%u failure_stage=%u check_calls=%u hash_invalid=%u insert_calls=%u commit_error=%d ifc_enabled=%u rx17_dma=%u foe_packets=%llu\n",
++		   status.armed, status.registered, status.mark,
++		   status.candidates, status.bound, status.tuple_matches,
++		   status.collisions, status.tuple_mismatch, status.failure_stage,
++		   status.check_calls, status.hash_invalid, status.insert_calls,
++		   status.commit_error,
++		   (u32)FIELD_GET(FE_IFC_EN_MASK, ifc_cfg),
++		   (u32)FIELD_GET(RX_RING_DMA_IDX_MASK, rx17_dma),
++		   status.foe_packets);
++
++	return 0;
++}
++
++static int airoha_ppe_policy_probe_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, airoha_ppe_policy_probe_show, inode->i_private);
++}
++
++static ssize_t airoha_ppe_policy_probe_write(struct file *file,
++					      const char __user *user_buf,
++					      size_t count, loff_t *ppos)
++{
++	struct seq_file *m = file->private_data;
++	struct airoha_ppe *ppe = m->private;
++	char text[64];
++	u32 mark;
++	int err;
++
++	if (!count || count >= sizeof(text))
++		return -EINVAL;
++	if (copy_from_user(text, user_buf, count))
++		return -EFAULT;
++	text[count] = '\0';
++	strim(text);
++
++	if (!strcmp(text, "clear")) {
++		airoha_ppe_policy_probe_clear(ppe);
++		return count;
++	}
++	if (sscanf(text, "arm %x", &mark) != 1)
++		return -EINVAL;
++	err = airoha_ppe_policy_probe_arm(ppe, mark);
++	return err ? err : count;
++}
++
++static const struct file_operations airoha_ppe_policy_probe_fops = {
++	.owner = THIS_MODULE,
++	.open = airoha_ppe_policy_probe_open,
++	.read = seq_read,
++	.llseek = seq_lseek,
++	.release = single_release,
++	.write = airoha_ppe_policy_probe_write,
++};
++
+ int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
+ {
+ 	ppe->debugfs_dir = debugfs_create_dir("ppe", NULL);
+@@ -320,6 +385,8 @@
+ 			    &airoha_ppe_debugfs_foe_all_fops);
+ 	debugfs_create_file("bind", 0444, ppe->debugfs_dir, ppe,
+ 			    &airoha_ppe_debugfs_foe_bind_fops);
++	debugfs_create_file("policy_probe", 0600, ppe->debugfs_dir, ppe,
++			    &airoha_ppe_policy_probe_fops);
+ 
+ 	return 0;
+ }

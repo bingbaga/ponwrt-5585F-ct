@@ -15,6 +15,8 @@ NPU_TUNNEL_CTRL_PATCH_SRC="$SCRIPT_DIR/patches/airoha/998-92-net-airoha-npu-tunn
 NPU_TUNNEL_CTRL_PATCH_DST=target/linux/airoha/patches-6.18/998-92-net-airoha-npu-tunnel-ctrl.patch
 NPU_POLICY_PATCH_SRC="$SCRIPT_DIR/patches/airoha/998-93-net-airoha-npu-policy-netlink.patch"
 NPU_POLICY_PATCH_DST=target/linux/airoha/patches-6.18/998-93-net-airoha-npu-policy-netlink.patch
+NPU_PPE_POLICY_PROBE_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-01-net-airoha-ppe-policy-probe.patch"
+NPU_PPE_POLICY_PROBE_PATCH_DST=target/linux/airoha/patches-6.18/999-01-net-airoha-ppe-policy-probe.patch
 NPU_POLICY_PACKAGE_SRC="$SCRIPT_DIR/npu-policy"
 NPU_POLICY_PACKAGE_DST=package/npu-policy
 NPU_LUCI_OVERLAY="$SCRIPT_DIR/luci-app-airoha-npu-overlay"
@@ -353,6 +355,7 @@ log "patched worktree AN7581 PPE default bind_rate to 0x00050005"
 [ -f "$NPU_TUNNEL_RING_PATCH_SRC" ] || die "missing $NPU_TUNNEL_RING_PATCH_SRC"
 [ -f "$NPU_TUNNEL_CTRL_PATCH_SRC" ] || die "missing $NPU_TUNNEL_CTRL_PATCH_SRC"
 [ -f "$NPU_POLICY_PATCH_SRC" ] || die "missing $NPU_POLICY_PATCH_SRC"
+[ -f "$NPU_PPE_POLICY_PROBE_PATCH_SRC" ] || die "missing $NPU_PPE_POLICY_PROBE_PATCH_SRC"
 [ -f "$NPU_AUX_FW_GEN" ] || die "missing $NPU_AUX_FW_GEN"
 [ -f "$NPU_AUX_VERIFY_SRC" ] || die "missing $NPU_AUX_VERIFY_SRC"
 rm -f target/linux/airoha/patches-6.18/998-net-airoha-npu-aux-core5-firmware.patch \
@@ -362,6 +365,7 @@ cp -f "$NPU_AUX_PATCH_SRC" "$NPU_AUX_PATCH_DST"
 cp -f "$NPU_TUNNEL_RING_PATCH_SRC" "$NPU_TUNNEL_RING_PATCH_DST"
 cp -f "$NPU_TUNNEL_CTRL_PATCH_SRC" "$NPU_TUNNEL_CTRL_PATCH_DST"
 cp -f "$NPU_POLICY_PATCH_SRC" "$NPU_POLICY_PATCH_DST"
+cp -f "$NPU_PPE_POLICY_PROBE_PATCH_SRC" "$NPU_PPE_POLICY_PROBE_PATCH_DST"
 mkdir -p files/usr/share/airoha-npu-poc files/lib/firmware/airoha files/usr/libexec
 if command -v python3 >/dev/null 2>&1; then
     python3 "$NPU_AUX_FW_GEN" --self-test -o "$NPU_AUX_FW_DST"
@@ -443,6 +447,7 @@ grep -q 'airoha_fe_wr(eth, REG_PPE_BIND_RATE(i), 0x00050005);' "$PPE_BIND_PATCH"
 [ -f "$NPU_TUNNEL_RING_PATCH_DST" ] || die "NPU exclusive tunnel RX17/TX31 kernel patch missing"
 [ -f "$NPU_TUNNEL_CTRL_PATCH_DST" ] || die "NPU automatic tunnel control plane kernel patch missing"
 [ -f "$NPU_POLICY_PATCH_DST" ] || die "NPU generic-netlink policy patch missing"
+[ -f "$NPU_PPE_POLICY_PROBE_PATCH_DST" ] || die "NPU one-way PPe policy probe patch missing"
 [ -s "$NPU_AUX_FW_DST" ] || die "NPU AMP Tunnel PoC RV32 binary missing"
 if command -v clang >/dev/null 2>&1 && command -v ld.lld >/dev/null 2>&1; then
     [ -s "$NPU_TUNNEL_FW_DST" ] || die "NPU Core 6 tunnel firmware missing in /usr/share/airoha-npu-poc"

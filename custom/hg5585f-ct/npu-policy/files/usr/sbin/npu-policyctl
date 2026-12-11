@@ -719,7 +719,15 @@ case "${1:-}" in
 		;;
 	probe)
 		shift
-		exec "${NPU_PPE_PROBE:-/usr/libexec/npu-policy/ppe-probe.sh}" "$@"
+		case "${1:-}" in
+			ppe-one-way)
+				shift
+				exec "${NPU_PPE_ONE_WAY_PROBE:-/usr/libexec/npu-policy/ppe-one-way-probe.sh}" "$@"
+				;;
+			*)
+				exec "${NPU_PPE_PROBE:-/usr/libexec/npu-policy/ppe-probe.sh}" "$@"
+				;;
+		esac
 		;;
 	render-nft)
 		mkdir -p "$STATE_DIR"
