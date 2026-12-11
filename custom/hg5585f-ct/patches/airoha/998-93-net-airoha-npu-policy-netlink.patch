@@ -210,7 +210,7 @@ Unsupported traffic retains CDM1 Linux fallback.
  	}
  
  	/* Program FE IFC hardware steering rules 50..79 */
-@@ -1241,6 +1307,353 @@
+@@ -1241,6 +1307,372 @@
  	return NOTIFY_DONE;
  }
  
@@ -535,20 +535,37 @@ Unsupported traffic retains CDM1 Linux fallback.
 +	return 0;
 +}
 +
++static const struct nla_policy airoha_npu_policy_nla_policy[AIROHA_NPU_POLICY_A_MAX + 1] = {
++	[AIROHA_NPU_POLICY_A_ENABLED] = { .type = NLA_U32 },
++	[AIROHA_NPU_POLICY_A_INGRESS] = { .type = NLA_NUL_STRING, .len = IFNAMSIZ - 1 },
++	[AIROHA_NPU_POLICY_A_EGRESS] = { .type = NLA_NUL_STRING, .len = IFNAMSIZ - 1 },
++	[AIROHA_NPU_POLICY_A_SRC] = { .type = NLA_NUL_STRING, .len = INET_ADDRSTRLEN - 1 },
++	[AIROHA_NPU_POLICY_A_SRC_PLEN] = { .type = NLA_U8 },
++	[AIROHA_NPU_POLICY_A_DST] = { .type = NLA_NUL_STRING, .len = INET_ADDRSTRLEN - 1 },
++	[AIROHA_NPU_POLICY_A_DST_PLEN] = { .type = NLA_U8 },
++	[AIROHA_NPU_POLICY_A_NEXT_HOP] = { .type = NLA_NUL_STRING, .len = INET_ADDRSTRLEN - 1 },
++	[AIROHA_NPU_POLICY_A_PROTOCOL] = { .type = NLA_U8 },
++	[AIROHA_NPU_POLICY_A_DPORT_MIN] = { .type = NLA_U16 },
++	[AIROHA_NPU_POLICY_A_DPORT_MAX] = { .type = NLA_U16 },
++	[AIROHA_NPU_POLICY_A_MARK] = { .type = NLA_U32 },
++	[AIROHA_NPU_POLICY_A_DEC_TTL] = { .type = NLA_U8 },
++	[AIROHA_NPU_POLICY_A_RX_PACKETS] = { .type = NLA_U32 },
++	[AIROHA_NPU_POLICY_A_TX_PACKETS] = { .type = NLA_U32 },
++};
++
 +static const struct genl_small_ops airoha_npu_policy_ops[] = {
 +	{
 +		.cmd = AIROHA_NPU_POLICY_CMD_SET,
-+		.validate = GENL_DONT_VALIDATE_STRICT | GENL_DONT_VALIDATE_DUMP,
++		.flags = GENL_ADMIN_PERM,
 +		.doit = airoha_policy_set,
 +	},
 +	{
 +		.cmd = AIROHA_NPU_POLICY_CMD_GET,
-+		.validate = GENL_DONT_VALIDATE_STRICT | GENL_DONT_VALIDATE_DUMP,
 +		.doit = airoha_policy_get,
 +	},
 +	{
 +		.cmd = AIROHA_NPU_POLICY_CMD_CLEAR,
-+		.validate = GENL_DONT_VALIDATE_STRICT | GENL_DONT_VALIDATE_DUMP,
++		.flags = GENL_ADMIN_PERM,
 +		.doit = airoha_policy_clear,
 +	},
 +};
@@ -556,15 +573,17 @@ Unsupported traffic retains CDM1 Linux fallback.
 +static struct genl_family airoha_npu_policy_family = {
 +	.name = AIROHA_NPU_POLICY_FAMILY_NAME,
 +	.version = AIROHA_NPU_POLICY_FAMILY_VERSION,
++	.module = THIS_MODULE,
++	.policy = airoha_npu_policy_nla_policy,
++	.maxattr = AIROHA_NPU_POLICY_A_MAX,
 +	.small_ops = airoha_npu_policy_ops,
 +	.n_small_ops = ARRAY_SIZE(airoha_npu_policy_ops),
-+	.maxattr = AIROHA_NPU_POLICY_A_MAX,
 +};
 +
  /* ---------- DebugFS Interface (/sys/kernel/debug/airoha_npu_tunnel/) ---------- */
  
  static int airoha_npu_tunnel_status_show(struct seq_file *s, void *unused)
-@@ -1264,9 +1677,9 @@
+@@ -1264,9 +1696,9 @@
  	cyc = readl(&shm->busy_cycles_lo) |
  	      ((u64)readl(&shm->busy_cycles_hi) << 32);
  
@@ -576,7 +595,7 @@ Unsupported traffic retains CDM1 Linux fallback.
  	seq_printf(s, "ifc_active=%u ifc_rules=%u ifc_cfg=0x%08x\n",
  		   t->ifc_active, t->ifc_rules_used,
  		   airoha_fe_rr(t->eth, REG_FE_CSR_IFC_CFG));
-@@ -1339,6 +1752,23 @@
+@@ -1339,6 +1771,23 @@
  			   dh->eth_hdr + 6, dh->tx_msg0, dh->tx_msg1, dh->flags);
  	}
  
@@ -600,7 +619,7 @@ Unsupported traffic retains CDM1 Linux fallback.
  	seq_puts(s, "=== Encap Steering Ports ===\n");
  	spin_lock_bh(&t->cache_lock);
  	for (i = 0; i < AIROHA_NPU_TUNNEL_MAX_EPORTS; i++) {
-@@ -1613,6 +2043,10 @@
+@@ -1613,6 +2062,10 @@
  	err = register_netevent_notifier(&t->netevent_nb);
  	if (err)
  		goto err_unreg_fib;
@@ -611,7 +630,7 @@ Unsupported traffic retains CDM1 Linux fallback.
  
  	t->debugfs_dir = debugfs_create_dir("airoha_npu_tunnel", NULL);
  	if (!IS_ERR_OR_NULL(t->debugfs_dir)) {
-@@ -1637,6 +2071,8 @@
+@@ -1637,6 +2090,8 @@
  		 AIROHA_NPU_TUNNEL_HART);
  	return;
  
@@ -620,7 +639,7 @@ Unsupported traffic retains CDM1 Linux fallback.
  err_unreg_fib:
  	unregister_fib_notifier(&init_net, &t->fib_nb);
  err_unreg_inetaddr:
-@@ -1655,6 +2091,8 @@
+@@ -1655,6 +2110,8 @@
  		return;
  
  	eth->npu_tunnel = NULL;
