@@ -108,6 +108,13 @@ inside the existing `cfg_seq` seqlock. A per-packet sequence change falls back
 to Linux instead of mixing old descriptors with new table data. The full
 nftables policy remains installed after successful NPU publication.
 
+The 112-byte policy descriptor is copied into Core 6 local tables only when
+`reload_tables()` observes a stable even `cfg_seq`. The packet path compares
+that cached sequence with the current SHM sequence before using the descriptor,
+and rechecks the sequence before any redirect action. A stale, changing, or odd
+snapshot falls back to Linux. This removes the previous 28 uncached word loads
+and 28 local stores from every captured packet.
+
 For a complete IPv4 `not in CN` semantic, FE IFC capture must be
 `0.0.0.0/0`. The logical exclusion list must also contain private, loopback,
 link-local, multicast, and reserved destinations so LAN and local traffic keep
@@ -143,12 +150,13 @@ with imported entries by the compiler. The runtime NPU never opens the file.
 
 Final CCS evidence for this revision:
 
-- 40 Python tests pass, including the CN fixture, destination-only notation,
-  unified-diff hunk-count validation, TTL fallback, and bounded config reload.
+- 41 Python tests pass, including the CN fixture, destination-only notation,
+  unified-diff hunk-count validation, TTL fallback, bounded config reload, and
+  cfg-sequence-guarded local descriptor caching.
 - The 998-92 and 998-93 patches apply from a freshly extracted Linux 6.18.60
   tree; `airoha_npu_tunnel.o` is 1,012,704 bytes and contains the range parser,
   state construction, and set/get/clear paths.
-- RV32 Core 6 is 7,060 bytes with only `.text` and no undefined references;
-  SHA-256 is `f235f6bfacf79a175c2abedcf5c605055f9e5a51b91e0ee826455822581e7887`.
+- RV32 Core 6 is 7,158 bytes with only `.text` and no undefined references;
+  SHA-256 is `846c43484191779d41f05718cde1cf8ee1a059a65bc8edc39e8481e369ab74d5`.
 - The sysupgrade and initramfs images, manifest, rootfs list import directory,
   LuCI pages, netlink CLI, and both firmware copies were verified in CCS.

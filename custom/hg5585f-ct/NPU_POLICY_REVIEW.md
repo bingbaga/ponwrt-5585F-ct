@@ -41,6 +41,7 @@ Cursor 与主 review 给出一致结论：保留当前 `/16` 2-bit 状态、`/8`
 11. **控制面等待有上界**：netlink 客户端增加 5 秒 `SO_RCVTIMEO`，异常内核状态返回错误给 reload，不再让 LuCI 保存流程无限等待。
 12. **TTL 过期导致的 RX17 描述符停滞已修复**：双审发现策略命中且 TTL<=1 时原代码 `break` 整个 burst，跳过 refill 与 head/tail 前进，会让同一 done descriptor 被反复处理。现改为跳到 CDM1 Linux 回退标签，仍完成 refill，并由 Linux 处理 TTL 过期或 ICMP。
 13. **持久 odd `cfg_seq` 的 Core 6 忙等已加上界**：表重载等待最多 88M cycles（约 100 ms）；超时后清除本核的 `policy_rule_count` 并保留旧隧道快照，策略包回退，heartbeat 不再永久停住。
+14. **112 B 策略描述符不再逐包复制**：Core 6 本地表现在保存 `cfg_seq` 和策略描述符，只在稳定 even sequence 的表 reload 中复制。每包先确认真实 SHM sequence 与本地快照一致，动作前再校验一次；配置变化或 odd sequence 会跳过旧快照。优化移除了热路径上的 28 次 UNCACHED word load 和 28 次本地 store。
 
 ## 仍存在但不能等同于系统死机的风险
 
@@ -149,13 +150,13 @@ uci commit npu_policy
 
 ## 当前构建验证
 
-- `python3 -m unittest discover -v custom/hg5585f-ct/npu-policy/tests`：40/40 通过，新增 TTL 回退和 odd `cfg_seq` 上界测试。
+- `python3 -m unittest discover -v custom/hg5585f-ct/npu-policy/tests`：41/41 通过，包含 TTL 回退、odd `cfg_seq` 上界和本地规则快照失效测试。
 - CN fixture：5,424 行、4,137 个 IPv4 CIDR、1,287 个忽略的 IPv6 项；规范化为 2,807 个 `/8` 区间。`/16` 状态为 60,484 `none`、4,158 `all`、894 `mixed`，98.64% 的 `/16` 查询无需二分。
 - 本地 LuCI JavaScript `node --check`、shell `sh -n` 和 `git diff --check` 通过。
 - CCS 从全新 Linux 6.18.60 解包开始成功应用 998-92 与 998-93；`airoha_npu_tunnel.o` 为 1,012,704 B，包含 range parser、state builder、set/get/clear 符号。
-- RV32 Core 6：7,060 B，SHA256 `f235f6bfacf79a175c2abedcf5c605055f9e5a51b91e0ee826455822581e7887`；仅有 `.text`，无未解析符号。
-- rootfs 与 manifest 包含 `npu-policy - 1`、`luci-app-airoha-npu - 1.4.0-r1`、三页 LuCI、RPCD、CLI、netlink 客户端、`/etc/npu-policy/lists` 和两份同一份 7,060 B Core 6 固件。
-- initramfs recovery SHA256：`91abc9cc85f72fea5872f918a6cf5aaaa52c18fbbb283c896bc8ea38b1ada300`。
-- squashfs sysupgrade SHA256：`a9afb18b5a6a1fdf4a1de83560c72672a0dc9339824f178050aac4d4e8350d11`。
+- RV32 Core 6：7,158 B，SHA256 `846c43484191779d41f05718cde1cf8ee1a059a65bc8edc39e8481e369ab74d5`；仅有 `.text`，无未解析符号。
+- rootfs 与 manifest 包含 `npu-policy - 1`、`luci-app-airoha-npu - 1.4.0-r1`、三页 LuCI、RPCD、CLI、netlink 客户端、`/etc/npu-policy/lists` 和两份同一份 7,158 B Core 6 固件。
+- initramfs recovery SHA256：`6c4750be71470960147b8a482a90319dd165aa54115b4342bc50bb688a391e11`。
+- squashfs sysupgrade SHA256：`dfba4c4d7d614c8af634dd137e480278f3ee25d022e9fe181ee06daf1de9afbb`。
 - 本次构建时 `key-build` / `key-build.ucert` 不存在，因此镜像没有嵌入签名；不应把 SHA256 当作签名校验结果。
 - 镜像 revision 仍为 `r43460-ae39e00a9c`；本次修正位于工作树的后续提交范围，镜像版本字符串不会反映最新提交哈希。

@@ -69,6 +69,22 @@ class Core6PolicyTest(unittest.TestCase):
         self.assertIn("TUN3_CONFIG_WAIT_CYCLES", reload_path)
         self.assertIn("policy_rule_count = 0", reload_path)
 
+    def test_policy_rule_uses_cfg_seq_guarded_local_snapshot(self):
+        core = CORE.read_text()
+        self.assertIn("uint32_t cfg_seq;", core)
+        self.assertIn("struct tun3_policy_rule policy;", core)
+        reload_start = core.index("static void reload_tables")
+        reload_end = core.index("static inline const struct tun3_decap_host", reload_start)
+        reload_path = core[reload_start:reload_end]
+        self.assertIn("copy_policy_rule(&lt->policy, &shm->policies[0])", reload_path)
+        self.assertIn("lt->cfg_seq = seq1", reload_path)
+        policy_start = core.index("Stateless policy runs before")
+        policy_end = core.index("/* 1. Try DECAP", policy_start)
+        policy_path = core[policy_start:policy_end]
+        self.assertIn("tun3_policy_snapshot_valid(policy_seq, lt.cfg_seq)", policy_path)
+        self.assertNotIn("copy_policy_rule(&pr", policy_path)
+        self.assertIn("const struct tun3_policy_rule *pr = &lt.policy", policy_path)
+
 
 if __name__ == "__main__":
     unittest.main()

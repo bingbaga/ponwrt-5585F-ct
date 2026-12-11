@@ -4,6 +4,12 @@
 
 #include "tunnel_core6_abi.h"
 
+static inline int tun3_policy_snapshot_valid(tun_u32 observed_seq,
+					     tun_u32 local_seq)
+{
+	return !(observed_seq & 1U) && observed_seq == local_seq;
+}
+
 static inline int tun3_policy_ipv4_header_valid(tun_u32 ihl,
 						tun_u32 total_len,
 						tun_u32 frame_len)

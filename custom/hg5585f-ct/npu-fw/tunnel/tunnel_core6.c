@@ -91,6 +91,8 @@ struct local_tables {
 	uint32_t encap_route_count;
 	uint32_t decap_host_count;
 	uint32_t policy_rule_count;
+	uint32_t cfg_seq;
+	struct tun3_policy_rule policy;
 	struct local_tunnel     tunnels[TUN3_MAX_TUNNELS];
 	struct tun3_encap_route encap_routes[TUN3_MAX_ENCAP_ROUTES];
 	struct tun3_decap_host  decap_hosts[TUN3_MAX_DECAP_HOSTS];
@@ -326,6 +328,8 @@ static void reload_tables(struct local_tables *lt, volatile struct tun3_shm *shm
 		uint32_t pc = shm->policy_rule_count;
 		if (pc > TUN3_MAX_POLICIES) pc = TUN3_MAX_POLICIES;
 		lt->policy_rule_count = pc;
+		if (pc)
+			copy_policy_rule(&lt->policy, &shm->policies[0]);
 
 		for (uint32_t i = 0; i < tc; i++) {
 			volatile struct tun3_tunnel *st = &shm->tunnels[i];
@@ -381,6 +385,7 @@ static void reload_tables(struct local_tables *lt, volatile struct tun3_shm *shm
 		seq2 = shm->cfg_seq;
 	} while (seq1 != seq2);
 
+	lt->cfg_seq = seq1;
 	shm->applied_cfg_seq = seq1;
 }
 
@@ -559,7 +564,6 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 						int dport_valid = 0;
 						uint32_t ingress_port = (rd->msg1 >> 21U) & 0x1FU;
 						uint32_t policy_seq = shm->cfg_seq;
-						struct tun3_policy_rule pr;
 
 						if (total_len >= ihl + 4U &&
 						    (ip_proto == 6U || ip_proto == 17U)) {
@@ -567,10 +571,11 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 							dport_valid = 1;
 						}
 
-						if (!(policy_seq & 1U)) {
-							copy_policy_rule(&pr, &shm->policies[0]);
-							if (tun3_policy_mark_matches(&pr, pkt_mark) &&
-							    tun3_policy_matches(&pr,
+						if (tun3_policy_snapshot_valid(policy_seq, lt.cfg_seq)) {
+							const struct tun3_policy_rule *pr = &lt.policy;
+
+							if (tun3_policy_mark_matches(pr, pkt_mark) &&
+							    tun3_policy_matches(pr,
 									&shm->policy_src_ranges,
 									shm->policy_ranges,
 									shm->policy_src_class_states,
@@ -583,19 +588,19 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 									ingress_port)) {
 								io_fence();
 								if (policy_seq == shm->cfg_seq) {
-									if (pr.flags & TUN3_POLICY_SET_MARK)
-										pkt_mark = (pkt_mark & ~pr.set_mark_mask) |
-											   (pr.set_mark & pr.set_mark_mask);
-									if (pr.flags & TUN3_POLICY_REDIRECT) {
-										if ((pr.flags & TUN3_POLICY_DEC_TTL) &&
+									if (pr->flags & TUN3_POLICY_SET_MARK)
+										pkt_mark = (pkt_mark & ~pr->set_mark_mask) |
+											   (pr->set_mark & pr->set_mark_mask);
+									if (pr->flags & TUN3_POLICY_REDIRECT) {
+										if ((pr->flags & TUN3_POLICY_DEC_TTL) &&
 									    !dec_ipv4_ttl(pkt + 14U))
 										goto cdm_fallback;
-										if (pr.flags & TUN3_POLICY_REWRITE_L2)
-											copy_bytes_local(pkt, pr.eth_hdr, 14U);
+										if (pr->flags & TUN3_POLICY_REWRITE_L2)
+											copy_bytes_local(pkt, pr->eth_hdr, 14U);
 										tx_phys = pkt_phys;
 										tx_len = len;
-										tx_msg0 = pr.tx_msg0;
-										tx_msg1 = pr.tx_msg1;
+										tx_msg0 = pr->tx_msg0;
+										tx_msg1 = pr->tx_msg1;
 										shm->policies[0].rx_pkts++;
 										shm->policies[0].tx_pkts++;
 										add64(&shm->policies[0].rx_bytes_lo,

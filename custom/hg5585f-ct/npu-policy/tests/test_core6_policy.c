@@ -108,6 +108,12 @@ int main(void)
 				   &dst_set, dst_ranges, dst_states,
 				   0x0a010203U, 0xc0a90100U, 17, 25000, 1, 24),
 	      "not-in rejects a source range member");
+	check(tun3_policy_snapshot_valid(42U, 42U),
+	      "even matching config sequence accepts local snapshot");
+	check(!tun3_policy_snapshot_valid(43U, 43U),
+	      "odd config sequence rejects local snapshot");
+	check(!tun3_policy_snapshot_valid(44U, 42U),
+	      "new config sequence rejects stale local snapshot");
 
 	dst_set.range_count = TUN3_MAX_POLICY_RANGES_PER_SET + 1U;
 	check(!tun3_policy_range_set_contains(&dst_set, dst_ranges, dst_states,

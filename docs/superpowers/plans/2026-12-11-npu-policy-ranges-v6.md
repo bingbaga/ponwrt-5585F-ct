@@ -136,8 +136,8 @@
 - [x] **Step 4: Verify manifest, rootfs contents, hashes, and the absence/presence of firmware signing keys.**
 - [x] **Step 5: Update review/ledger, download artifacts, and commit.**
 
-Final evidence: 40 tests pass; the CN fixture compiles to 2,807 ranges;
+Final evidence: 41 tests pass; the CN fixture compiles to 2,807 ranges;
 CCS successfully applies 998-92/998-93 to a fresh Linux 6.18.60 tree and
-builds the packages and both images. The 7,060-byte RV32 firmware has only
+builds the packages and both images. The 7,158-byte RV32 firmware has only
 `.text` and no undefined symbols. Artifacts are under `output/npu-policy-v6/`.
 Firmware signing keys were absent during the build.
