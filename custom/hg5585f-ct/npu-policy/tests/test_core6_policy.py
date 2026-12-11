@@ -53,6 +53,22 @@ class Core6PolicyTest(unittest.TestCase):
             )
             subprocess.run([str(binary)], check=True)
 
+    def test_policy_ttl_drop_refills_descriptor(self):
+        core = CORE.read_text()
+        policy_start = core.index("Stateless policy runs before")
+        policy_end = core.index("/* 1. Try DECAP", policy_start)
+        policy_path = core[policy_start:policy_end]
+        self.assertIn("!dec_ipv4_ttl(pkt + 14U)", policy_path)
+        self.assertIn("goto cdm_fallback;", policy_path)
+
+    def test_cfg_seq_reload_is_bounded(self):
+        core = CORE.read_text()
+        reload_start = core.index("static void reload_tables")
+        reload_end = core.index("static inline const struct tun3_decap_host", reload_start)
+        reload_path = core[reload_start:reload_end]
+        self.assertIn("TUN3_CONFIG_WAIT_CYCLES", reload_path)
+        self.assertIn("policy_rule_count = 0", reload_path)
+
 
 if __name__ == "__main__":
     unittest.main()

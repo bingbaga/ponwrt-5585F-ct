@@ -86,6 +86,14 @@ and is not justified until packet profiles show the mixed-block path as hot.
 The current `/8` bucket bounds, sorted ranges, and state table stay exact and
 within the fixed 256 KiB region.
 
+The 894 mixed `/16` blocks overlap a median of only two stored intervals, so a
+2048-slot open-addressed mixed-block index (8 bytes per slot, about 16 KiB per
+direction) is the best next optimization if needed. It would replace the
+bucket-wide seven-load search with a hash lookup over a usually one- or
+two-record subrange. Upgrade only after RX17 profiling shows mixed-member
+queries above roughly 15% of steered packets or a material per-packet cycle
+regression.
+
 The generic-netlink SET message uploads canonical interval arrays. Kernel code
 independently validates ordering, non-overlap, `/8` containment, limits, shared
 sets, capture containment, and rebuilds the bucket indices and state tables.
@@ -135,12 +143,12 @@ with imported entries by the compiler. The runtime NPU never opens the file.
 
 Final CCS evidence for this revision:
 
-- 38 Python tests pass, including the CN fixture, destination-only notation,
-  and unified-diff hunk-count validation.
+- 40 Python tests pass, including the CN fixture, destination-only notation,
+  unified-diff hunk-count validation, TTL fallback, and bounded config reload.
 - The 998-92 and 998-93 patches apply from a freshly extracted Linux 6.18.60
   tree; `airoha_npu_tunnel.o` is 1,012,704 bytes and contains the range parser,
   state construction, and set/get/clear paths.
-- RV32 Core 6 is 7,040 bytes with only `.text` and no undefined references;
-  SHA-256 is `5b23a1b40d256658623227562e0cdb137ebaadc783a623c74bf1452a528e1ae4`.
+- RV32 Core 6 is 7,060 bytes with only `.text` and no undefined references;
+  SHA-256 is `f235f6bfacf79a175c2abedcf5c605055f9e5a51b91e0ee826455822581e7887`.
 - The sysupgrade and initramfs images, manifest, rootfs list import directory,
   LuCI pages, netlink CLI, and both firmware copies were verified in CCS.

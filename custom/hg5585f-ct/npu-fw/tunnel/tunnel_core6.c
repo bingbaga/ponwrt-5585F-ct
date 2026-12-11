@@ -35,6 +35,7 @@
 #define QDMA1_IRQ1_MASKS   0x00000030U /* IRQ1_INT_MASK | IRQ1_FULL_INT_MASK */
 #define QDMA_DESC_DONE     0x80000000U
 #define CDM1_TX_MSG1       0x7F000000U /* fport=0 (CDM1), meter=0x7f */
+#define TUN3_CONFIG_WAIT_CYCLES 88000000U /* 100 ms at the 880 MHz NPU clock */
 
 struct airoha_npu_aux_slot {
 	uint32_t magic;
@@ -297,8 +298,13 @@ static inline void write_gre_ipip_hdr(volatile uint8_t *out,
 static void reload_tables(struct local_tables *lt, volatile struct tun3_shm *shm)
 {
 	uint32_t seq1, seq2;
+	uint32_t started = read_mcycle();
 
 	do {
+		if ((uint32_t)(read_mcycle() - started) > TUN3_CONFIG_WAIT_CYCLES) {
+			lt->policy_rule_count = 0;
+			return;
+		}
 		seq1 = shm->cfg_seq;
 		if (seq1 & 1U)
 			continue;
@@ -582,8 +588,8 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 											   (pr.set_mark & pr.set_mark_mask);
 									if (pr.flags & TUN3_POLICY_REDIRECT) {
 										if ((pr.flags & TUN3_POLICY_DEC_TTL) &&
-										    !dec_ipv4_ttl(pkt + 14U))
-											break;
+									    !dec_ipv4_ttl(pkt + 14U))
+										goto cdm_fallback;
 										if (pr.flags & TUN3_POLICY_REWRITE_L2)
 											copy_bytes_local(pkt, pr.eth_hdr, 14U);
 										tx_phys = pkt_phys;
@@ -849,6 +855,7 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 			}
 
 			/* 3. Slow-path fallback to CDM1 (fport=0) for unmatched/local/ARP/Wi-Fi packets */
+cdm_fallback:
 			if (!matched) {
 				if (do_fallback && len >= 14U && len <= 1600U) {
 					tx_phys = pkt_phys;
