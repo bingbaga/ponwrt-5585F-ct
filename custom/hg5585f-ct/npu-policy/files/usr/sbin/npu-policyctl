@@ -710,6 +710,10 @@ case "${1:-}" in
 	status)
 		exec "$NETLINK" status
 		;;
+	probe)
+		shift
+		exec "${NPU_PPE_PROBE:-/usr/libexec/npu-policy/ppe-probe.sh}" "$@"
+		;;
 	render-nft)
 		mkdir -p "$STATE_DIR"
 		if is_ordered_config; then build_ordered_policy; else
@@ -719,7 +723,7 @@ case "${1:-}" in
 		cat "$FALLBACK_FILE"
 		;;
 	*)
-		echo "usage: npu-policyctl {apply|clear|status|render-nft}" >&2
+		echo "usage: npu-policyctl {apply|clear|status|render-nft|probe}" >&2
 		exit 2
 		;;
 esac
