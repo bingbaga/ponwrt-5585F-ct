@@ -21,7 +21,7 @@ typedef uint32_t tun_u32;
 #endif
 
 #define TUN3_SHM_MAGIC          0x54554E33U /* "TUN3" */
-#define TUN3_SHM_ABI_VER        7U
+#define TUN3_SHM_ABI_VER        8U
 #define TUN3_POOL_MAGIC         0x504F4F4CU /* "POOL" */
 
 /* Physical / NPU-uncached layout inside npu-binary@84000000 (10 MiB) */
@@ -63,6 +63,9 @@ typedef uint32_t tun_u32;
 #define TUN3_F_OWN_RX17         (1U << 0)
 #define TUN3_F_CDM_FALLBACK     (1U << 1)
 #define TUN3_F_TX31_IRQ1        (1U << 2)
+#define TUN3_F_PPE_RUNTIME_READY      (1U << 3)
+#define TUN3_F_PPE_INJECT_VERIFIED    (1U << 4)
+#define TUN3_F_PPE_FOE_FIRST_VERIFIED (1U << 5)
 
 /* Tunnel protocols */
 #define TUN3_PROTO_VXLAN        1U
@@ -145,11 +148,14 @@ struct tun3_decap_host {
 #define TUN3_POLICY_DEC_TTL        (1U << 12)
 #define TUN3_POLICY_MATCH_INGRESS_PORT (1U << 13)
 #define TUN3_POLICY_ACTION_DIRECT      0U
+#define TUN3_POLICY_DIRECT_AUTO_PPE  0U
+#define TUN3_POLICY_DIRECT_LINUX     1U
 
 #define TUN3_POLICY_ACTION_VALID       (1U << 0)
 #define TUN3_POLICY_ACTION_SET_MARK    (1U << 1)
 #define TUN3_POLICY_ACTION_REDIRECT    (1U << 2)
 #define TUN3_POLICY_ACTION_REWRITE_L2  (1U << 3)
+#define TUN3_POLICY_ACTION_PPE_LOOKUP  (1U << 4)
 
 struct tun3_policy_range {
 	tun_u32 start;
@@ -179,7 +185,8 @@ struct tun3_policy_rule {
 	tun_u32 proto;            /* 0 = any, otherwise IANA protocol number */
 	tun_u16 dport_min;
 	tun_u16 dport_max;
-	tun_u32 reserved[4];
+	tun_u32 direct_mode;
+	tun_u32 reserved[3];
 	tun_u32 rx_pkts;
 	tun_u32 tx_pkts;
 	tun_u32 rx_bytes_lo;

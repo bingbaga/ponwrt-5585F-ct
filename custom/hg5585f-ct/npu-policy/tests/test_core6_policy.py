@@ -22,12 +22,19 @@ RV32_BUILD = ROOT / "custom/hg5585f-ct/npu-fw/tunnel/build_tunnel_core6.sh"
 
 
 class Core6PolicyTest(unittest.TestCase):
-    def test_abi_v7_multi_rule_flow_cache_contract_is_published(self):
+    def test_abi_v8_direct_mode_contract_is_published(self):
         abi = ABI.read_text()
         core = CORE.read_text()
         policy = POLICY.read_text()
         patch = PATCH.read_text()
-        self.assertIn("TUN3_SHM_ABI_VER        7U", abi)
+        self.assertIn("TUN3_SHM_ABI_VER        8U", abi)
+        self.assertIn("TUN3_POLICY_DIRECT_AUTO_PPE  0U", abi)
+        self.assertIn("TUN3_POLICY_DIRECT_LINUX     1U", abi)
+        self.assertIn("TUN3_F_PPE_RUNTIME_READY", abi)
+        self.assertIn("TUN3_F_PPE_INJECT_VERIFIED", abi)
+        self.assertIn("TUN3_F_PPE_FOE_FIRST_VERIFIED", abi)
+        self.assertIn("TUN3_POLICY_ACTION_PPE_LOOKUP", abi)
+        self.assertIn("tun_u32 direct_mode;", abi)
         self.assertIn("TUN3_MAX_POLICIES        8U", abi)
         self.assertIn("TUN3_MAX_POLICY_ACTIONS  8U", abi)
         self.assertIn("TUN3_MAX_POLICY_RANGES          6144U", abi)
@@ -41,6 +48,7 @@ class Core6PolicyTest(unittest.TestCase):
         self.assertIn("tun3_policy_list_contains", policy)
         self.assertIn("tun3_policy_first_match", policy)
         self.assertIn("tun3_policy_flow_lookup", policy)
+        self.assertIn("tun3_policy_effective_direct_flags", policy)
         self.assertIn("policy_rules", core)
         self.assertIn("policy_actions", core)
         self.assertIn("flow_cache", core)

@@ -154,6 +154,22 @@ int main(void)
 	check(tun3_policy_prefix_epoch(10U, 5U) == 10U &&
 	      tun3_policy_prefix_epoch(10U, 11U) == 11U,
 	      "prefix epoch is monotonic within its dependency chain");
+	check(tun3_policy_effective_direct_flags(
+		TUN3_POLICY_DIRECT_AUTO_PPE,
+		TUN3_F_PPE_RUNTIME_READY | TUN3_F_PPE_INJECT_VERIFIED) ==
+	      TUN3_POLICY_ACTION_PPE_LOOKUP,
+	      "auto direct uses PPe only with runtime and injection capability");
+	check(tun3_policy_effective_direct_flags(
+		TUN3_POLICY_DIRECT_AUTO_PPE,
+		TUN3_F_PPE_RUNTIME_READY) == 0 &&
+	      tun3_policy_effective_direct_flags(
+		TUN3_POLICY_DIRECT_AUTO_PPE,
+		TUN3_F_PPE_INJECT_VERIFIED) == 0,
+	      "auto direct falls back to Linux when either capability is absent");
+	check(tun3_policy_effective_direct_flags(
+		TUN3_POLICY_DIRECT_LINUX,
+		TUN3_F_PPE_RUNTIME_READY | TUN3_F_PPE_INJECT_VERIFIED) == 0,
+	      "explicit Linux direct ignores PPe capability");
 	for (rule_index = 0; rule_index < TUN3_MAX_POLICIES; rule_index++) {
 		eight_rules[rule_index].flags =
 			TUN3_POLICY_VALID | TUN3_POLICY_MATCH_INGRESS_PORT;

@@ -38,6 +38,18 @@ static inline tun_u32 tun3_policy_prefix_epoch(tun_u32 previous,
 	return previous > current ? previous : current;
 }
 
+static inline tun_u32 tun3_policy_effective_direct_flags(tun_u32 direct_mode,
+							 tun_u32 ctrl_flags)
+{
+	if (direct_mode != TUN3_POLICY_DIRECT_AUTO_PPE)
+		return 0;
+	if ((ctrl_flags & (TUN3_F_PPE_RUNTIME_READY |
+			   TUN3_F_PPE_INJECT_VERIFIED)) !=
+	    (TUN3_F_PPE_RUNTIME_READY | TUN3_F_PPE_INJECT_VERIFIED))
+		return 0;
+	return TUN3_POLICY_ACTION_PPE_LOOKUP;
+}
+
 static inline int tun3_policy_ipv4_header_valid(tun_u32 ihl,
 						tun_u32 total_len,
 						tun_u32 frame_len)
