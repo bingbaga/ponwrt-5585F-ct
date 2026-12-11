@@ -54,12 +54,12 @@ static inline int tun3_policy_range_set_contains(
 }
 
 static inline int tun3_policy_matches(const struct tun3_policy_rule *rule,
-				      const struct tun3_policy_range_set *src_set,
-				      const struct tun3_policy_range *src_ranges,
-				      const tun_u32 *src_states,
-				      const struct tun3_policy_range_set *dst_set,
-				      const struct tun3_policy_range *dst_ranges,
-				      const tun_u32 *dst_states,
+				      const volatile struct tun3_policy_range_set *src_set,
+				      const volatile struct tun3_policy_range *src_ranges,
+				      const volatile tun_u32 *src_states,
+				      const volatile struct tun3_policy_range_set *dst_set,
+				      const volatile struct tun3_policy_range *dst_ranges,
+				      const volatile tun_u32 *dst_states,
 				      tun_u32 src_ip, tun_u32 dst_ip,
 				      tun_u32 proto, tun_u32 dport, int dport_valid,
 				      tun_u32 ingress_port)
@@ -73,6 +73,9 @@ static inline int tun3_policy_matches(const struct tun3_policy_rule *rule,
 		return 0;
 
 	if (rule->flags & TUN3_POLICY_MATCH_SRC) {
+		if (!src_set || !src_ranges || !src_states ||
+		    src_set->range_count != rule->src_range_count)
+			return 0;
 		int inside = tun3_policy_range_set_contains(src_set, src_ranges,
 							 src_states, src_ip);
 
@@ -81,6 +84,9 @@ static inline int tun3_policy_matches(const struct tun3_policy_rule *rule,
 	}
 
 	if (rule->flags & TUN3_POLICY_MATCH_DST) {
+		if (!dst_set || !dst_ranges || !dst_states ||
+		    dst_set->range_count != rule->dst_range_count)
+			return 0;
 		int inside = tun3_policy_range_set_contains(dst_set, dst_ranges,
 							 dst_states, dst_ip);
 

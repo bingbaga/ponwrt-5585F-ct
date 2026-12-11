@@ -217,7 +217,8 @@ struct tun3_shm {
 	tun_u32 encap_route_count;
 	tun_u32 decap_host_count;
 	tun_u32 policy_rule_count;
-	tun_u32 reserved_ctrl[2];
+	tun_u32 policy_range_count;
+	tun_u32 reserved_ctrl;
 
 	/* +0x0A0: Tables */
 	struct tun3_tunnel      tunnels[TUN3_MAX_TUNNELS];

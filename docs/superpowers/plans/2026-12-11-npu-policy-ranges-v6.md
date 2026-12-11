@@ -76,11 +76,11 @@
 - Consumes: validated range descriptors, range pool, and state tables.
 - Produces: exact source/destination membership inside Core 6 with per-packet seqlock validation.
 
-- [ ] **Step 1: Add failing patch/source contract tests** for ABI v6 size, state constants, and range publication.
-- [ ] **Step 2: Run focused tests and confirm failure.**
-- [ ] **Step 3: Implement kernel validation/state construction/publication and Core 6 lookup.**
-- [ ] **Step 4: Replay both kernel patches and compile the Airoha object plus RV32 firmware.**
-- [ ] **Step 5: Commit.**
+- [x] **Step 1: Add failing patch/source contract tests** for ABI v6 size, state constants, and range publication.
+- [x] **Step 2: Run focused tests and confirm failure.**
+- [x] **Step 3: Implement kernel validation/state construction/publication and Core 6 lookup.**
+- [x] **Step 4: Replay both kernel patches and compile the Airoha object plus RV32 firmware.**
+- [x] **Step 5: Commit.**
 
 ### Task 4: Large-list shell compilation and nftables fallback
 

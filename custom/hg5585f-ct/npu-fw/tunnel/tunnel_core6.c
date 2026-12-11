@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * AN7581 NPU Core 6 Multi-Tunnel Zero-Copy Pipelined Data-Plane Firmware (TUN3 ABI v4)
+ * AN7581 NPU Core 6 Multi-Tunnel Zero-Copy Pipelined Data-Plane Firmware (TUN3 ABI v6)
  *
  * Driven by Linux kernel control plane (airoha_npu_tunnel.c):
  *   - Up to 16 simultaneous tunnels: VXLAN (any custom UDP port + VNI),
@@ -93,9 +93,6 @@ struct local_tables {
 	struct local_tunnel     tunnels[TUN3_MAX_TUNNELS];
 	struct tun3_encap_route encap_routes[TUN3_MAX_ENCAP_ROUTES];
 	struct tun3_decap_host  decap_hosts[TUN3_MAX_DECAP_HOSTS];
-	struct tun3_policy_rule policies[TUN3_MAX_POLICIES];
-	struct tun3_policy_prefix src_prefixes[TUN3_MAX_POLICY_PREFIXES];
-	struct tun3_policy_prefix dst_prefixes[TUN3_MAX_POLICY_PREFIXES];
 };
 
 static inline uint32_t npu_uncached(uint32_t phys)
@@ -175,6 +172,17 @@ static void copy_bytes_local(volatile uint8_t *dst, const uint8_t *src, uint32_t
 {
 	for (uint32_t i = 0; i < n; i++)
 		dst[i] = src[i];
+}
+
+static void copy_policy_rule(struct tun3_policy_rule *dst,
+			     const volatile struct tun3_policy_rule *src)
+{
+	volatile uint32_t *from = (volatile uint32_t *)src;
+	uint32_t *to = (uint32_t *)dst;
+
+	for (uint32_t word = 0;
+	     word < sizeof(*dst) / sizeof(uint32_t); word++)
+		to[word] = from[word];
 }
 
 static inline void drain_qdma1_irq1(void)
@@ -363,32 +371,6 @@ static void reload_tables(struct local_tables *lt, volatile struct tun3_shm *shm
 				lt->decap_hosts[i].eth_hdr[k] = shm->decap_hosts[i].eth_hdr[k];
 		}
 
-		for (uint32_t i = 0; i < pc; i++) {
-			volatile uint32_t *src = (volatile uint32_t *)&shm->policies[i];
-			uint32_t *dst = (uint32_t *)&lt->policies[i];
-
-			for (uint32_t word = 0;
-			     word < sizeof(struct tun3_policy_rule) / sizeof(uint32_t);
-			     word++)
-				dst[word] = src[word];
-		}
-
-		uint32_t spc = shm->policies[0].src_prefix_count;
-		uint32_t dpc = shm->policies[0].dst_prefix_count;
-
-		if (spc > TUN3_MAX_POLICY_PREFIXES)
-			spc = TUN3_MAX_POLICY_PREFIXES;
-		if (dpc > TUN3_MAX_POLICY_PREFIXES)
-			dpc = TUN3_MAX_POLICY_PREFIXES;
-		for (uint32_t i = 0; i < spc; i++) {
-			lt->src_prefixes[i].network = shm->src_prefixes[i].network;
-			lt->src_prefixes[i].mask = shm->src_prefixes[i].mask;
-		}
-		for (uint32_t i = 0; i < dpc; i++) {
-			lt->dst_prefixes[i].network = shm->dst_prefixes[i].network;
-			lt->dst_prefixes[i].mask = shm->dst_prefixes[i].mask;
-		}
-
 		io_fence();
 		seq2 = shm->cfg_seq;
 	} while (seq1 != seq2);
@@ -570,6 +552,8 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 						uint32_t dport = 0U;
 						int dport_valid = 0;
 						uint32_t ingress_port = (rd->msg1 >> 21U) & 0x1FU;
+						uint32_t policy_seq = shm->cfg_seq;
+						struct tun3_policy_rule pr;
 
 						if (total_len >= ihl + 4U &&
 						    (ip_proto == 6U || ip_proto == 17U)) {
@@ -577,39 +561,45 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 							dport_valid = 1;
 						}
 
-						for (uint32_t i = 0; i < lt.policy_rule_count; i++) {
-							struct tun3_policy_rule *pr = &lt.policies[i];
-
-							if (!tun3_policy_mark_matches(pr, pkt_mark) ||
-								    !tun3_policy_matches(pr, lt.src_prefixes,
-											 lt.dst_prefixes,
-											 src_ip, dst_ip,
-												 ip_proto, dport,
-												 dport_valid,
-											 ingress_port))
-								continue;
-							if (pr->flags & TUN3_POLICY_SET_MARK)
-								pkt_mark = (pkt_mark & ~pr->set_mark_mask) |
-									   (pr->set_mark & pr->set_mark_mask);
-							if (!(pr->flags & TUN3_POLICY_REDIRECT))
-								continue;
-							if ((pr->flags & TUN3_POLICY_DEC_TTL) &&
-							    !dec_ipv4_ttl(pkt + 14U))
-								break;
-							if (pr->flags & TUN3_POLICY_REWRITE_L2)
-								copy_bytes_local(pkt, pr->eth_hdr, 14U);
-							tx_phys = pkt_phys;
-							tx_len = len;
-							tx_msg0 = pr->tx_msg0;
-							tx_msg1 = pr->tx_msg1;
-							shm->policies[i].rx_pkts++;
-							shm->policies[i].tx_pkts++;
-							add64(&shm->policies[i].rx_bytes_lo,
-							      &shm->policies[i].rx_bytes_hi, len);
-							add64(&shm->policies[i].tx_bytes_lo,
-							      &shm->policies[i].tx_bytes_hi, len);
-							matched = 1;
-							break;
+						if (!(policy_seq & 1U)) {
+							copy_policy_rule(&pr, &shm->policies[0]);
+							if (tun3_policy_mark_matches(&pr, pkt_mark) &&
+							    tun3_policy_matches(&pr,
+									&shm->policy_src_ranges,
+									shm->policy_ranges,
+									shm->policy_src_class_states,
+									&shm->policy_dst_ranges,
+									shm->policy_ranges,
+									shm->policy_dst_class_states,
+									src_ip, dst_ip,
+									ip_proto, dport,
+									dport_valid,
+									ingress_port)) {
+								io_fence();
+								if (policy_seq == shm->cfg_seq) {
+									if (pr.flags & TUN3_POLICY_SET_MARK)
+										pkt_mark = (pkt_mark & ~pr.set_mark_mask) |
+											   (pr.set_mark & pr.set_mark_mask);
+									if (pr.flags & TUN3_POLICY_REDIRECT) {
+										if ((pr.flags & TUN3_POLICY_DEC_TTL) &&
+										    !dec_ipv4_ttl(pkt + 14U))
+											break;
+										if (pr.flags & TUN3_POLICY_REWRITE_L2)
+											copy_bytes_local(pkt, pr.eth_hdr, 14U);
+										tx_phys = pkt_phys;
+										tx_len = len;
+										tx_msg0 = pr.tx_msg0;
+										tx_msg1 = pr.tx_msg1;
+										shm->policies[0].rx_pkts++;
+										shm->policies[0].tx_pkts++;
+										add64(&shm->policies[0].rx_bytes_lo,
+										      &shm->policies[0].rx_bytes_hi, len);
+										add64(&shm->policies[0].tx_bytes_lo,
+										      &shm->policies[0].tx_bytes_hi, len);
+										matched = 1;
+									}
+								}
+							}
 						}
 					}
 
