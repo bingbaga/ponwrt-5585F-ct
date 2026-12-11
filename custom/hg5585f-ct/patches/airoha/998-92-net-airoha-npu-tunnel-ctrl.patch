@@ -327,7 +327,7 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
 +#endif /* AIROHA_NPU_TUNNEL_ABI_H */
 --- a/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
 +++ b/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
-@@ -0,0 +1,1675 @@
+@@ -0,0 +1,1687 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Automatic Linux kernel control plane for AN7581 NPU Core 6 tunnel offload.
@@ -880,11 +880,12 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
 +			dev_warn(t->eth->dev,
 +				 "npu_tunnel: stop core %u returned %d\n",
 +				 AIROHA_NPU_TUNNEL_HART, err);
-+		else
++		else {
 +			dev_info(t->eth->dev,
 +				 "npu_tunnel: Core %u stopped cleanly (idle)\n",
 +				 AIROHA_NPU_TUNNEL_HART);
-+		t->core_running = false;
++			t->core_running = false;
++		}
 +	}
 +}
 +
@@ -1335,11 +1336,22 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
 +				AIROHA_NPU_TUNNEL_HART, err);
 +			goto out_unlock;
 +		}
++		bool core_ready = false;
++
 +		for (i = 0; i < 50; i++) {
 +			if (readl(&t->shm->magic) == TUN3_SHM_MAGIC &&
-+			    readl(&t->shm->state) == 2U)
++			    readl(&t->shm->state) == 2U) {
++				core_ready = true;
 +				break;
++			}
 +			usleep_range(1000, 1500);
++		}
++		if (!core_ready) {
++			airoha_npu_aux_tunnel_stop(t->npu, AIROHA_NPU_TUNNEL_HART);
++			dev_err(t->eth->dev,
++				"npu_tunnel: Core %u did not reach running state (state=0x%08x)\n",
++				AIROHA_NPU_TUNNEL_HART, readl(&t->shm->state));
++			goto out_unlock;
 +		}
 +		t->core_running = true;
 +		dev_info(t->eth->dev,

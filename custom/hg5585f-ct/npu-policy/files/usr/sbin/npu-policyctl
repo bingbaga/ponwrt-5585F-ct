@@ -296,6 +296,14 @@ compile_rules() {
 				return 1
 			}
 		fi
+		if [ -z "$src_list" ] && [ "$src_invert" = 1 ]; then
+			echo "npu-policy: rule $sid source not in requires an address list" >&2
+			return 1
+		fi
+		if [ -z "$dst_list" ] && [ "$dst_invert" = 1 ]; then
+			echo "npu-policy: rule $sid destination not in requires an address list" >&2
+			return 1
+		fi
 
 		build_list_match saddr "$src_list" "$src_invert" || return 1
 		src_expr=$MATCH_EXPR

@@ -240,6 +240,31 @@ class OrderedPolicyCliTest(CliContractTest):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("duplicate policy-route mark", result.stderr)
 
+    def test_capture_must_contain_destination_list(self):
+        self._set_ordered_config(first_action="route")
+        self.uci_show.write_text(self.uci_show.read_text().replace(
+            "npu_policy.rule_1.npu_capture='192.168.192.0/18'",
+            "npu_policy.rule_1.npu_capture='192.168.201.0/24'",
+        ))
+        result = self._run("apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.log.read_text()
+        self.assertIn("netlink clear", calls)
+        self.assertNotIn("netlink set", calls)
+
+    def test_not_in_requires_a_list(self):
+        self._set_ordered_config(first_action="route")
+        self.uci_show.write_text(self.uci_show.read_text().replace(
+            "npu_policy.rule_1.src_list='lan_clients'",
+            "npu_policy.rule_1.src_list=''",
+        ).replace(
+            "npu_policy.rule_1.src_invert='0'",
+            "npu_policy.rule_1.src_invert='1'",
+        ))
+        result = self._run("apply")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not in requires an address list", result.stderr)
+
     def test_any_protocol_rejects_destination_port_filter(self):
         self.config.write_text(self.config.read_text().replace(
             "option protocol 'udp'", "option protocol 'any'"

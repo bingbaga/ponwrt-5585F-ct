@@ -4,6 +4,14 @@
 
 #include "tunnel_core6_abi.h"
 
+static inline int tun3_policy_ipv4_header_valid(tun_u32 ihl,
+						tun_u32 total_len,
+						tun_u32 frame_len)
+{
+	return frame_len >= 14U && ihl >= 20U && total_len >= ihl &&
+	       total_len <= frame_len - 14U;
+}
+
 static inline int tun3_prefix_match(tun_u32 address, tun_u32 network,
 				    tun_u32 mask)
 {
@@ -32,7 +40,7 @@ static inline int tun3_policy_matches(const struct tun3_policy_rule *rule,
 				      const struct tun3_policy_prefix *src_prefixes,
 				      const struct tun3_policy_prefix *dst_prefixes,
 				      tun_u32 src_ip, tun_u32 dst_ip,
-				      tun_u32 proto, tun_u32 dport,
+				      tun_u32 proto, tun_u32 dport, int dport_valid,
 				      tun_u32 ingress_port)
 {
 	if (!(rule->flags & TUN3_POLICY_VALID))
@@ -62,7 +70,8 @@ static inline int tun3_policy_matches(const struct tun3_policy_rule *rule,
 		return 0;
 
 	if ((rule->flags & TUN3_POLICY_MATCH_DPORT) &&
-	    (dport < rule->dport_min || dport > rule->dport_max))
+	    (!dport_valid ||
+	     (dport < rule->dport_min || dport > rule->dport_max)))
 		return 0;
 
 	return 1;

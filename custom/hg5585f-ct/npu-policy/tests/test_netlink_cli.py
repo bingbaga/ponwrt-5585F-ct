@@ -8,9 +8,21 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "npu-policy-netlink.c"
+KERNEL_PATCH = (
+    ROOT.parent
+    / "patches"
+    / "airoha"
+    / "998-93-net-airoha-npu-policy-netlink.patch"
+)
 
 
 class NetlinkCliTest(unittest.TestCase):
+    def test_kernel_capture_contract_accepts_full_ipv4_cidr(self):
+        patch = KERNEL_PATCH.read_text()
+        self.assertIn(".len = AIROHA_NPU_POLICY_CIDR_TEXT_MAX - 1", patch)
+        self.assertIn("airoha_policy_parse_capture", patch)
+        self.assertIn("airoha_npu_policy_prefix_contains", patch)
+
     def test_compiles_and_parser_self_test_passes(self):
         with tempfile.TemporaryDirectory(
             dir=os.environ.get("TMPDIR", "/data/tmp")

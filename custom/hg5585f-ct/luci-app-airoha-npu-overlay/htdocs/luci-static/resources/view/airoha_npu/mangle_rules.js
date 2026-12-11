@@ -29,6 +29,11 @@ function reloadPolicy(map) {
 	};
 }
 
+function listCount(section) {
+	var entries = uci.get('npu_policy', section, 'entry');
+	return Array.isArray(entries) ? entries.length : (entries ? 1 : 0);
+}
+
 return view.extend({
 	load: function() {
 		return Promise.all([ uci.load('npu_policy'), L.resolveDefault(callStatus(), {}) ]);
@@ -70,6 +75,11 @@ return view.extend({
 
 		o = s.option(form.ListValue, 'src_list', _('Source address list'));
 		Object.assign(o.value, sectionChoices('address_list', true));
+		o.validate = function(section_id, value) {
+			if (!value && uci.get('npu_policy', section_id, 'src_invert') == '1')
+				return _('Source not-in requires an address list');
+			return true;
+		};
 
 		o = s.option(form.ListValue, 'src_invert', _('Source list match'));
 		o.value('0', _('in'));
@@ -78,6 +88,11 @@ return view.extend({
 
 		o = s.option(form.ListValue, 'dst_list', _('Destination address list'));
 		Object.assign(o.value, sectionChoices('address_list', true));
+		o.validate = function(section_id, value) {
+			if (!value && uci.get('npu_policy', section_id, 'dst_invert') == '1')
+				return _('Destination not-in requires an address list');
+			return true;
+		};
 
 		o = s.option(form.ListValue, 'dst_invert', _('Destination list match'));
 		o.value('0', _('in'));
@@ -133,6 +148,10 @@ return view.extend({
 			var route = uci.get('npu_policy', sid, 'route');
 			if (!route || !uci.get('npu_policy', route, 'device'))
 				return _('Linux only: NPU acceleration requires a policy-route device');
+			var src = uci.get('npu_policy', sid, 'src_list');
+			var dst = uci.get('npu_policy', sid, 'dst_list');
+			if ((src && listCount(src) > 64) || (dst && listCount(dst) > 64))
+				return _('Linux only: NPU lists are limited to 64 prefixes');
 			var capture = uci.get('npu_policy', sid, 'npu_capture') || uci.get('npu_policy', 'settings', 'npu_capture');
 			if (!capture)
 				return _('Linux only: capture prefix is missing');

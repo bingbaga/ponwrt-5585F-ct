@@ -5,6 +5,7 @@
 #define AIROHA_NPU_POLICY_FAMILY_NAME "airoha_policy"
 #define AIROHA_NPU_POLICY_FAMILY_VERSION 2
 #define AIROHA_NPU_POLICY_MAX_PREFIXES 64
+#define AIROHA_NPU_POLICY_CIDR_TEXT_MAX 20
 
 #ifndef __KERNEL__
 #include <linux/genetlink.h>
@@ -51,5 +52,14 @@ struct airoha_npu_policy_prefix {
 	uint32_t network;
 	uint32_t mask;
 };
+
+static inline int airoha_npu_policy_prefix_contains(uint32_t outer_network,
+							uint32_t outer_mask,
+							uint32_t inner_network,
+							uint32_t inner_mask)
+{
+	return (inner_network & outer_mask) == outer_network &&
+	       (outer_mask & inner_mask) == outer_mask;
+}
 
 #endif

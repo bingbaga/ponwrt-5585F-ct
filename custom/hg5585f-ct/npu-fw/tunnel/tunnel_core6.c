@@ -554,6 +554,8 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 					uint8_t ip_proto = (uint8_t)(pw[5] >> 24);
 					uint32_t tc = lt.tunnel_count;
 					uint32_t pkt_mark = 0U;
+					uint32_t ihl = (uint32_t)(pkt[14] & 0x0FU) * 4U;
+					uint32_t total_len = get_be16(pkt + 16U);
 
 					/*
 					 * Stateless policy runs before tunnel transforms.
@@ -561,16 +563,19 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 					 * side-router return traffic cannot invalidate it.
 					 */
 					if (lt.policy_rule_count && !(pkt[0] & 1U) &&
+					    tun3_policy_ipv4_header_valid(ihl, total_len, len) &&
 					    (get_be16(pkt + 20U) & 0x3FFFU) == 0U) {
 						uint32_t src_ip = get_be32(pkt + 26U);
 						uint32_t dst_ip = get_be32(pkt + 30U);
 						uint32_t dport = 0U;
-						uint32_t ihl = (uint32_t)(pkt[14] & 0x0FU) * 4U;
+						int dport_valid = 0;
 						uint32_t ingress_port = (rd->msg1 >> 21U) & 0x1FU;
 
-						if (ihl >= 20U && len >= 14U + ihl + 4U &&
-						    (ip_proto == 6U || ip_proto == 17U))
+						if (total_len >= ihl + 4U &&
+						    (ip_proto == 6U || ip_proto == 17U)) {
 							dport = get_be16(pkt + 14U + ihl + 2U);
+							dport_valid = 1;
+						}
 
 						for (uint32_t i = 0; i < lt.policy_rule_count; i++) {
 							struct tun3_policy_rule *pr = &lt.policies[i];
@@ -579,7 +584,8 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 								    !tun3_policy_matches(pr, lt.src_prefixes,
 											 lt.dst_prefixes,
 											 src_ip, dst_ip,
-											 ip_proto, dport,
+												 ip_proto, dport,
+												 dport_valid,
 											 ingress_port))
 								continue;
 							if (pr->flags & TUN3_POLICY_SET_MARK)

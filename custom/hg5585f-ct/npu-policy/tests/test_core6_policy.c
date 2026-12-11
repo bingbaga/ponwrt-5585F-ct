@@ -35,34 +35,54 @@ int main(void)
 		.dport_max = 30000,
 	};
 
+	check(tun3_policy_ipv4_header_valid(20, 20, 34),
+	      "valid minimum IPv4 header");
+	check(!tun3_policy_ipv4_header_valid(19, 20, 34),
+	      "IPv4 IHL below minimum rejected");
+	check(!tun3_policy_ipv4_header_valid(20, 19, 34),
+	      "IPv4 total length below IHL rejected");
+	check(!tun3_policy_ipv4_header_valid(20, 35, 34),
+	      "IPv4 total length beyond frame rejected");
+
 	check(tun3_policy_matches(&rule, src_prefixes, dst_prefixes,
-				 0x0a000001, 0xc0a8c701, 17, 20000, 24),
+				 0x0a000001, 0xc0a8c701, 17, 20000, 1, 24),
 				 "first source list entry");
 	check(tun3_policy_matches(&rule, src_prefixes, dst_prefixes,
-				 0xc0a8637f, 0xc0a8c8ff, 17, 30000, 24),
+				 0xc0a8637f, 0xc0a8c8ff, 17, 30000, 1, 24),
 				 "second source and destination entries");
 	check(!tun3_policy_matches(&rule, src_prefixes, dst_prefixes,
-				  0xc0a86401, 0xc0a8c701, 17, 25000, 24),
+				  0xc0a86401, 0xc0a8c701, 17, 25000, 1, 24),
 				 "source outside list");
 	check(!tun3_policy_matches(&rule, src_prefixes, dst_prefixes,
-				  0xc0a8637f, 0xc0a8c901, 17, 25000, 24),
+				  0xc0a8637f, 0xc0a8c901, 17, 25000, 1, 24),
 				 "destination outside list");
 	check(!tun3_policy_matches(&rule, src_prefixes, dst_prefixes,
-				  0xc0a8637f, 0xc0a8c701, 6, 25000, 24),
+				  0xc0a8637f, 0xc0a8c701, 6, 25000, 1, 24),
 				 "protocol mismatch");
 	check(!tun3_policy_matches(&rule, src_prefixes, dst_prefixes,
-				  0xc0a8637f, 0xc0a8c701, 17, 30001, 24),
+				  0xc0a8637f, 0xc0a8c701, 17, 30001, 1, 24),
 				 "port above range");
 	check(!tun3_policy_matches(&rule, src_prefixes, dst_prefixes,
-				  0xc0a8637f, 0xc0a8c701, 17, 25000, 23),
+				  0xc0a8637f, 0xc0a8c701, 17, 25000, 1, 23),
 				 "ingress port mismatch");
+
+	rule.dport_min = 0;
+	rule.dport_max = 100;
+	check(!tun3_policy_matches(&rule, src_prefixes, dst_prefixes,
+				  0xc0a8637f, 0xc0a8c701, 17, 0, 0, 24),
+				 "unreadable destination port cannot match");
+	check(tun3_policy_matches(&rule, src_prefixes, dst_prefixes,
+				 0xc0a8637f, 0xc0a8c701, 17, 0, 1, 24),
+				 "valid zero destination port can match");
+	rule.dport_min = 20000;
+	rule.dport_max = 30000;
 
 	rule.flags |= TUN3_POLICY_DST_INVERT;
 	check(tun3_policy_matches(&rule, src_prefixes, dst_prefixes,
-				  0xc0a8637f, 0xc0a8c901, 17, 25000, 24),
+				  0xc0a8637f, 0xc0a8c901, 17, 25000, 1, 24),
 				 "not-in destination");
 	check(!tun3_policy_matches(&rule, src_prefixes, dst_prefixes,
-				  0xc0a8637f, 0xc0a8c701, 17, 25000, 24),
+				  0xc0a8637f, 0xc0a8c701, 17, 25000, 1, 24),
 				 "not-in rejects list member");
 
 	for (unsigned int i = 0; i < 64; i++) {
@@ -71,10 +91,10 @@ int main(void)
 	}
 	rule.flags = TUN3_POLICY_VALID | TUN3_POLICY_MATCH_SRC;
 	rule.src_prefix_count = 64;
-	check(tun3_policy_matches(&rule, many, NULL, 63, 0, 0, 0, 0),
+	check(tun3_policy_matches(&rule, many, NULL, 63, 0, 0, 0, 1, 0),
 	      "64th source prefix");
 	rule.src_prefix_count = 65;
-	check(!tun3_policy_matches(&rule, many, NULL, 63, 0, 0, 0, 0),
+	check(!tun3_policy_matches(&rule, many, NULL, 63, 0, 0, 0, 1, 0),
 	      "prefix count above fixed bound");
 	return 0;
 }

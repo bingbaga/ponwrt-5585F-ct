@@ -218,7 +218,7 @@ Unsupported traffic retains CDM1 Linux fallback.
  	}
  
  	/* Program FE IFC hardware steering rules 50..79 */
-@@ -1241,6 +1307,469 @@
+@@ -1241,6 +1307,505 @@
  	return NOTIFY_DONE;
  }
  
@@ -239,6 +239,26 @@ Unsupported traffic retains CDM1 Linux fallback.
 +	if (!in4_pton(text, -1, raw, -1, NULL))
 +		return -EINVAL;
 +	*address = ntohl(get_unaligned((__be32 *)raw));
++	return 0;
++}
++
++static int airoha_policy_parse_capture(const struct nlattr *attr,
++				       u32 *network, u32 *prefix)
++{
++	char text[AIROHA_NPU_POLICY_CIDR_TEXT_MAX];
++	char *slash;
++	u8 raw[4];
++
++	if (!attr || nla_strscpy(text, attr, sizeof(text)) < 0)
++		return -EINVAL;
++	slash = strchr(text, '/');
++	if (!slash)
++		return -EINVAL;
++	*slash++ = '\0';
++	if (!in4_pton(text, -1, raw, -1, NULL) ||
++	    kstrtou8(slash, 10, (u8 *)prefix) || *prefix > 32)
++		return -EINVAL;
++	*network = ntohl(get_unaligned((__be32 *)raw));
 +	return 0;
 +}
 +
@@ -404,7 +424,9 @@ Unsupported traffic retains CDM1 Linux fallback.
 +	struct net_device *in;
 +	char ingress[IFNAMSIZ], egress[IFNAMSIZ], next_hop_text[INET_ADDRSTRLEN];
 +	__be32 next_hop;
-+	u32 src, dst, capture, mark, prefix_src, prefix_dst, src_count, dst_count;
++	u32 src, dst, capture, capture_mask = 0;
++	u32 mark, prefix_src, prefix_dst, prefix_capture = 0;
++	u32 src_count, dst_count, i;
 +	bool list_mode;
 +	int err;
 +
@@ -447,9 +469,14 @@ Unsupported traffic retains CDM1 Linux fallback.
 +	next.dst_net = dst & next.dst_mask;
 +	list_mode = !!info->attrs[AIROHA_NPU_POLICY_A_CAPTURE];
 +	if (list_mode) {
-+		err = airoha_policy_parse_ipv4(
-+			info->attrs[AIROHA_NPU_POLICY_A_CAPTURE], &capture);
-+		if (err || (capture & next.dst_mask) != next.dst_net)
++		err = airoha_policy_parse_capture(
++			info->attrs[AIROHA_NPU_POLICY_A_CAPTURE],
++			&capture, &prefix_capture);
++		capture_mask = prefix_capture ?
++			GENMASK(31, 32 - prefix_capture) : 0;
++		capture &= capture_mask;
++		if (err || capture != next.dst_net ||
++		    capture_mask != next.dst_mask)
 +			return -EINVAL;
 +	}
 +	err = airoha_policy_parse_prefixes(
@@ -462,6 +489,15 @@ Unsupported traffic retains CDM1 Linux fallback.
 +		dst_prefixes, &dst_count);
 +	if (err)
 +		return err;
++	if (list_mode && dst_count) {
++		for (i = 0; i < dst_count; i++) {
++			if (!airoha_npu_policy_prefix_contains(
++			    capture, capture_mask,
++			    dst_prefixes[i].network,
++			    dst_prefixes[i].mask))
++				return -EINVAL;
++		}
++	}
 +	if (!list_mode) {
 +		src_prefixes[0].network = next.src_net;
 +		src_prefixes[0].mask = prefix_src ? GENMASK(31, 32 - prefix_src) : 0;
@@ -654,7 +690,7 @@ Unsupported traffic retains CDM1 Linux fallback.
 +	[AIROHA_NPU_POLICY_A_DST_INVERT] = { .type = NLA_U8 },
 +	[AIROHA_NPU_POLICY_A_CAPTURE] = {
 +		.type = NLA_NUL_STRING,
-+		.len = INET_ADDRSTRLEN - 1,
++		.len = AIROHA_NPU_POLICY_CIDR_TEXT_MAX - 1,
 +	},
 +};
 +
@@ -860,7 +896,7 @@ Unsupported traffic retains CDM1 Linux fallback.
  
 --- /dev/null
 +++ b/drivers/net/ethernet/airoha/airoha_npu_policy_abi.h
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,65 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef AIROHA_NPU_POLICY_ABI_H
 +#define AIROHA_NPU_POLICY_ABI_H
@@ -868,6 +904,7 @@ Unsupported traffic retains CDM1 Linux fallback.
 +#define AIROHA_NPU_POLICY_FAMILY_NAME "airoha_policy"
 +#define AIROHA_NPU_POLICY_FAMILY_VERSION 2
 +#define AIROHA_NPU_POLICY_MAX_PREFIXES 64
++#define AIROHA_NPU_POLICY_CIDR_TEXT_MAX 20
 +
 +#ifndef __KERNEL__
 +#include <linux/genetlink.h>
@@ -914,5 +951,14 @@ Unsupported traffic retains CDM1 Linux fallback.
 +	uint32_t network;
 +	uint32_t mask;
 +};
++
++static inline int airoha_npu_policy_prefix_contains(uint32_t outer_network,
++							uint32_t outer_mask,
++							uint32_t inner_network,
++							uint32_t inner_mask)
++{
++	return (inner_network & outer_mask) == outer_network &&
++	       (outer_mask & inner_mask) == outer_mask;
++}
 +
 +#endif

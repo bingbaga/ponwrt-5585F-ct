@@ -46,6 +46,20 @@ struct prefix_list {
 	size_t count;
 };
 
+static int compare_prefix(const void *a, const void *b)
+{
+	const struct airoha_npu_policy_prefix *left = a;
+	const struct airoha_npu_policy_prefix *right = b;
+	int left_length = __builtin_popcount(left->mask);
+	int right_length = __builtin_popcount(right->mask);
+
+	if (left_length != right_length)
+		return right_length - left_length;
+	if (left->network < right->network)
+		return -1;
+	return left->network > right->network;
+}
+
 static int parse_cidr(const char *text, struct cidr *cidr)
 {
 	char buffer[INET_ADDRSTRLEN + 4];
@@ -106,6 +120,7 @@ static int parse_prefix_list(const char *text, struct prefix_list *list)
 		entry->network = ntohl(address.s_addr) & mask;
 		entry->mask = mask;
 	}
+	qsort(list->item, list->count, sizeof(list->item[0]), compare_prefix);
 	err = list->count ? 0 : -EINVAL;
 out:
 	free(copy);
@@ -574,6 +589,18 @@ static int prefix_self_test(void)
 	if (!parse_prefix_list(text, &list))
 		return 1;
 	if (!parse_prefix_list("10.0.0.1/33", &list))
+		return 1;
+	if (parse_prefix_list("10.0.0.0/8,10.1.1.1/32,10.2.0.0/24", &list) ||
+	    __builtin_popcount(list.item[0].mask) != 32 ||
+	    __builtin_popcount(list.item[1].mask) != 24 ||
+	    __builtin_popcount(list.item[2].mask) != 8)
+		return 1;
+	if (!airoha_npu_policy_prefix_contains(0xc0a80000, 0xffff0000,
+						0xc0a8c700, 0xffffff00) ||
+	    airoha_npu_policy_prefix_contains(0xc0a80000, 0xffff0000,
+						0xc0a9c700, 0xffffff00) ||
+	    airoha_npu_policy_prefix_contains(0xc0a8c700, 0xffffff00,
+						0xc0a80000, 0xffff0000))
 		return 1;
 	return 0;
 }
