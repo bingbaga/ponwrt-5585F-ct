@@ -35,6 +35,10 @@ class Core6PolicyTest(unittest.TestCase):
         self.assertIn("TUN3_F_PPE_FOE_FIRST_VERIFIED", abi)
         self.assertIn("TUN3_POLICY_ACTION_PPE_LOOKUP", abi)
         self.assertIn("tun_u32 direct_mode;", abi)
+        self.assertIn("ppe_direct_ok", abi)
+        self.assertIn("ppe_direct_unavailable", abi)
+        self.assertIn("ppe_direct_tx_timeout", abi)
+        self.assertIn("linux_direct_fallback", abi)
         self.assertIn("TUN3_MAX_POLICIES        8U", abi)
         self.assertIn("TUN3_MAX_POLICY_ACTIONS  8U", abi)
         self.assertIn("TUN3_MAX_POLICY_RANGES          6144U", abi)
@@ -114,6 +118,26 @@ class Core6PolicyTest(unittest.TestCase):
         stable = policy_path.index("if (policy_seq == shm->cfg_seq)")
         store = policy_path.index("tun3_policy_flow_store")
         self.assertLess(stable, store)
+
+    def test_direct_cache_hits_reload_ppe_capability_before_enqueue(self):
+        core = CORE.read_text()
+        policy_start = core.index("ABI v8: PPe direct handoff")
+        direct_start = core.index("if (action_id == TUN3_POLICY_ACTION_DIRECT)", policy_start)
+        policy_end = core.index("else if (action_id >= lt.policy_action_count", direct_start)
+        policy_path = core[direct_start:policy_end]
+        self.assertIn("tun3_policy_effective_direct_flags(", policy_path)
+        self.assertIn("direct_mode, lt.ctrl_flags", policy_path)
+        self.assertIn("lt.policy_actions[0]", policy_path)
+        self.assertIn("TUN3_POLICY_ACTION_PPE_LOOKUP", policy_path)
+        self.assertIn("b_ppe_unavailable++", policy_path)
+        self.assertNotIn("dec_ipv4_ttl", policy_path)
+
+    def test_ppe_direct_timeout_never_retransmits_through_cdm(self):
+        core = CORE.read_text()
+        timeout = core.index("ppe_direct_tx_timeout++")
+        refill = core.index("goto do_refill", timeout)
+        segment = core[timeout:refill]
+        self.assertNotIn("cdm_fallback", segment)
 
     def test_cfg_seq_reload_is_bounded(self):
         core = CORE.read_text()

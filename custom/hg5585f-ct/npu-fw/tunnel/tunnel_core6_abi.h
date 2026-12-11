@@ -240,6 +240,10 @@ struct tun3_shm {
 	tun_u32 flow_cache_evictions;
 	tun_u32 flow_cache_stale;
 	tun_u32 policy_epoch;
+	tun_u32 ppe_direct_ok;
+	tun_u32 ppe_direct_unavailable;
+	tun_u32 ppe_direct_tx_timeout;
+	tun_u32 linux_direct_fallback;
 
 	/* +0x080: Control header (written by Linux kernel with seqlock cfg_seq) */
 	tun_u32 cfg_seq;          /* Odd = kernel updating, Even = ready */

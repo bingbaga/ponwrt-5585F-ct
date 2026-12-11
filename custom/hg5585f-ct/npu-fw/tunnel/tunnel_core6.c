@@ -552,6 +552,8 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 		uint32_t burst = 0U;
 		uint32_t b_tx = 0U, b_dec_vx = 0U, b_dec_gt = 0U, b_dec_gre = 0U, b_dec_ip = 0U;
 		uint32_t b_enc = 0U, b_cdm = 0U, b_drop = 0U, b_rxb = 0U, b_txb = 0U;
+		uint32_t b_ppe_direct = 0U, b_ppe_unavailable = 0U;
+		uint32_t b_linux_direct = 0U;
 		uint32_t b_rx_tun = 0xFFU, b_rx_tp = 0U, b_rx_tb = 0U;
 		uint32_t b_tx_tun = 0xFFU, b_tx_tp = 0U, b_tx_tb = 0U;
 		int do_fallback = (lt.ctrl_flags & TUN3_F_CDM_FALLBACK) ? 1 : 0;
@@ -569,7 +571,7 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 			uint32_t rx_slot_base = pkt_phys & ~(TUN3_BUF_STRIDE - 1U);
 			uint32_t refill_base = rx_slot_base;
 			uint32_t tx_phys = 0U, tx_len = 0U, tx_msg0 = 0U, tx_msg1 = 0U;
-			int matched = 0;
+			int matched = 0, tx_is_ppe_direct = 0;
 
 			b_rxb += len;
 
@@ -584,7 +586,7 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 					uint32_t total_len = get_be16(pkt + 16U);
 
 				/*
-				 * ABI v7: exact-flow memoization in Core-local memory.
+				 * ABI v8: PPe direct handoff with exact-flow memoization.
 				 * The cache is only a hint; cfg_seq and rule-prefix epochs
 				 * decide whether an entry can execute.
 				 */
@@ -667,12 +669,53 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 									shm->flow_cache_evictions++;
 								shm->flow_cache_inserts++;
 							}
-							if (action_id == TUN3_POLICY_ACTION_DIRECT)
+							if (action_id == TUN3_POLICY_ACTION_DIRECT) {
+								uint32_t direct_mode =
+									TUN3_POLICY_DIRECT_AUTO_PPE;
+								uint32_t effective_flags;
+
+								if (rule_idx < lt.policy_rule_count)
+									direct_mode =
+										lt.policy_rules[rule_idx].direct_mode;
+								effective_flags =
+									tun3_policy_effective_direct_flags(
+										direct_mode, lt.ctrl_flags);
+								if (effective_flags & TUN3_POLICY_ACTION_PPE_LOOKUP) {
+									const struct tun3_policy_action *ppe_action =
+										&lt.policy_actions[0];
+
+									if (lt.policy_action_count <= 0U ||
+									    (ppe_action->flags &
+									     (TUN3_POLICY_ACTION_VALID |
+									      TUN3_POLICY_ACTION_PPE_LOOKUP)) !=
+									    (TUN3_POLICY_ACTION_VALID |
+									     TUN3_POLICY_ACTION_PPE_LOOKUP)) {
+										b_ppe_unavailable++;
+										b_linux_direct++;
+										goto cdm_fallback;
+									}
+									tx_phys = pkt_phys;
+									tx_len = len;
+									tx_msg0 = ppe_action->tx_msg0;
+									tx_msg1 = ppe_action->tx_msg1;
+									tx_is_ppe_direct = 1;
+									if (rule_idx < lt.policy_rule_count) {
+										shm->policies[rule_idx].rx_pkts++;
+										shm->policies[rule_idx].tx_pkts++;
+										add64(&shm->policies[rule_idx].rx_bytes_lo,
+										      &shm->policies[rule_idx].rx_bytes_hi, len);
+										add64(&shm->policies[rule_idx].tx_bytes_lo,
+										      &shm->policies[rule_idx].tx_bytes_hi, len);
+									}
+									matched = 1;
+								} else {
+									b_linux_direct++;
+									goto cdm_fallback;
+								}
+							} else if (action_id >= lt.policy_action_count ||
+								   rule_idx >= lt.policy_rule_count) {
 								goto cdm_fallback;
-							if (action_id >= lt.policy_action_count ||
-							    rule_idx >= lt.policy_rule_count)
-								goto cdm_fallback;
-							{
+							} else {
 								const struct tun3_policy_rule *policy_rule =
 									&lt.policy_rules[rule_idx];
 								const struct tun3_policy_action *action =
@@ -968,6 +1011,8 @@ cdm_fallback:
 					while (!(td->ctrl & QDMA_DESC_DONE)) {
 						if ((uint32_t)(read_mcycle() - wt0) > 8800000U) {
 							shm->tx_err++;
+								if (tx_is_ppe_direct)
+									shm->ppe_direct_tx_timeout++;
 							ok = 0;
 							break;
 						}
@@ -989,6 +1034,8 @@ cdm_fallback:
 				td->ctrl = tx_len & 0xFFFFU;
 
 				tx_idx = next_tx;
+					if (tx_is_ppe_direct)
+						b_ppe_direct++;
 				b_tx++;
 				b_txb += tx_len;
 			}
@@ -1030,6 +1077,11 @@ do_refill:
 		if (b_dec_ip)  shm->decap_ipip += b_dec_ip;
 		if (b_enc)     shm->encap_ok += b_enc;
 		if (b_cdm)     shm->cdm_fallback += b_cdm;
+			if (b_ppe_direct) shm->ppe_direct_ok += b_ppe_direct;
+			if (b_ppe_unavailable)
+				shm->ppe_direct_unavailable += b_ppe_unavailable;
+			if (b_linux_direct)
+				shm->linux_direct_fallback += b_linux_direct;
 		if (b_rx_tp) {
 			shm->tunnels[b_rx_tun].rx_pkts += b_rx_tp;
 			add64(&shm->tunnels[b_rx_tun].rx_bytes_lo,
