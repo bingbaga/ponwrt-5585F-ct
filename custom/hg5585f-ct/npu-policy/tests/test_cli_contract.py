@@ -21,6 +21,8 @@ class CliContractTest(unittest.TestCase):
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.config = self.root / "npu_policy"
+        self.uci_show = self.root / "uci-show.txt"
+        self.nft_dump = self.root / "nft.conf"
         self.log = self.root / "calls.log"
         self.config.write_text(textwrap.dedent("""
             config policy 'main'
@@ -38,26 +40,34 @@ class CliContractTest(unittest.TestCase):
         """))
         self._write_stub("uci", r"""
             #!/bin/sh
+            case "$*" in
+                *" show npu_policy")
+                    if [ -f "$NPU_TEST_UCI_SHOW" ]; then
+                        cat "$NPU_TEST_UCI_SHOW"
+                        exit 0
+                    fi
+                    ;;
+            esac
             for key do :; done
-            name=${key##*.}
-            value=$(awk -v name="$name" '
-                $1 == "option" {
-                    option_name=$2
-                    gsub(/^\x27|\x27$/, "", option_name)
-                    if (option_name != name)
-                        next
-                    value=$3
-                    gsub(/^\x27|\x27$/, "", value)
-                    print value
-                    exit
-                }
-            ' "$NPU_POLICY_CONFIG")
-            [ -n "$value" ] || exit 1
-            echo "$value"
+            wanted=${key##*.}
+            while read -r kind name value rest; do
+                [ "$kind" = option ] || continue
+                name=${name#\'}
+                name=${name%\'}
+                [ "$name" = "$wanted" ] || continue
+                value=${value#\'}
+                value=${value%\'}
+                echo "$value"
+                exit 0
+            done < "$NPU_POLICY_CONFIG"
+            exit 1
         """)
         self._write_stub("nft", """
             #!/bin/sh
             printf 'nft %s\n' "$*" >> "$NPU_TEST_LOG"
+            if [ "$1" = -f ] && [ -n "$NPU_TEST_NFT_DUMP" ]; then
+                cp "$2" "$NPU_TEST_NFT_DUMP"
+            fi
         """)
         self._write_stub("ip", """
             #!/bin/sh
@@ -84,6 +94,8 @@ class CliContractTest(unittest.TestCase):
             "NPU_POLICY_CONFIG": str(self.config),
             "NPU_NETLINK": str(self.bin / "npu-policy-netlink"),
             "NPU_TEST_LOG": str(self.log),
+            "NPU_TEST_UCI_SHOW": str(self.uci_show),
+            "NPU_TEST_NFT_DUMP": str(self.nft_dump),
             "NPU_POLICY_STATE": str(self.root / "state"),
         })
         if extra_env:
@@ -127,6 +139,106 @@ class CliContractTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         calls = self.log.read_text() if self.log.exists() else ""
         self.assertNotIn("netlink set", calls)
+
+
+class OrderedPolicyCliTest(CliContractTest):
+    def _set_ordered_config(self, first_action="route", include_device=True):
+        device = "br-lan" if include_device else ""
+        self.uci_show.write_text(textwrap.dedent(f"""
+            npu_policy.settings=settings
+            npu_policy.settings.enabled='1'
+            npu_policy.settings.npu_capture='192.168.0.0/16'
+            npu_policy.lan_clients=address_list
+            npu_policy.lan_clients.name='LAN Clients'
+            npu_policy.lan_clients.entry='192.168.99.0/24'
+            npu_policy.lan_clients.entry='192.168.100.0/24'
+            npu_policy.targets=address_list
+            npu_policy.targets.name='Targets'
+            npu_policy.targets.entry='192.168.199.0/24'
+            npu_policy.targets.entry='192.168.200.0/24'
+            npu_policy.side_router=policy_route
+            npu_policy.side_router.name='Side Router'
+            npu_policy.side_router.mark='0x100'
+            npu_policy.side_router.table='100'
+            npu_policy.side_router.gateway='192.168.99.254'
+            npu_policy.side_router.device='{device}'
+            npu_policy.rule_1=rule
+            npu_policy.rule_1.enabled='1'
+            npu_policy.rule_1.name='First rule'
+            npu_policy.rule_1.ingress='br-lan'
+            npu_policy.rule_1.src_list='lan_clients'
+            npu_policy.rule_1.src_invert='0'
+            npu_policy.rule_1.dst_list='targets'
+            npu_policy.rule_1.dst_invert='1'
+            npu_policy.rule_1.protocol='udp'
+            npu_policy.rule_1.dport_min='20000'
+            npu_policy.rule_1.dport_max='30000'
+            npu_policy.rule_1.action='{first_action}'
+            npu_policy.rule_1.route='side_router'
+            npu_policy.rule_1.npu_capture='192.168.192.0/18'
+            npu_policy.rule_1.dec_ttl='1'
+            npu_policy.rule_2=rule
+            npu_policy.rule_2.enabled='1'
+            npu_policy.rule_2.name='Second rule'
+            npu_policy.rule_2.ingress='br-lan'
+            npu_policy.rule_2.src_list='lan_clients'
+            npu_policy.rule_2.dst_list='targets'
+            npu_policy.rule_2.protocol='any'
+            npu_policy.rule_2.dport_min='0'
+            npu_policy.rule_2.dport_max='65535'
+            npu_policy.rule_2.action='route'
+            npu_policy.rule_2.route='side_router'
+            npu_policy.rule_2.npu_capture='192.168.192.0/18'
+        """).lstrip())
+
+    def test_ordered_rules_compile_in_list_not_in_and_optional_device(self):
+        self._set_ordered_config(first_action="direct", include_device=False)
+        result = self._run("apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        generated = self.nft_dump.read_text()
+        self.assertIn('ip saddr { 192.168.99.0/24, 192.168.100.0/24 }', generated)
+        self.assertIn('ip daddr != { 192.168.199.0/24, 192.168.200.0/24 }', generated)
+        self.assertLess(generated.index("First rule"), generated.index("Second rule"))
+        calls = self.log.read_text()
+        self.assertIn(
+            "ip route replace default via 192.168.99.254 table 100", calls
+        )
+        self.assertNotIn("dev '' table 100", calls)
+
+    def test_direct_first_rule_disables_npu(self):
+        self._set_ordered_config(first_action="direct")
+        result = self._run("apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.log.read_text()
+        self.assertIn("netlink clear", calls)
+        self.assertNotIn("netlink set", calls)
+
+    def test_route_first_rule_uploads_flattened_lists(self):
+        self._set_ordered_config(first_action="route")
+        result = self._run("apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.log.read_text()
+        self.assertIn("netlink set", calls)
+        self.assertIn(
+            "--src-prefixes 192.168.99.0/24,192.168.100.0/24", calls
+        )
+        self.assertIn("--dst-prefixes 192.168.199.0/24,192.168.200.0/24", calls)
+        self.assertIn("--dst-invert 1", calls)
+        self.assertIn("--capture-cidr 192.168.192.0/18", calls)
+
+    def test_duplicate_policy_route_mark_is_rejected(self):
+        self._set_ordered_config(first_action="route")
+        show = self.uci_show.read_text() + textwrap.dedent("""
+            npu_policy.backup=policy_route
+            npu_policy.backup.name='Backup'
+            npu_policy.backup.mark='0x100'
+            npu_policy.backup.table='101'
+            npu_policy.backup.gateway='192.168.99.253'
+        """)
+        self.uci_show.write_text(show)
+        result = self._run("apply")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("duplicate policy-route mark", result.stderr)
 
     def test_any_protocol_rejects_destination_port_filter(self):
         self.config.write_text(self.config.read_text().replace(
