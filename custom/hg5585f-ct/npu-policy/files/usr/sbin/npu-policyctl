@@ -5,11 +5,14 @@ CONFIG_FILE=${NPU_POLICY_CONFIG:-/etc/config/npu_policy}
 CONFIG_DIR=${CONFIG_FILE%/*}
 NETLINK=${NPU_NETLINK:-/usr/sbin/npu-policy-netlink}
 STATE_DIR=${NPU_POLICY_STATE:-/var/run/npu-policy}
+LIST_DIR=${NPU_POLICY_LIST_DIR:-/etc/npu-policy/lists}
 FALLBACK_FILE="$STATE_DIR/npu_policy.nft"
 UCI_SHOW_FILE="$STATE_DIR/uci.show"
 ROUTE_STATE_FILE="$STATE_DIR/routes.state"
 ROUTE_STATE_NEW="$STATE_DIR/routes.new"
 NPU_ARGS_FILE="$STATE_DIR/npu.args"
+SRC_PREFIXES_FILE="$STATE_DIR/src.prefixes"
+DST_PREFIXES_FILE="$STATE_DIR/dst.prefixes"
 RULE_BASE_PRIORITY=100
 
 uci_get() {
@@ -125,15 +128,112 @@ cidr_contains() {
 		}'
 }
 
-list_entries() {
-	show_get "$1" entry | while IFS= read -r entry; do
-		[ -n "$entry" ] || continue
-		split_cidr "$entry" >/dev/null || {
-			echo "npu-policy: invalid CIDR in list $1: $entry" >&2
-			exit 1
+cidr_file_contained() {
+	capture=$1
+	file=$2
+	awk -v capture="$capture" '
+		function addr(s, a) {
+			split(s, a, ".")
+			return a[1] * 16777216 + a[2] * 65536 + a[3] * 256 + a[4]
 		}
-		printf '%s\n' "$entry"
-	done
+		BEGIN {
+			split(capture, c, "/")
+			cplen = c[2] + 0
+			csize = 2 ^ (32 - cplen)
+			cstart = int(addr(c[1]) / csize) * csize
+			cend = cstart + csize - 1
+		}
+		{
+			split($0, p, "/")
+			plen = p[2] + 0
+			size = 2 ^ (32 - plen)
+			start = int(addr(p[1]) / size) * size
+			if (plen < cplen || start < cstart || start + size - 1 > cend)
+				failed = 1
+		}
+		END { exit failed }
+	' "$file"
+}
+
+list_source_file() {
+	value=$(show_get "$1" source_file)
+	[ -n "$value" ] || return 0
+	case "$value" in
+		"$LIST_DIR"/*) suffix=${value#"$LIST_DIR"/} ;;
+		*) echo "npu-policy: list file must be below $LIST_DIR: $value" >&2; return 1 ;;
+	esac
+	case "$suffix" in
+		''|*/*|*..*) echo "npu-policy: invalid list filename: $value" >&2; return 1 ;;
+	esac
+	[ -f "$value" ] || { echo "npu-policy: list file not found: $value" >&2; return 1; }
+	printf '%s\n' "$value"
+}
+
+list_entries() {
+	section=$1
+	work="$STATE_DIR/list.entries.$$"
+	: > "$work"
+	if ! show_get "$section" entry | awk -v section="$section" '
+		function valid(value, parts, octets) {
+			if (split(value, parts, "/") != 2 ||
+			    parts[2] !~ /^[0-9]+$/ || parts[2] + 0 > 32)
+				return 0;
+			if (split(parts[1], octets, ".") != 4)
+				return 0;
+			for (i = 1; i <= 4; i++)
+				if (octets[i] !~ /^[0-9]+$/ || octets[i] + 0 > 255)
+					return 0;
+			return 1;
+		}
+		{
+			gsub(/\r/, "")
+			if (!length($0) || index($0, ":"))
+				next;
+			if (!valid($0)) {
+				print "npu-policy: invalid IPv4 CIDR in list " section ": " $0 > "/dev/stderr"
+				failed = 1
+				next
+			}
+			print
+		}
+		END { exit failed }
+	' > "$work"; then
+		return 1
+	fi
+	file=$(list_source_file "$section") || return 1
+	if [ -n "$file" ]; then
+		if ! awk '
+			function valid(value, parts, octets) {
+				if (split(value, parts, "/") != 2 ||
+				    parts[2] !~ /^[0-9]+$/ || parts[2] + 0 > 32)
+					return 0;
+				if (split(parts[1], octets, ".") != 4)
+					return 0;
+				for (i = 1; i <= 4; i++)
+					if (octets[i] !~ /^[0-9]+$/ || octets[i] + 0 > 255)
+						return 0;
+				return 1;
+			}
+			{
+				sub(/#.*/, "")
+				gsub(/\r/, "")
+				gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+				if (!length($0) || index($0, ":"))
+					next;
+				if (!valid($0)) {
+					print "npu-policy: invalid IPv4 CIDR in imported list: " $0 > "/dev/stderr"
+					failed = 1
+					next
+				}
+				print
+			}
+			END { exit failed }
+		' "$file" >> "$work"; then
+			return 1
+		fi
+	fi
+	cat "$work"
+	rm -f "$work"
 }
 
 join_list() {
@@ -141,13 +241,14 @@ join_list() {
 	joined=''
 	sep=''
 	count=0
+	entries_file="$STATE_DIR/list.join.$$"
+	list_entries "$section" > "$entries_file" || return 1
 	while IFS= read -r entry; do
 		joined="$joined$sep$entry"
 		sep=', '
 		count=$((count + 1))
-	done <<EOF
-$(list_entries "$section")
-EOF
+	done < "$entries_file"
+	rm -f "$entries_file"
 	MATCH_LIST_COUNT=$count
 	MATCH_LIST_JOINED=$joined
 }
@@ -351,8 +452,6 @@ compile_rules() {
 compile_npu_candidate() {
 	[ "$FIRST_RULE_SEEN" = 1 ] || return 0
 	[ "$FIRST_RULE_ACTION" = route ] || return 0
-	[ "$FIRST_RULE_SRC_COUNT" -le 64 ] || return 0
-	[ "$FIRST_RULE_DST_COUNT" -le 64 ] || return 0
 	is_section_type "$FIRST_RULE_ROUTE" policy_route || return 0
 	gateway=$(show_get "$FIRST_RULE_ROUTE" gateway)
 	egress=$(show_get "$FIRST_RULE_ROUTE" device)
@@ -361,37 +460,24 @@ compile_npu_candidate() {
 	valid_ifname "$egress" || return 0
 	valid_ipv4 "$gateway" || return 0
 	split_cidr "$FIRST_RULE_CAPTURE" >/dev/null || return 0
-	if [ -n "$FIRST_RULE_DST_LIST" ]; then
-		while IFS= read -r prefix; do
-			cidr_contains "$FIRST_RULE_CAPTURE" "$prefix" || return 0
-		done <<EOF
-$(list_entries "$FIRST_RULE_DST_LIST")
-EOF
-	fi
-	src_join=''
-	sep=''
+	: > "$SRC_PREFIXES_FILE"
+	: > "$DST_PREFIXES_FILE"
 	if [ -n "$FIRST_RULE_SRC_LIST" ]; then
-		while IFS= read -r prefix; do
-			src_join="$src_join$sep$prefix"
-			sep=','
-		done <<EOF
-$(list_entries "$FIRST_RULE_SRC_LIST")
-EOF
+		list_entries "$FIRST_RULE_SRC_LIST" > "$SRC_PREFIXES_FILE" || return 1
+		[ -s "$SRC_PREFIXES_FILE" ] || return 0
 	fi
-	dst_join=''
-	sep=''
 	if [ -n "$FIRST_RULE_DST_LIST" ]; then
-		while IFS= read -r prefix; do
-			dst_join="$dst_join$sep$prefix"
-			sep=','
-		done <<EOF
-$(list_entries "$FIRST_RULE_DST_LIST")
-EOF
+		list_entries "$FIRST_RULE_DST_LIST" > "$DST_PREFIXES_FILE" || return 1
+		[ -s "$DST_PREFIXES_FILE" ] || return 0
+		cidr_file_contained "$FIRST_RULE_CAPTURE" "$DST_PREFIXES_FILE" || {
+			echo "npu-policy: NPU capture does not contain the destination list" >&2
+			return 0
+		}
 	fi
 	mark_num=$((mark))
 	args="set --ingress $FIRST_RULE_INGRESS --egress $egress --src-ip ${FIRST_RULE_CAPTURE%/*} --src-plen ${FIRST_RULE_CAPTURE#*/} --dst-ip ${FIRST_RULE_CAPTURE%/*} --dst-plen ${FIRST_RULE_CAPTURE#*/} --next-hop $gateway --mark $mark_num --dport-min $FIRST_RULE_DPORT_MIN --dport-max $FIRST_RULE_DPORT_MAX --capture-cidr $FIRST_RULE_CAPTURE"
-	[ -n "$src_join" ] && args="$args --src-prefixes $src_join"
-	[ -n "$dst_join" ] && args="$args --dst-prefixes $dst_join"
+	[ -n "$FIRST_RULE_SRC_LIST" ] && args="$args --src-list-file $SRC_PREFIXES_FILE"
+	[ -n "$FIRST_RULE_DST_LIST" ] && args="$args --dst-list-file $DST_PREFIXES_FILE"
 	[ "$FIRST_RULE_SRC_INVERT" = 1 ] && args="$args --src-invert 1"
 	[ "$FIRST_RULE_DST_INVERT" = 1 ] && args="$args --dst-invert 1"
 	[ "$FIRST_RULE_PROTO" != 0 ] && args="$args --protocol $FIRST_RULE_PROTO"

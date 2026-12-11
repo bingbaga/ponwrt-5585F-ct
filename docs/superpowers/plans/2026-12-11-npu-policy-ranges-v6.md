@@ -93,11 +93,11 @@
 - Consumes: UCI manual `entry` values and validated imported file paths.
 - Produces: normalized list files for netlink and complete nftables sets for fallback.
 
-- [ ] **Step 1: Add failing tests** for imported CN-like files, IPv6 skipping, malformed IPv4 rejection, >64 eligibility, file-backed netlink arguments, and nft fallback.
-- [ ] **Step 2: Run focused tests and confirm the 64-item gate fails them.**
-- [ ] **Step 3: Implement one-pass list validation/file handling and remove the 64-item gate.**
-- [ ] **Step 4: Run shell plus full tests; require pass.**
-- [ ] **Step 5: Commit.**
+- [x] **Step 1: Add failing tests** for imported CN-like files, IPv6 skipping, malformed IPv4 rejection, >64 eligibility, file-backed netlink arguments, and nft fallback.
+- [x] **Step 2: Run focused tests and confirm the 64-item gate fails them.**
+- [x] **Step 3: Implement one-pass list validation/file handling and remove the 64-item gate.**
+- [x] **Step 4: Run shell plus full tests; require pass.**
+- [x] **Step 5: Commit.**
 
 ### Task 5: LuCI import, ACL, status, and package layout
 

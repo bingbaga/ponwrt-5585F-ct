@@ -14,6 +14,8 @@ config address_list 'lan_clients'
 config address_list 'targets'
 	option name 'Targets'
 	list entry '192.168.199.0/24'
+	# LuCI FileUpload 可写入此选项；path 必须位于 /etc/npu-policy/lists
+	option source_file '/etc/npu-policy/lists/cn-ipv4.txt'
 
 config policy_route 'side_router'
 	option name 'Side Router'
@@ -51,12 +53,16 @@ config rule 'rule_1'
 当前只允许第一条启用的 `route` 规则下沉 Core 6。以下情况自动留在 nftables：
 
 - 第一条启用规则是 `direct`；
-- source/destination 列表超过 64 个 IPv4 CIDR；
+- 单个 source/destination 列表合并后超过 4,096 个区间，或两个列表合计超过 6,144 个区间；
 - policy route 没有指定 `device`，或 ARP/端口暂时无法解析；
 - `npu_capture` 缺失，或不能满足目标列表的条件；
 - 报文未命中、分片、非首片、Wi-Fi、非 IPv4 或协议范围受支持性不足。
 
-同一规则里的多个 IPv4 前缀被压成固定数组。Core 6 在共享内存的本地副本上执行成员判断；`in` 在首个命中时返回，`not in` 需要完整扫描以确认不存在。最多 64 项，且不调用 Linux、nft、UCI 或用户态。
+同一规则里的多个 IPv4 CIDR 在保存时合并成有序、互不重叠的连续区间，并按 `/8` 边界拆分。每个方向带一张 2-bit `/16` 状态表和 257 项以内的 `/8` 索引。Core 6 先查 `/16` 状态：`none`/`all` 一次判断，只有 `mixed` 才在该 `/8` 桶内二分。`not in` 直接对精确成员结果取反，不生成反集。
+
+Core 6 在共享内存的 range pool 上查询，不把大型数组复制到 RV32 栈。逐包查询由 `cfg_seq` 前后校验保护；控制面更新期间自动回注 Linux。大型导入文件只接受 IPv4，每行一个 CIDR；空行、`#` 注释和 IPv6 行会被忽略，非法 IPv4 行会拒绝整个 reload。
+
+完整 IPv4 的 `not in CN` 需要 `npu_capture '0.0.0.0/0'`。仅排除 CN 会把私网、回环、链路本地、组播和本机地址也送入旁路由，因此逻辑排除列表应同时包含 CN 与这些保留网段。
 
 NPU 命中时不会产生可被 Linux 观察的 `skb->mark`；它直接执行 route 所解析出的 L2/TX31 动作。nftables 的 `notrack + meta mark set` 和 `ip rule/table` 始终保留给回注及不支持路径。
 
