@@ -41,6 +41,11 @@ struct cidr {
 	uint8_t prefix;
 };
 
+struct prefix_list {
+	struct airoha_npu_policy_prefix item[AIROHA_NPU_POLICY_MAX_PREFIXES];
+	size_t count;
+};
+
 static int parse_cidr(const char *text, struct cidr *cidr)
 {
 	char buffer[INET_ADDRSTRLEN + 4];
@@ -67,6 +72,44 @@ static int parse_cidr(const char *text, struct cidr *cidr)
 	snprintf(cidr->address, sizeof(cidr->address), "%.15s", buffer);
 	cidr->prefix = prefix;
 	return 0;
+}
+
+static int parse_prefix_list(const char *text, struct prefix_list *list)
+{
+	char *copy, *token, *saveptr = NULL;
+	int err = -EINVAL;
+	size_t length;
+
+	memset(list, 0, sizeof(*list));
+	if (!text)
+		return 0;
+	length = strlen(text);
+	if (!length || length > 2048)
+		return -EINVAL;
+	copy = malloc(length + 1);
+	if (!copy)
+		return -ENOMEM;
+	memcpy(copy, text, length + 1);
+	for (token = strtok_r(copy, ",", &saveptr); token;
+	     token = strtok_r(NULL, ",", &saveptr)) {
+		struct airoha_npu_policy_prefix *entry;
+		struct in_addr address;
+		struct cidr cidr;
+		uint32_t mask;
+
+		if (list->count >= AIROHA_NPU_POLICY_MAX_PREFIXES ||
+		    parse_cidr(token, &cidr) ||
+		    inet_pton(AF_INET, cidr.address, &address) != 1)
+			goto out;
+		mask = cidr.prefix ? UINT32_MAX << (32 - cidr.prefix) : 0;
+		entry = &list->item[list->count++];
+		entry->network = ntohl(address.s_addr) & mask;
+		entry->mask = mask;
+	}
+	err = list->count ? 0 : -EINVAL;
+out:
+	free(copy);
+	return err;
 }
 
 static struct nlattr *put_attr(struct request *request, uint16_t type,
@@ -106,6 +149,15 @@ static int put_u16(struct request *request, uint16_t type, uint16_t value)
 static int put_u32(struct request *request, uint16_t type, uint32_t value)
 {
 	return put_attr(request, type, &value, sizeof(value)) ? 0 : -EMSGSIZE;
+}
+
+static int put_prefix_list(struct request *request, uint16_t type,
+			   const struct prefix_list *list)
+{
+	if (!list->count)
+		return 0;
+	return put_attr(request, type, list->item,
+			list->count * sizeof(list->item[0])) ? 0 : -EMSGSIZE;
 }
 
 static void request_init(struct request *request, uint16_t command)
@@ -247,10 +299,13 @@ static int set_policy(int fd, int family, int argc, char **argv)
 	const char *ingress = NULL, *egress = NULL, *source = NULL;
 	const char *src_plen = NULL, *dst_plen = NULL;
 	const char *destination = NULL, *next_hop = NULL, *mark_text = NULL;
+	const char *src_prefixes_text = NULL, *dst_prefixes_text = NULL;
+	const char *capture_text = NULL;
 	uint16_t dport_min = 0, dport_max = 65535;
-	uint8_t protocol = 0;
+	uint8_t protocol = 0, src_invert = 0, dst_invert = 0;
 	int dec_ttl = 1;
-	struct cidr src, dst;
+	struct cidr src, dst, capture;
+	struct prefix_list src_prefixes, dst_prefixes;
 	struct request request;
 	unsigned long mark, tmp;
 	char *end;
@@ -270,6 +325,11 @@ static int set_policy(int fd, int family, int argc, char **argv)
 		{ "dport-max", required_argument, NULL, 'u' },
 		{ "mark", required_argument, NULL, 'm' },
 		{ "no-dec-ttl", no_argument, NULL, 'T' },
+		{ "src-prefixes", required_argument, NULL, 1000 },
+		{ "dst-prefixes", required_argument, NULL, 1001 },
+		{ "src-invert", required_argument, NULL, 1002 },
+		{ "dst-invert", required_argument, NULL, 1003 },
+		{ "capture-cidr", required_argument, NULL, 1004 },
 		{ NULL, 0, NULL, 0 },
 	};
 	char source_cidr[INET_ADDRSTRLEN + 4] = {};
@@ -305,20 +365,46 @@ static int set_policy(int fd, int family, int argc, char **argv)
 			break;
 		case 'm': mark_text = optarg; break;
 		case 'T': dec_ttl = 0; break;
+		case 1000: src_prefixes_text = optarg; break;
+		case 1001: dst_prefixes_text = optarg; break;
+		case 1002:
+			tmp = strtoul(optarg, &end, 0);
+			if (*end || tmp > 1)
+				return -EINVAL;
+			src_invert = (uint8_t)tmp;
+			break;
+		case 1003:
+			tmp = strtoul(optarg, &end, 0);
+			if (*end || tmp > 1)
+				return -EINVAL;
+			dst_invert = (uint8_t)tmp;
+			break;
+		case 1004: capture_text = optarg; break;
 		default: return -EINVAL;
 		}
 	}
-	if (!ingress || !egress || !source || !src_plen ||
-	    !destination || !dst_plen ||
+	if (capture_text) {
+		snprintf(source_cidr, sizeof(source_cidr), "%s", capture_text);
+		snprintf(destination_cidr, sizeof(destination_cidr), "%s", capture_text);
+	} else {
+		if (!source || !src_plen || !destination || !dst_plen)
+			return -EINVAL;
+		snprintf(source_cidr, sizeof(source_cidr), "%s/%s", source ? source : "",
+			 src_plen ? src_plen : "");
+		snprintf(destination_cidr, sizeof(destination_cidr), "%s/%s",
+			 destination ? destination : "", dst_plen ? dst_plen : "");
+	}
+	if (!ingress || !egress || !source_cidr[0] || !destination_cidr[0] ||
 	    !next_hop || !mark_text || dport_min > dport_max)
 		return -EINVAL;
-	snprintf(source_cidr, sizeof(source_cidr), "%s/%s", source, src_plen);
-	snprintf(destination_cidr, sizeof(destination_cidr), "%s/%s",
-		 destination, dst_plen);
 	mark = strtoul(mark_text, &end, 0);
 	if (*end || !mark || mark > UINT32_MAX)
 		return -EINVAL;
-	if (parse_cidr(source_cidr, &src) || parse_cidr(destination_cidr, &dst))
+	if (parse_cidr(source_cidr, &src) || parse_cidr(destination_cidr, &dst) ||
+	    parse_prefix_list(src_prefixes_text, &src_prefixes) ||
+	    parse_prefix_list(dst_prefixes_text, &dst_prefixes))
+		return -EINVAL;
+	if (capture_text && parse_cidr(capture_text, &capture))
 		return -EINVAL;
 
 	request_init(&request, AIROHA_NPU_POLICY_CMD_SET);
@@ -339,6 +425,19 @@ static int set_policy(int fd, int family, int argc, char **argv)
 	if (!dec_ttl &&
 	    (err = put_u8(&request, AIROHA_NPU_POLICY_A_DEC_TTL, 0)))
 		return err;
+	if ((err = put_prefix_list(&request, AIROHA_NPU_POLICY_A_SRC_PREFIXES,
+				   &src_prefixes)) ||
+	    (err = put_prefix_list(&request, AIROHA_NPU_POLICY_A_DST_PREFIXES,
+				   &dst_prefixes)) ||
+	    (err = put_u8(&request, AIROHA_NPU_POLICY_A_SRC_INVERT, src_invert)) ||
+	    (err = put_u8(&request, AIROHA_NPU_POLICY_A_DST_INVERT, dst_invert)))
+		return err;
+	if (capture_text) {
+		snprintf(source_cidr, sizeof(source_cidr), "%s", capture_text);
+		if ((err = put_string(&request, AIROHA_NPU_POLICY_A_CAPTURE,
+				      source_cidr)))
+			return err;
+	}
 	return send_policy(fd, family, &request);
 }
 
@@ -449,6 +548,36 @@ static int self_test(void)
 	return 0;
 }
 
+static int prefix_self_test(void)
+{
+	char text[2048];
+	char item[32];
+	struct prefix_list list;
+	size_t offset = 0;
+	int i;
+
+	for (i = 0; i < AIROHA_NPU_POLICY_MAX_PREFIXES; i++) {
+		int length = snprintf(item, sizeof(item), "%s10.0.%d.%d/32",
+				      i ? "," : "", i / 254, i % 254 + 1);
+
+		if (length <= 0 || offset + length >= sizeof(text))
+			return 1;
+		memcpy(text + offset, item, length + 1);
+		offset += length;
+	}
+	if (parse_prefix_list(text, &list) ||
+	    list.count != AIROHA_NPU_POLICY_MAX_PREFIXES)
+		return 1;
+	if (offset + strlen(",10.1.0.1/32") >= sizeof(text))
+		return 1;
+	strcat(text, ",10.1.0.1/32");
+	if (!parse_prefix_list(text, &list))
+		return 1;
+	if (!parse_prefix_list("10.0.0.1/33", &list))
+		return 1;
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	int fd, family, err;
@@ -456,6 +585,13 @@ int main(int argc, char **argv)
 	if (argc == 2 && !strcmp(argv[1], "self-test")) {
 		if (self_test()) {
 			fprintf(stderr, "self-test failed\n");
+			return 1;
+		}
+		return 0;
+	}
+	if (argc == 2 && !strcmp(argv[1], "prefix-self-test")) {
+		if (prefix_self_test()) {
+			fprintf(stderr, "prefix-self-test failed\n");
 			return 1;
 		}
 		return 0;

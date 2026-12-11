@@ -32,6 +32,25 @@ class NetlinkCliTest(unittest.TestCase):
             )
             subprocess.run([str(binary), "self-test"], check=True)
 
+    def test_prefix_list_self_test_passes(self):
+        with tempfile.TemporaryDirectory(
+            dir=os.environ.get("TMPDIR", "/data/tmp")
+        ) as output:
+            binary = pathlib.Path(output) / "npu-policy-netlink"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-I" + str(ROOT), str(SOURCE), "-o", str(binary),
+                ],
+                check=True,
+            )
+            result = subprocess.run(
+                [str(binary), "prefix-self-test"],
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
