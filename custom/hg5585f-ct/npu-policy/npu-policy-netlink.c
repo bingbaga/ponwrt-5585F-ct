@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include "npu_policy_abi.h"
@@ -318,12 +319,23 @@ static int open_netlink(void)
 		.nl_family = AF_NETLINK,
 		.nl_pid = 0,
 	};
+	struct timeval timeout = {
+		.tv_sec = 5,
+		.tv_usec = 0,
+	};
 	int fd;
 
 	fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_GENERIC);
 	if (fd < 0)
 		return -errno;
 	if (bind(fd, (struct sockaddr *)&address, sizeof(address)) < 0) {
+		int err = -errno;
+
+		close(fd);
+		return err;
+	}
+	if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout,
+		       sizeof(timeout)) < 0) {
 		int err = -errno;
 
 		close(fd);

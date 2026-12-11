@@ -130,8 +130,14 @@
 - Consumes: all prior changes and the current CN IPv4 snapshot.
 - Produces: the 2,807-range compile report, RV32/kernel/rootfs evidence, and final artifacts.
 
-- [ ] **Step 1: Add a failing large-fixture test with the current CN snapshot or an equivalent stored fixture.**
-- [ ] **Step 2: Make it pass without network access during tests.**
-- [ ] **Step 3: Run complete local tests, patch replay, kernel build, RV32 build, and package/image rebuild.**
-- [ ] **Step 4: Verify manifest, rootfs contents, hashes, and the absence/presence of firmware signing keys.**
-- [ ] **Step 5: Update review/ledger, download artifacts, and commit.**
+- [x] **Step 1: Add a failing large-fixture test with the current CN snapshot or an equivalent stored fixture.**
+- [x] **Step 2: Make it pass without network access during tests.**
+- [x] **Step 3: Run complete local tests, patch replay, kernel build, RV32 build, and package/image rebuild.**
+- [x] **Step 4: Verify manifest, rootfs contents, hashes, and the absence/presence of firmware signing keys.**
+- [x] **Step 5: Update review/ledger, download artifacts, and commit.**
+
+Final evidence: 38 tests pass; the CN fixture compiles to 2,807 ranges;
+CCS successfully applies 998-92/998-93 to a fresh Linux 6.18.60 tree and
+builds the packages and both images. The 7,040-byte RV32 firmware has only
+`.text` and no undefined symbols. Artifacts are under `output/npu-policy-v6/`.
+Firmware signing keys were absent during the build.

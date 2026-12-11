@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import os
 import pathlib
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -10,6 +11,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 POLICYCTL = ROOT / "files" / "usr" / "sbin" / "npu-policyctl"
+CN_FIXTURE = ROOT / "tests" / "fixtures" / "cn-2026-12-11.txt"
 
 
 class CliContractTest(unittest.TestCase):
@@ -233,6 +235,25 @@ class OrderedPolicyCliTest(CliContractTest):
             ["192.168.99.0/24", "192.168.100.0/24"],
         )
 
+    def test_destination_only_not_in_rule_uploads_only_destination_ranges(self):
+        self._set_ordered_config(first_action="route")
+        self.uci_show.write_text(self.uci_show.read_text().replace(
+            "npu_policy.rule_1.src_list='lan_clients'",
+            "npu_policy.rule_1.src_list=''",
+        ).replace(
+            "npu_policy.rule_1.npu_capture='192.168.192.0/18'",
+            "npu_policy.rule_1.npu_capture='0.0.0.0/0'",
+        ))
+        result = self._run("apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.log.read_text()
+        self.assertIn("netlink set", calls)
+        self.assertNotIn("--src-list-file", calls)
+        self.assertIn(
+            f"--dst-list-file {self.root}/state/dst.prefixes", calls
+        )
+        self.assertIn("--dst-invert 1", calls)
+
     def test_imported_large_list_skips_ipv6_and_uses_range_upload(self):
         self._set_ordered_config(first_action="route")
         list_dir = self.root / "lists"
@@ -277,6 +298,10 @@ class OrderedPolicyCliTest(CliContractTest):
         imported = list_dir / "bad.txt"
         imported.write_text("999.0.0.1/24\n")
         uci_show = self.uci_show.read_text().replace(
+            "npu_policy.targets.entry='192.168.199.0/24'\n", ""
+        ).replace(
+            "npu_policy.targets.entry='192.168.200.0/24'\n", ""
+        ).replace(
             "npu_policy.targets.name='Targets'\n",
             "npu_policy.targets.name='Targets'\n"
             f"npu_policy.targets.source_file='{imported}'\n",
@@ -286,6 +311,39 @@ class OrderedPolicyCliTest(CliContractTest):
         self.assertNotEqual(result.returncode, 0)
         calls = self.log.read_text() if self.log.exists() else ""
         self.assertNotIn("netlink set", calls)
+
+    def test_current_cn_fixture_compiles_both_paths(self):
+        self._set_ordered_config(first_action="route")
+        list_dir = self.root / "lists"
+        list_dir.mkdir()
+        imported = list_dir / "cn.txt"
+        shutil.copyfile(CN_FIXTURE, imported)
+        uci_show = self.uci_show.read_text().replace(
+            "npu_policy.targets.entry='192.168.199.0/24'\n", ""
+        ).replace(
+            "npu_policy.targets.entry='192.168.200.0/24'\n", ""
+        ).replace(
+            "npu_policy.targets.name='Targets'\n",
+            "npu_policy.targets.name='Targets'\n"
+            f"npu_policy.targets.source_file='{imported}'\n",
+        ).replace(
+            "npu_policy.rule_1.npu_capture='192.168.192.0/18'",
+            "npu_policy.rule_1.npu_capture='0.0.0.0/0'",
+        )
+        self.uci_show.write_text(uci_show)
+        result = self._run("apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        compiled = (self.root / "state/dst.prefixes").read_text().splitlines()
+        self.assertEqual(len(compiled), 4137)
+        self.assertNotIn("2a00:", "\n".join(compiled))
+        calls = self.log.read_text()
+        self.assertIn(
+            f"--dst-list-file {self.root}/state/dst.prefixes", calls
+        )
+        self.assertNotIn("--dst-prefixes", calls)
+        generated = self.nft_dump.read_text()
+        self.assertIn("1.1.8.0/24", generated)
+        self.assertNotIn("2a00:", generated)
 
     def test_duplicate_policy_route_mark_is_rejected(self):
         self._set_ordered_config(first_action="route")

@@ -14,6 +14,14 @@ FE IFC 已通过 `192.168.199.0/24` 正例和相邻 `192.168.198.0/24` 反例验
 - 在线权威 rule 50 已被此前的精确前缀试验证明可用；rule 40 被原厂规则占用。当前实现保留 rule 50 给 policy，Core 6 隧道规则使用 51..79。
 - Core 6 零拷贝隧道基线约为 1,251 cycles/packet；增加策略表查找后仍需单独压测，不能直接引用此前的隧道吞吐作为 mark 分流吞吐。
 
+## `not in CN` 的取反设计
+
+当前实现保留 CN 正集，只对一次精确成员查询取反。CN 快照的最小显式 IPv4 反集需要 9,412 个 prefix，而正集只要 2,807 个规范区间；生成反集既占更多 SHM，也要在每次导入后重新求补。
+
+查表先看 `/16` 状态：`none` 和 `all` 都不做区间搜索，覆盖 98.64% 的地址空间；只有 894 个 `mixed` `/16` 进入所属 `/8` 桶二分，中位 7 次、95% 分位 10 次比较。对取反规则，`none` 会直接接受，`all` 会直接拒绝，`mixed` 先精确查正集再取反，因此没有引入反集或逐 prefix 扫描。
+
+继续加 Bloom filter 会把哈希和误判带入约 1.36% 的 `mixed` 空间，当前收益理由不足。下一步若实机 profile 证明 `mixed` 是热点，可做一个稀疏 `mixed /16` 子索引，以额外 SHM 和发布复杂度换取更少二分；现有 `/8` 桶加 `/16` 状态已经是更稳妥的默认选择。
+
 ## 已发现并处理的死机 / 断网风险
 
 1. **已发生的启动 panic**：generic-netlink family 名原为 `airoha_npu_policy`，占 17 字节，超过 `GENL_NAMSIZ=16`（含 NUL）。严格 op 校验修复后，family 注册成功并进入 `genl_ctrl_event()`，触发 `CONFIG_FORTIFY_SOURCE` 的 `fortify_panic("strlen")`。现已改为 `airoha_policy`，并同时加入用户态 `_Static_assert` 和内核 `BUILD_BUG_ON`。
@@ -24,7 +32,9 @@ FE IFC 已通过 `192.168.199.0/24` 正例和相邻 `192.168.198.0/24` 反例验
 6. **回退路径不再被误删**：NPU 安装成功后仍保留 `notrack + meta mark set` 与 table 100 策略路由。核心回注、Wi-Fi、分片和未覆盖流量仍会得到真实 Linux mark。
 7. **capture netlink 协议曾会在运行时失效**：用户态发送完整 CIDR，内核却只按普通 IPv4 地址校验；同时原 containment 判断是把 FE IFC 参数与自身比较。现已让内核解析完整 CIDR，要求地址/前缀与 FE IFC 参数一致，并逐项验证目标列表是否全部被 capture 覆盖。
 8. **短包/非法 IPv4 头部误命中**：Core 6 现在先校验 IHL 和 IP total length；无法读取 TCP/UDP 目标端口时，带端口范围的条件不会被当成 `dport=0` 命中。
-9. **列表匹配顺序**：保存时按 prefix length 从长到短排序；`in` 在首个命中停止，`not in` 最多扫描固定 64 项。
+9. **大列表线性扫描已移除**：ABI v6 在保存时把 CIDR 合并为有序、互不重叠的区间，按 `/8` 切开，并在内核重新验证后生成 `/16` 2-bit 状态表和 `/8` 桶索引。`not in` 对精确成员结果取反，不生成反集；当前 CN 快照的 4,137 个 IPv4 CIDR 规范化为 2,807 个区间。
+10. **只在目标方向配置列表时的空洞已修复**：审计发现 source count 为 0、destination count 非 0 时，内核虽解析了目标区间却没有复制到共享池。现已补上目标区间复制，并增加 shell 回归测试和 patch 契约检查，覆盖典型 `daddr not in CN` 配置。
+11. **控制面等待有上界**：netlink 客户端增加 5 秒 `SO_RCVTIMEO`，异常内核状态返回错误给 reload，不再让 LuCI 保存流程无限等待。
 
 ## 仍存在但不能等同于系统死机的风险
 
@@ -46,7 +56,8 @@ FE IFC 已通过 `192.168.199.0/24` 正例和相邻 `192.168.198.0/24` 反例验
 | Linux `skb->mark` 快速路径传播 | 未实现；NPU 直发时 Linux 看不到该 packet/mark |
 | nftables 任意表达式、否定、ct mark、NAT、QoS | 未实现 |
 | 多规则 first-match、拖拽排序 | LuCI 已支持；控制面当前只把第一条可等价的 route 规则交给 NPU |
-| 固定地址列表 `in`/`not in` | 已实现；每条源/目标列表最多 64 个 IPv4 CIDR，匹配在 Core 6 内执行 |
+| 大规模地址列表 `in`/`not in` | ABI v6 已实现；每方向最多 4,096 个规范区间、总计 6,144 个，CN 当前占用 2,807 个 |
+| LuCI IPv4 CIDR 文件导入 | 已实现；文件位于 `/etc/npu-policy/lists`，IPv6 行忽略，畸形 IPv4 拒绝 reload |
 | 完全失败开放 | 已保留 nft route；Core/IFC 启动失败有回滚 |
 | 动态 ARP/egress 刷新 | 未完成，需要策略重载 |
 | 真实旁路由不对称转发压测 | 被设备不可达阻塞，尚未完成 |
@@ -130,12 +141,13 @@ uci commit npu_policy
 
 ## 当前构建验证
 
-- `python3 -m unittest discover -v custom/hg5585f-ct/npu-policy/tests`：27/27 通过。
+- `python3 -m unittest discover -v custom/hg5585f-ct/npu-policy/tests`：38/38 通过。
+- CN fixture：5,424 行、4,137 个 IPv4 CIDR、1,287 个忽略的 IPv6 项；规范化为 2,807 个 `/8` 区间。`/16` 状态为 60,484 `none`、4,158 `all`、894 `mixed`，98.64% 的 `/16` 查询无需二分。
 - 本地 LuCI JavaScript `node --check`、shell `sh -n` 和 `git diff --check` 通过。
-- Linux 6.18.60 的 `airoha_npu_tunnel.o` 在修正后的 Capture/CIDR 补丁上重新编译通过；新补丁也通过“撤旧补丁，再应用新补丁”的完整 replay 检查。
-- RV32 Core 6：6,842 B，SHA256 `755c41e96e121909e5ab2a51f700b5136b057626ac333f2257fd743fad744320`；仅有 `.text`，无 `.data/.bss/.rodata`，无未解析符号。
-- rootfs 与 manifest 包含 `npu-policy - 1`、`luci-app-airoha-npu - 1.4.0-r1`、三页 LuCI、RPCD、CLI、netlink 客户端和同一份 6,842 B Core 6 固件。
-- initramfs recovery SHA256：`a9d9470afd8c41d90dad8eea9d9cda70b9f833d03e9029bb992ee00707c17b1b`。
-- squashfs sysupgrade SHA256：`5e067665739db662b0650d93bdb87d090f5c5f134a01b1f136c54771dbc544ac`。
-- 本次 clean 重建后原固件签名私钥不存在，因此当前镜像没有嵌入签名；不应把 SHA256 当作签名校验结果。
+- CCS 从全新 Linux 6.18.60 解包开始成功应用 998-92 与 998-93；`airoha_npu_tunnel.o` 为 1,012,704 B，包含 range parser、state builder、set/get/clear 符号。
+- RV32 Core 6：7,040 B，SHA256 `5b23a1b40d256658623227562e0cdb137ebaadc783a623c74bf1452a528e1ae4`；仅有 `.text`，无未解析符号。
+- rootfs 与 manifest 包含 `npu-policy - 1`、`luci-app-airoha-npu - 1.4.0-r1`、三页 LuCI、RPCD、CLI、netlink 客户端、`/etc/npu-policy/lists` 和两份同一份 7,040 B Core 6 固件。
+- initramfs recovery SHA256：`81d17d86a66538ef52a7aa6c5d9f62e9406650f13470d8c1bbba0c947345a0cb`。
+- squashfs sysupgrade SHA256：`f5d299aa033c72fe5c3b012d03e854074d71e14f14edbd112be71b3b1cb821bd`。
+- 本次构建时 `key-build` / `key-build.ucert` 不存在，因此镜像没有嵌入签名；不应把 SHA256 当作签名校验结果。
 - 镜像 revision 仍为 `r43460-ae39e00a9c`；本次修正位于工作树的后续提交范围，镜像版本字符串不会反映最新提交哈希。

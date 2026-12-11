@@ -53,6 +53,15 @@ Each normalized interval is split at `/8` boundaries so a bucket is always a
 contiguous slice. Overlapping and adjacent CIDRs are merged first. The two-bit
 `/16` states are `none=0`, `all=1`, `mixed=2`, `reserved=3`.
 
+For the stored `2026-12-11` CN snapshot, 5,424 input lines contain 4,137 IPv4
+CIDRs and 1,287 ignored IPv6 entries. Normalization merges them to 2,803
+intervals; splitting those intervals at `/8` boundaries produces 2,807 range
+records across 105 non-empty buckets. The `/16` state table has 60,484 `none`
+blocks, 4,158 `all` blocks, and 894 `mixed` blocks. Consequently, 98.64% of
+IPv4 `/16` blocks finish without binary search. The mixed blocks have a median
+of seven binary search iterations and a 95th percentile of ten inside their
+`/8` buckets.
+
 ## Membership Algorithm
 
 1. Select the 2-bit state for `ip >> 16`.
@@ -61,9 +70,28 @@ contiguous slice. Overlapping and adjacent CIDRs are merged first. The two-bit
    sorted interval slice.
 4. Apply rule inversion after exact membership: `invert ? !inside : inside`.
 
+This is already the efficient representation for `not in CN`. Under inversion,
+`none` blocks immediately match, `all` blocks immediately reject, and only
+`mixed` blocks run the exact interval search before inversion. A minimized
+explicit IPv4 complement of the snapshot contains 9,412 prefixes, over three
+times the 2,807 stored range records, and would also enlarge the mutable set on
+every import. Materializing the complement is therefore a performance and
+memory regression.
+
+Further optimization should be evidence-driven. A Bloom filter before the
+state or range lookup would add hashes and false positives to save work in only
+894 mixed blocks. A sparse `/16` subindex would lower the median seven-step
+search, at the cost of another SHM table and more publication/validation code,
+and is not justified until packet profiles show the mixed-block path as hot.
+The current `/8` bucket bounds, sorted ranges, and state table stay exact and
+within the fixed 256 KiB region.
+
 The generic-netlink SET message uploads canonical interval arrays. Kernel code
 independently validates ordering, non-overlap, `/8` containment, limits, shared
 sets, capture containment, and rebuilds the bucket indices and state tables.
+The kernel also handles source-only, destination-only, and shared
+source/destination lists; a destination-only `not in` rule copies its ranges
+into the shared pool at offset zero.
 
 ## Correctness and Reloading
 
@@ -104,3 +132,15 @@ with imported entries by the compiler. The runtime NPU never opens the file.
 - LuCI contract tests for upload root, ACL path, and large-list eligibility.
 - RV32 `.text`-only build, kernel rebuild, manifest/rootfs checks, and final
   image hashes.
+
+Final CCS evidence for this revision:
+
+- 38 Python tests pass, including the CN fixture, destination-only notation,
+  and unified-diff hunk-count validation.
+- The 998-92 and 998-93 patches apply from a freshly extracted Linux 6.18.60
+  tree; `airoha_npu_tunnel.o` is 1,012,704 bytes and contains the range parser,
+  state construction, and set/get/clear paths.
+- RV32 Core 6 is 7,040 bytes with only `.text` and no undefined references;
+  SHA-256 is `5b23a1b40d256658623227562e0cdb137ebaadc783a623c74bf1452a528e1ae4`.
+- The sysupgrade and initramfs images, manifest, rootfs list import directory,
+  LuCI pages, netlink CLI, and both firmware copies were verified in CCS.

@@ -231,7 +231,7 @@ Unsupported traffic retains CDM1 Linux fallback.
  	}
  
  	/* Program FE IFC hardware steering rules 50..79 */
-@@ -1253,6 +1341,665 @@
+@@ -1253,6 +1341,668 @@
  	return NOTIFY_DONE;
  }
  
@@ -634,6 +634,9 @@ Unsupported traffic retains CDM1 Linux fallback.
 +			memcpy(&next->ranges[target], from,
 +			       copy * sizeof(next->ranges[0]));
 +		}
++	} else if (list_mode && !src_count && dst_count) {
++		memcpy(next->ranges, dst_input,
++		       dst_count * sizeof(next->ranges[0]));
 +	} else if (!list_mode) {
 +		next->ranges[1].start = next->rule.dst_net;
 +		next->ranges[1].end = next->rule.dst_net | ~next->rule.dst_mask;
