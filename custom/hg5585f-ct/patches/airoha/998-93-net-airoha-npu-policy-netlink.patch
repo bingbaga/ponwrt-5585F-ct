@@ -619,10 +619,11 @@ Unsupported traffic retains CDM1 Linux fallback.
  	seq_puts(s, "=== Encap Steering Ports ===\n");
  	spin_lock_bh(&t->cache_lock);
  	for (i = 0; i < AIROHA_NPU_TUNNEL_MAX_EPORTS; i++) {
-@@ -1613,6 +2062,10 @@
+@@ -1613,6 +2062,11 @@
  	err = register_netevent_notifier(&t->netevent_nb);
  	if (err)
  		goto err_unreg_fib;
++	BUILD_BUG_ON(sizeof(AIROHA_NPU_POLICY_FAMILY_NAME) > GENL_NAMSIZ);
 +	err = genl_register_family(&airoha_npu_policy_family);
 +	if (err)
 +		goto err_unreg_netevent;
@@ -630,7 +631,7 @@ Unsupported traffic retains CDM1 Linux fallback.
  
  	t->debugfs_dir = debugfs_create_dir("airoha_npu_tunnel", NULL);
  	if (!IS_ERR_OR_NULL(t->debugfs_dir)) {
-@@ -1637,6 +2090,8 @@
+@@ -1637,6 +2091,8 @@
  		 AIROHA_NPU_TUNNEL_HART);
  	return;
  
@@ -639,7 +640,7 @@ Unsupported traffic retains CDM1 Linux fallback.
  err_unreg_fib:
  	unregister_fib_notifier(&init_net, &t->fib_nb);
  err_unreg_inetaddr:
-@@ -1655,6 +2110,8 @@
+@@ -1655,6 +2111,8 @@
  		return;
  
  	eth->npu_tunnel = NULL;
@@ -743,13 +744,19 @@ Unsupported traffic retains CDM1 Linux fallback.
  
 --- /dev/null
 +++ b/drivers/net/ethernet/airoha/airoha_npu_policy_abi.h
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,44 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef AIROHA_NPU_POLICY_ABI_H
 +#define AIROHA_NPU_POLICY_ABI_H
 +
-+#define AIROHA_NPU_POLICY_FAMILY_NAME "airoha_npu_policy"
++#define AIROHA_NPU_POLICY_FAMILY_NAME "airoha_policy"
 +#define AIROHA_NPU_POLICY_FAMILY_VERSION 1
++
++#ifndef __KERNEL__
++#include <linux/genetlink.h>
++_Static_assert(sizeof(AIROHA_NPU_POLICY_FAMILY_NAME) <= GENL_NAMSIZ,
++	       "genetlink family name must fit in GENL_NAMSIZ with NUL");
++#endif
 +
 +enum airoha_npu_policy_cmd {
 +	AIROHA_NPU_POLICY_CMD_UNSPEC,

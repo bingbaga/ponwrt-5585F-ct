@@ -486,7 +486,8 @@ int main(int argc, char **argv)
 		err = -EINVAL;
 	close(fd);
 	if (err < 0) {
-		fprintf(stderr, "airoha_npu_policy: %s\n", strerror(-err));
+		fprintf(stderr, "%s: %s\n", AIROHA_NPU_POLICY_FAMILY_NAME,
+			strerror(-err));
 		return 1;
 	}
 	return 0;

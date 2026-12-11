@@ -2,8 +2,14 @@
 #ifndef AIROHA_NPU_POLICY_ABI_H
 #define AIROHA_NPU_POLICY_ABI_H
 
-#define AIROHA_NPU_POLICY_FAMILY_NAME "airoha_npu_policy"
+#define AIROHA_NPU_POLICY_FAMILY_NAME "airoha_policy"
 #define AIROHA_NPU_POLICY_FAMILY_VERSION 1
+
+#ifndef __KERNEL__
+#include <linux/genetlink.h>
+_Static_assert(sizeof(AIROHA_NPU_POLICY_FAMILY_NAME) <= GENL_NAMSIZ,
+	       "genetlink family name must fit in GENL_NAMSIZ with NUL");
+#endif
 
 enum airoha_npu_policy_cmd {
 	AIROHA_NPU_POLICY_CMD_UNSPEC,
