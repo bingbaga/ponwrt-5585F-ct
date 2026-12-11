@@ -208,32 +208,30 @@ class OrderedPolicyCliTest(CliContractTest):
         )
         self.assertNotIn("dev '' table 100", calls)
 
-    def test_direct_first_rule_disables_npu(self):
+    def test_direct_first_rule_is_uploaded_as_action_zero(self):
         self._set_ordered_config(first_action="direct")
         result = self._run("apply")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.log.read_text()
-        self.assertIn("netlink clear", calls)
-        self.assertNotIn("netlink set", calls)
+        self.assertIn("netlink set --snapshot-file", calls)
+        snapshot = (self.root / "state/npu.snapshot").read_text()
+        self.assertIn("rule 0 0 br-lan", snapshot)
+        self.assertIn("rule 1 1 br-lan", snapshot)
 
-    def test_route_first_rule_uploads_flattened_lists(self):
+    def test_route_rules_upload_shared_lists_and_action_ids(self):
         self._set_ordered_config(first_action="route")
         result = self._run("apply")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.log.read_text()
-        self.assertIn("netlink set", calls)
-        self.assertIn(
-            f"--src-list-file {self.root}/state/src.prefixes", calls
-        )
-        self.assertIn(
-            f"--dst-list-file {self.root}/state/dst.prefixes", calls
-        )
-        self.assertIn("--dst-invert 1", calls)
-        self.assertIn("--capture-cidr 192.168.192.0/18", calls)
-        self.assertEqual(
-            (self.root / "state/src.prefixes").read_text().splitlines(),
-            ["192.168.99.0/24", "192.168.100.0/24"],
-        )
+        self.assertIn("netlink set --snapshot-file", calls)
+        snapshot = (self.root / "state/npu.snapshot").read_text()
+        self.assertIn("capture 192.168.0.0/16", snapshot)
+        self.assertIn("action 1 256 192.168.99.254 br-lan", snapshot)
+        self.assertEqual(snapshot.count("action "), 1)
+        self.assertEqual(snapshot.count("list lan_clients "), 1)
+        self.assertEqual(snapshot.count("list targets "), 1)
+        self.assertIn("rule 0 1 br-lan lan_clients 0 targets 1 17 20000 30000 1", snapshot)
+        self.assertIn("rule 1 1 br-lan lan_clients 0 targets 0 0 0 65535 1", snapshot)
 
     def test_destination_only_not_in_rule_uploads_only_destination_ranges(self):
         self._set_ordered_config(first_action="route")
@@ -241,18 +239,15 @@ class OrderedPolicyCliTest(CliContractTest):
             "npu_policy.rule_1.src_list='lan_clients'",
             "npu_policy.rule_1.src_list=''",
         ).replace(
-            "npu_policy.rule_1.npu_capture='192.168.192.0/18'",
-            "npu_policy.rule_1.npu_capture='0.0.0.0/0'",
+            "npu_policy.settings.npu_capture='192.168.0.0/16'",
+            "npu_policy.settings.npu_capture='0.0.0.0/0'",
         ))
         result = self._run("apply")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.log.read_text()
-        self.assertIn("netlink set", calls)
-        self.assertNotIn("--src-list-file", calls)
-        self.assertIn(
-            f"--dst-list-file {self.root}/state/dst.prefixes", calls
-        )
-        self.assertIn("--dst-invert 1", calls)
+        self.assertIn("netlink set --snapshot-file", calls)
+        snapshot = (self.root / "state/npu.snapshot").read_text()
+        self.assertIn("rule 0 1 br-lan - 0 targets 1", snapshot)
 
     def test_imported_large_list_skips_ipv6_and_uses_range_upload(self):
         self._set_ordered_config(first_action="route")
@@ -271,18 +266,15 @@ class OrderedPolicyCliTest(CliContractTest):
             "npu_policy.targets.name='Targets'\n"
             f"npu_policy.targets.source_file='{imported}'\n",
         ).replace(
-            "npu_policy.rule_1.npu_capture='192.168.192.0/18'",
-            "npu_policy.rule_1.npu_capture='0.0.0.0/0'",
+            "npu_policy.settings.npu_capture='192.168.0.0/16'",
+            "npu_policy.settings.npu_capture='0.0.0.0/0'",
         )
         self.uci_show.write_text(uci_show)
         result = self._run("apply")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.log.read_text()
-        self.assertIn("netlink set", calls)
-        self.assertIn(
-            f"--dst-list-file {self.root}/state/dst.prefixes", calls
-        )
-        compiled = (self.root / "state/dst.prefixes").read_text()
+        self.assertIn("netlink set --snapshot-file", calls)
+        compiled = (self.root / "state/npu-list.targets").read_text()
         self.assertIn("203.0.113.0/24", compiled)
         self.assertIn("198.51.79.0/24", compiled)
         self.assertNotIn("2a00:", compiled)
@@ -327,20 +319,17 @@ class OrderedPolicyCliTest(CliContractTest):
             "npu_policy.targets.name='Targets'\n"
             f"npu_policy.targets.source_file='{imported}'\n",
         ).replace(
-            "npu_policy.rule_1.npu_capture='192.168.192.0/18'",
-            "npu_policy.rule_1.npu_capture='0.0.0.0/0'",
+            "npu_policy.settings.npu_capture='192.168.0.0/16'",
+            "npu_policy.settings.npu_capture='0.0.0.0/0'",
         )
         self.uci_show.write_text(uci_show)
         result = self._run("apply")
         self.assertEqual(result.returncode, 0, result.stderr)
-        compiled = (self.root / "state/dst.prefixes").read_text().splitlines()
+        compiled = (self.root / "state/npu-list.targets").read_text().splitlines()
         self.assertEqual(len(compiled), 4137)
         self.assertNotIn("2a00:", "\n".join(compiled))
         calls = self.log.read_text()
-        self.assertIn(
-            f"--dst-list-file {self.root}/state/dst.prefixes", calls
-        )
-        self.assertNotIn("--dst-prefixes", calls)
+        self.assertIn("netlink set --snapshot-file", calls)
         generated = self.nft_dump.read_text()
         self.assertIn("1.1.8.0/24", generated)
         self.assertNotIn("2a00:", generated)
@@ -362,8 +351,8 @@ class OrderedPolicyCliTest(CliContractTest):
     def test_capture_must_contain_destination_list(self):
         self._set_ordered_config(first_action="route")
         self.uci_show.write_text(self.uci_show.read_text().replace(
-            "npu_policy.rule_1.npu_capture='192.168.192.0/18'",
-            "npu_policy.rule_1.npu_capture='192.168.201.0/24'",
+            "npu_policy.settings.npu_capture='192.168.0.0/16'",
+            "npu_policy.settings.npu_capture='192.168.201.0/24'",
         ))
         result = self._run("apply")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -383,6 +372,41 @@ class OrderedPolicyCliTest(CliContractTest):
         result = self._run("apply")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not in requires an address list", result.stderr)
+
+    def test_npu_prefix_stops_before_eleventh_shared_list(self):
+        lines = [
+            "npu_policy.settings=settings",
+            "npu_policy.settings.enabled='1'",
+            "npu_policy.settings.npu_capture='0.0.0.0/0'",
+        ]
+        for index in range(11):
+            lines.extend([
+                f"npu_policy.list_{index}=address_list",
+                f"npu_policy.list_{index}.name='List {index}'",
+                f"npu_policy.list_{index}.entry='10.{index}.0.0/16'",
+            ])
+        for index in range(6):
+            src_list = "list_0" if index == 5 else f"list_{2 * index}"
+            dst_list = "list_10" if index == 5 else f"list_{2 * index + 1}"
+            lines.extend([
+                f"npu_policy.rule_{index}=rule",
+                f"npu_policy.rule_{index}.enabled='1'",
+                f"npu_policy.rule_{index}.name='Rule {index}'",
+                f"npu_policy.rule_{index}.ingress='br-lan'",
+                f"npu_policy.rule_{index}.src_list='{src_list}'",
+                f"npu_policy.rule_{index}.src_invert='0'",
+                f"npu_policy.rule_{index}.dst_list='{dst_list}'",
+                f"npu_policy.rule_{index}.dst_invert='0'",
+                f"npu_policy.rule_{index}.protocol='any'",
+                f"npu_policy.rule_{index}.action='direct'",
+            ])
+        self.uci_show.write_text("\n".join(lines) + "\n")
+        result = self._run("apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot = (self.root / "state/npu.snapshot").read_text()
+        self.assertEqual(snapshot.count("\nlist "), 10)
+        self.assertEqual(snapshot.count("\nrule "), 5)
+        self.assertNotIn("\nrule 5 ", snapshot)
 
     def test_any_protocol_rejects_destination_port_filter(self):
         self.config.write_text(self.config.read_text().replace(

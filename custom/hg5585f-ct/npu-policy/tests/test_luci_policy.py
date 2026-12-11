@@ -45,6 +45,8 @@ class LuCiPolicyContractTest(unittest.TestCase):
         rules = (views / "mangle_rules.js").read_text()
         self.assertIn("sortable = true", rules)
         self.assertIn("not in", rules)
+        self.assertIn("first 8 supported enabled rules", rules)
+        self.assertIn("NPU action 0", rules)
         routes = (views / "policy_routes.js").read_text()
         self.assertIn("gateway", routes)
         self.assertIn("device", routes)
@@ -55,8 +57,9 @@ class LuCiPolicyContractTest(unittest.TestCase):
         self.assertTrue(rpc.stat().st_mode & 0o111)
         text = rpc.read_text()
         self.assertIn("getStatus", text)
-        self.assertIn("src_ranges", text)
-        self.assertIn("dst_ranges", text)
+        self.assertIn("npu_rule_count", text)
+        self.assertIn("flow_hits", text)
+        self.assertIn("flow_misses", text)
 
     def test_package_creates_list_import_directory(self):
         makefile = (ROOT / "npu-policy/Makefile").read_text()

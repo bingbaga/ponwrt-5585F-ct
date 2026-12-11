@@ -42,25 +42,31 @@ Unsupported traffic retains CDM1 Linux fallback.
  #define AIROHA_NPU_TUNNEL_MAX_NEIGHS	64U
  #define AIROHA_NPU_TUNNEL_MAX_EPORTS	8U
  #define AIROHA_NPU_TUNNEL_MAX_MANUAL_DH	16U
-@@ -88,6 +93,17 @@
+@@ -88,6 +93,23 @@
  	bool dec_ttl;
  };
  
 +struct airoha_npu_policy_state {
 +	bool active;
-+	struct tun3_policy_rule rule;
-+	struct tun3_policy_range_set src_ranges;
-+	struct tun3_policy_range_set dst_ranges;
-+	struct tun3_policy_range ranges[TUN3_MAX_POLICY_RANGES];
-+	u32 src_class_states[TUN3_POLICY_CLASS_WORDS];
-+	u32 dst_class_states[TUN3_POLICY_CLASS_WORDS];
++	u32 epoch;
++	u32 rule_count;
++	u32 action_count;
++	u32 list_count;
 +	u32 range_count;
++	u32 capture_net;
++	u32 capture_mask;
++	u32 fallback_epoch;
++	struct tun3_policy_rule rules[TUN3_MAX_POLICIES];
++	struct tun3_policy_action actions[TUN3_MAX_POLICY_ACTIONS];
++	struct tun3_policy_list lists[TUN3_MAX_POLICY_LISTS];
++	struct tun3_policy_range ranges[TUN3_MAX_POLICY_RANGES];
++	u32 list_class_states[TUN3_MAX_POLICY_LISTS][TUN3_POLICY_CLASS_WORDS];
 +};
 +
  struct airoha_npu_tunnel {
  	struct airoha_eth *eth;
  	struct airoha_npu *npu;
-@@ -117,6 +133,7 @@
+@@ -117,6 +139,7 @@
  	struct airoha_tun_cached_neigh cached_neighs[AIROHA_NPU_TUNNEL_MAX_NEIGHS];
  	struct airoha_tun_encap_port encap_ports[AIROHA_NPU_TUNNEL_MAX_EPORTS];
  	struct airoha_tun_manual_dh manual_dh[AIROHA_NPU_TUNNEL_MAX_MANUAL_DH];
@@ -68,7 +74,7 @@ Unsupported traffic retains CDM1 Linux fallback.
  
  	/* Shadow copies for lock-free / clean debugfs display */
  	struct tun3_tunnel shadow_tunnels[TUN3_MAX_TUNNELS];
-@@ -242,6 +259,29 @@
+@@ -242,6 +265,29 @@
  	airoha_ifc_write_raw(eth, 2, rule, 2, 0xD0000000U, 0, 0, 1);
  }
  
@@ -98,7 +104,7 @@ Unsupported traffic retains CDM1 Linux fallback.
  static void airoha_npu_tunnel_ifc_disable(struct airoha_npu_tunnel *t)
  {
  	unsigned int i;
-@@ -250,6 +290,7 @@
+@@ -250,6 +296,7 @@
  		airoha_fe_wr(t->eth, REG_FE_CSR_IFC_CFG, t->orig_ifc_cfg);
  		t->ifc_active = false;
  	}
@@ -106,26 +112,25 @@ Unsupported traffic retains CDM1 Linux fallback.
  	for (i = 0; i < t->ifc_rules_used; i++)
  		airoha_ifc_clear_rule(t->eth, airoha_npu_tunnel_ifc_rule(i));
  	t->ifc_rules_used = 0;
-@@ -261,7 +302,10 @@
+@@ -261,7 +308,9 @@
  {
  	u16 vx_ports[TUN3_MAX_TUNNELS];
  	unsigned int n_vx = 0, used = 0, i, j;
 -	bool need_gre = false, need_ipip = false;
 +	bool need_gre = false, need_ipip = false, policy_active;
 +
-+	policy_active = t->policy.active &&
-+			(t->policy.rule.flags & TUN3_POLICY_VALID);
++	policy_active = t->policy.active && t->policy.rule_count;
  
  	for (i = 0; i < tun_cnt; i++) {
  		if (!(tuns[i].flags & TUN3_T_DECAP_EN))
-@@ -318,12 +362,19 @@
+@@ -318,12 +367,19 @@
  	}
  	spin_unlock_bh(&t->cache_lock);
  
 +	if (policy_active)
 +		airoha_ifc_set_rx17_dip_rule(t->eth, AIROHA_NPU_POLICY_IFC_BASE,
-+					     t->policy.rule.dst_net,
-+					     t->policy.rule.dst_mask);
++					     t->policy.capture_net,
++					     t->policy.capture_mask);
 +	else
 +		airoha_ifc_clear_rule(t->eth, AIROHA_NPU_POLICY_IFC_BASE);
 +
@@ -139,55 +144,43 @@ Unsupported traffic retains CDM1 Linux fallback.
  		if (!t->ifc_active) {
  			t->orig_ifc_cfg = airoha_fe_rr(t->eth, REG_FE_CSR_IFC_CFG);
  			t->ifc_active = true;
-@@ -484,6 +535,9 @@
+@@ -484,6 +540,14 @@
  	writel(tun_cnt, &shm->tunnel_count);
  	writel(er_cnt, &shm->encap_route_count);
  	writel(dh_cnt, &shm->decap_host_count);
-+	writel(t->policy.active ? 1U : 0U, &shm->policy_rule_count);
++	writel(t->policy.active ? t->policy.rule_count : 0U,
++	       &shm->policy_rule_count);
++	writel(t->policy.active ? t->policy.action_count : 0U,
++	       &shm->policy_action_count);
++	writel(t->policy.active ? t->policy.list_count : 0U,
++	       &shm->policy_list_count);
 +	writel(t->policy.active ? t->policy.range_count : 0U,
 +	       &shm->policy_range_count);
  
  	for (i = 0; i < tun_cnt; i++) {
  		/* Preserve live per-tunnel stats if same ifindex remains in same slot */
-@@ -504,6 +558,37 @@
+@@ -504,6 +568,20 @@
  		memcpy_toio(shm->encap_routes, er, er_cnt * sizeof(*er));
  	if (dh_cnt)
  		memcpy_toio(shm->decap_hosts, dh, dh_cnt * sizeof(*dh));
 +	if (t->policy.active) {
-+		struct tun3_policy_rule policy = t->policy.rule;
-+
-+		if (readl(&shm->policies[0].flags) == policy.flags &&
-+		    readl(&shm->policies[0].ingress_port_mask) == policy.ingress_port_mask &&
-+		    readl(&shm->policies[0].src_net) == policy.src_net &&
-+		    readl(&shm->policies[0].src_mask) == policy.src_mask &&
-+		    readl(&shm->policies[0].dst_net) == policy.dst_net &&
-+		    readl(&shm->policies[0].dst_mask) == policy.dst_mask) {
-+			policy.rx_pkts = readl(&shm->policies[0].rx_pkts);
-+			policy.rx_bytes_lo = readl(&shm->policies[0].rx_bytes_lo);
-+			policy.rx_bytes_hi = readl(&shm->policies[0].rx_bytes_hi);
-+			policy.tx_pkts = readl(&shm->policies[0].tx_pkts);
-+			policy.tx_bytes_lo = readl(&shm->policies[0].tx_bytes_lo);
-+			policy.tx_bytes_hi = readl(&shm->policies[0].tx_bytes_hi);
-+		}
-+		if (t->policy.range_count)
-+			memcpy_toio(shm->policy_ranges, t->policy.ranges,
-+				   t->policy.range_count * sizeof(shm->policy_ranges[0]));
-+		memcpy_toio(shm->policy_src_class_states,
-+			   t->policy.src_class_states,
-+			   sizeof(t->policy.src_class_states));
-+		memcpy_toio(shm->policy_dst_class_states,
-+			   t->policy.dst_class_states,
-+			   sizeof(t->policy.dst_class_states));
-+		memcpy_toio(&shm->policy_src_ranges, &t->policy.src_ranges,
-+			   sizeof(shm->policy_src_ranges));
-+		memcpy_toio(&shm->policy_dst_ranges, &t->policy.dst_ranges,
-+			   sizeof(shm->policy_dst_ranges));
-+		memcpy_toio(&shm->policies[0], &policy, sizeof(policy));
++		writel(t->policy.fallback_epoch, &shm->policy_epoch);
++		memcpy_toio(shm->policy_ranges, t->policy.ranges,
++			   t->policy.range_count * sizeof(shm->policy_ranges[0]));
++		memcpy_toio(shm->policy_lists, t->policy.lists,
++			   t->policy.list_count * sizeof(shm->policy_lists[0]));
++		memcpy_toio(shm->policy_actions, t->policy.actions,
++			   t->policy.action_count * sizeof(shm->policy_actions[0]));
++		memcpy_toio(shm->policies, t->policy.rules,
++			   t->policy.rule_count * sizeof(shm->policies[0]));
++		memcpy_toio(shm->policy_list_class_states,
++			   t->policy.list_class_states,
++			   t->policy.list_count * sizeof(t->policy.list_class_states[0]));
 +	}
  
  	dma_wmb();
  	/* Even cfg_seq commits atomic snapshot to Core 6 */
-@@ -559,10 +644,12 @@
+@@ -559,10 +637,12 @@
  	}
  }
  
@@ -201,7 +194,7 @@ Unsupported traffic retains CDM1 Linux fallback.
  	for_each_netdev(&init_net, dev) {
  		if ((dev->flags & IFF_UP) && airoha_tun_is_supported_kind(dev))
  			return true;
-@@ -640,7 +727,7 @@
+@@ -640,7 +720,7 @@
  	/* Phase 1: Quick check under rtnl_lock whether we need to lazy-load FW */
  	rtnl_lock();
  	want_active = READ_ONCE(t->enabled) &&
@@ -210,7 +203,7 @@ Unsupported traffic retains CDM1 Linux fallback.
  	rtnl_unlock();
  
  	if (want_active && !READ_ONCE(t->fw_loaded)) {
-@@ -877,7 +964,7 @@
+@@ -877,7 +957,7 @@
  		tun_cnt++;
  	}
  
@@ -219,7 +212,7 @@ Unsupported traffic retains CDM1 Linux fallback.
  		airoha_npu_tunnel_stop_core_locked(t);
  		t->shadow_tun_cnt = 0;
  		t->shadow_encap_cnt = 0;
-@@ -1025,8 +1112,9 @@
+@@ -1025,8 +1105,9 @@
  		}
  		t->core_running = true;
  		dev_info(t->eth->dev,
@@ -231,7 +224,7 @@ Unsupported traffic retains CDM1 Linux fallback.
  	}
  
  	/* Program FE IFC hardware steering rules 50..79 */
-@@ -1253,6 +1341,668 @@
+@@ -1253,6 +1334,634 @@
  	return NOTIFY_DONE;
  }
  
@@ -239,83 +232,6 @@ Unsupported traffic retains CDM1 Linux fallback.
 +
 +static struct airoha_npu_tunnel *policy_instance;
 +static struct genl_family airoha_npu_policy_family;
-+
-+static int airoha_policy_parse_ipv4(const struct nlattr *attr, u32 *address)
-+{
-+	char text[INET_ADDRSTRLEN];
-+	u8 raw[4];
-+
-+	if (!attr || nla_len(attr) > sizeof(text))
-+		return -EINVAL;
-+	if (nla_strscpy(text, attr, sizeof(text)) < 0)
-+		return -EINVAL;
-+	if (!in4_pton(text, -1, raw, -1, NULL))
-+		return -EINVAL;
-+	*address = ntohl(get_unaligned((__be32 *)raw));
-+	return 0;
-+}
-+
-+static int airoha_policy_parse_capture(const struct nlattr *attr,
-+				       u32 *network, u32 *prefix)
-+{
-+	char text[AIROHA_NPU_POLICY_CIDR_TEXT_MAX];
-+	char *slash;
-+	u8 raw[4];
-+
-+	if (!attr || nla_strscpy(text, attr, sizeof(text)) < 0)
-+		return -EINVAL;
-+	slash = strchr(text, '/');
-+	if (!slash)
-+		return -EINVAL;
-+	*slash++ = '\0';
-+	if (!in4_pton(text, -1, raw, -1, NULL) ||
-+	    kstrtou8(slash, 10, (u8 *)prefix) || *prefix > 32)
-+		return -EINVAL;
-+	*network = ntohl(get_unaligned((__be32 *)raw));
-+	return 0;
-+}
-+
-+static int airoha_policy_parse_ranges(const struct nlattr *attr,
-+				      struct tun3_policy_range *ranges,
-+				      u32 *count)
-+{
-+	const struct airoha_npu_policy_range *input;
-+	size_t length;
-+	u32 i;
-+
-+	*count = 0;
-+	if (!attr)
-+		return 0;
-+	length = nla_len(attr);
-+	if (!length || length % sizeof(*input) ||
-+	    length > TUN3_MAX_POLICY_RANGES_PER_SET * sizeof(*input))
-+		return -EINVAL;
-+	input = nla_data(attr);
-+	*count = length / sizeof(*input);
-+	for (i = 0; i < *count; i++) {
-+		if (input[i].start > input[i].end ||
-+		    (input[i].start >> 24) != (input[i].end >> 24))
-+			return -EINVAL;
-+		if (i && (input[i].start <= input[i - 1U].end ||
-+			  ((input[i].start >> 24) ==
-+			   (input[i - 1U].start >> 24) &&
-+			   input[i - 1U].end != U32_MAX &&
-+			   input[i].start == input[i - 1U].end + 1U)))
-+			return -EINVAL;
-+		ranges[i].start = input[i].start;
-+		ranges[i].end = input[i].end;
-+	}
-+	return 0;
-+}
-+
-+static bool airoha_policy_ranges_equal(const struct tun3_policy_range *left,
-+				       u32 left_count,
-+				       const struct tun3_policy_range *right,
-+				       u32 right_count)
-+{
-+	return left_count == right_count &&
-+	       !memcmp(left, right, left_count * sizeof(*left));
-+}
 +
 +static void airoha_policy_set_class(u32 *states, u32 block, u32 state)
 +{
@@ -327,26 +243,29 @@ Unsupported traffic retains CDM1 Linux fallback.
 +		*word = (*word & ~mask) | (state << shift);
 +}
 +
-+static void airoha_policy_build_range_set(struct tun3_policy_range_set *set,
++static void airoha_policy_build_range_set(struct tun3_policy_list *list,
 +					  const struct tun3_policy_range *all_ranges,
 +					  u32 offset, u32 count, u32 *states)
 +{
 +	u32 i;
 +
-+	memset(set, 0, sizeof(*set));
++	memset(list, 0, sizeof(*list));
 +	memset(states, 0, TUN3_POLICY_CLASS_WORDS * sizeof(*states));
-+	set->range_offset = offset;
-+	set->range_count = count;
++	list->range_offset = offset;
++	list->range_count = count;
 +	for (i = 0; i < count; i++) {
 +		const struct tun3_policy_range *range = &all_ranges[offset + i];
-+		u32 bucket = range->start >> 24;
++		u32 first_bucket = range->start >> 24;
++		u32 last_bucket = range->end >> 24;
 +		u32 first_block = range->start >> 16;
 +		u32 last_block = range->end >> 16;
-+		u32 block;
++		u32 bucket, block;
 +
-+		if (!set->bucket_end[bucket])
-+			set->bucket_start[bucket] = i;
-+		set->bucket_end[bucket] = i + 1U;
++		for (bucket = first_bucket; bucket <= last_bucket; bucket++) {
++			if (!list->bucket_end[bucket])
++				list->bucket_start[bucket] = i;
++			list->bucket_end[bucket] = i + 1U;
++		}
 +		for (block = first_block; block <= last_block; block++) {
 +			u32 block_start = block << 16;
 +			u32 block_end = block_start | 0xFFFFU;
@@ -427,7 +346,7 @@ Unsupported traffic retains CDM1 Linux fallback.
 +}
 +
 +static int airoha_policy_resolve(struct airoha_npu_tunnel *t,
-+				 struct tun3_policy_rule *rule,
++				 struct tun3_policy_action *action,
 +				 const char *egress, __be32 next_hop)
 +{
 +	struct net_device *out, *arp_dev;
@@ -469,13 +388,13 @@ Unsupported traffic retains CDM1 Linux fallback.
 +	if (arp_dev != out)
 +		ether_addr_copy(smac, arp_dev->dev_addr);
 +
-+	ether_addr_copy(rule->eth_hdr, dmac);
-+	ether_addr_copy(rule->eth_hdr + ETH_ALEN, smac);
-+	rule->eth_hdr[12] = 0x08;
-+	rule->eth_hdr[13] = 0x00;
-+	rule->tx_msg0 = msg0;
-+	rule->tx_msg1 = msg1;
-+	rule->flags |= TUN3_POLICY_REWRITE_L2;
++	ether_addr_copy(action->eth_hdr, dmac);
++	ether_addr_copy(action->eth_hdr + ETH_ALEN, smac);
++	action->eth_hdr[12] = 0x08;
++	action->eth_hdr[13] = 0x00;
++	action->tx_msg0 = msg0;
++	action->tx_msg1 = msg1;
++	action->flags |= TUN3_POLICY_ACTION_REWRITE_L2;
 +	err = 0;
 +
 +out_put:
@@ -484,310 +403,359 @@ Unsupported traffic retains CDM1 Linux fallback.
 +	return err;
 +}
 +
++static int airoha_policy_parse_capture_text(const char *text,
++					     u32 *network, u32 *mask)
++{
++	char local[AIROHA_NPU_POLICY_CIDR_TEXT_MAX];
++	char *slash;
++	u8 prefix;
++	u8 raw[4];
++
++	if (!text || strnlen(text, sizeof(local)) >= sizeof(local))
++		return -EINVAL;
++	strscpy(local, text, sizeof(local));
++	slash = strchr(local, '/');
++	if (!slash)
++		return -EINVAL;
++	*slash++ = '\0';
++	if (!in4_pton(local, -1, raw, -1, NULL) ||
++	    kstrtou8(slash, 10, &prefix) || prefix > 32)
++		return -EINVAL;
++	*mask = prefix ? GENMASK(31, 32 - prefix) : 0;
++	*network = ntohl(get_unaligned((__be32 *)raw)) & *mask;
++	return 0;
++}
++
++static int airoha_policy_find_list(const struct airoha_npu_policy_state *state,
++				   u32 list_id)
++{
++	u32 i;
++
++	for (i = 0; i < state->list_count; i++)
++		if (state->lists[i].list_id == list_id)
++			return i;
++	return -ENOENT;
++}
++
++static bool airoha_policy_action_equal(const struct tun3_policy_action *left,
++				       const struct tun3_policy_action *right)
++{
++	return left->flags == right->flags &&
++	       left->set_mark == right->set_mark &&
++	       left->set_mark_mask == right->set_mark_mask &&
++	       left->tx_msg0 == right->tx_msg0 &&
++	       left->tx_msg1 == right->tx_msg1 &&
++	       !memcmp(left->eth_hdr, right->eth_hdr, sizeof(left->eth_hdr));
++}
++
++static bool airoha_policy_rule_equal(const struct tun3_policy_rule *left,
++				     const struct airoha_npu_policy_state *left_state,
++				     const struct tun3_policy_rule *right,
++				     const struct airoha_npu_policy_state *right_state)
++{
++	const struct tun3_policy_list *ll = NULL, *rr = NULL;
++
++	if (left->flags != right->flags ||
++	    left->action_id != right->action_id ||
++	    left->ingress_port_mask != right->ingress_port_mask ||
++	    left->src_list_idx != right->src_list_idx ||
++	    left->dst_list_idx != right->dst_list_idx ||
++	    left->proto != right->proto ||
++	    left->dport_min != right->dport_min ||
++	    left->dport_max != right->dport_max ||
++	    left->src_list_count != right->src_list_count ||
++	    left->dst_list_count != right->dst_list_count)
++		return false;
++	if (left->src_list_idx < left_state->list_count)
++		ll = &left_state->lists[left->src_list_idx];
++	if (right->src_list_idx < right_state->list_count)
++		rr = &right_state->lists[right->src_list_idx];
++	if (!!ll != !!rr || (ll && (ll->list_id != rr->list_id ||
++				   ll->generation != rr->generation)))
++		return false;
++	ll = rr = NULL;
++	if (left->dst_list_idx < left_state->list_count)
++		ll = &left_state->lists[left->dst_list_idx];
++	if (right->dst_list_idx < right_state->list_count)
++		rr = &right_state->lists[right->dst_list_idx];
++	if (!!ll != !!rr || (ll && (ll->list_id != rr->list_id ||
++				   ll->generation != rr->generation)))
++		return false;
++	if (left->action_id) {
++		if (left->action_id >= left_state->action_count ||
++		    right->action_id >= right_state->action_count)
++			return false;
++		if (!airoha_policy_action_equal(&left_state->actions[left->action_id],
++						&right_state->actions[right->action_id]))
++			return false;
++	}
++	return true;
++}
++
 +static int airoha_policy_set(struct sk_buff *skb, struct genl_info *info)
 +{
 +	struct airoha_npu_tunnel *t = policy_instance;
++	const struct airoha_npu_policy_snapshot *wire;
 +	struct airoha_npu_policy_state *next;
-+	struct tun3_policy_range *dst_input;
 +	struct net_device *in;
-+	char ingress[IFNAMSIZ], egress[IFNAMSIZ], next_hop_text[INET_ADDRSTRLEN];
 +	__be32 next_hop;
-+	u32 src, dst, capture, capture_mask = 0;
-+	u32 mark, prefix_src, prefix_dst, prefix_capture = 0;
-+	u32 src_count = 0, dst_count = 0, total_count;
-+	u32 src_offset = 0, dst_offset, i;
-+	bool list_mode;
++	char gateway[INET_ADDRSTRLEN];
++	char egress[IFNAMSIZ];
++	char ingress[IFNAMSIZ];
++	u32 i, j, prefix_epoch = 0;
 +	int err;
 +
 +	if (!t)
 +		return -ENODEV;
-+	if (!info->attrs[AIROHA_NPU_POLICY_A_INGRESS] ||
-+	    !info->attrs[AIROHA_NPU_POLICY_A_EGRESS] ||
-+	    !info->attrs[AIROHA_NPU_POLICY_A_SRC] ||
-+	    !info->attrs[AIROHA_NPU_POLICY_A_DST] ||
-+	    !info->attrs[AIROHA_NPU_POLICY_A_NEXT_HOP] ||
-+	    !info->attrs[AIROHA_NPU_POLICY_A_SRC_PLEN] ||
-+	    !info->attrs[AIROHA_NPU_POLICY_A_DST_PLEN] ||
-+	    !info->attrs[AIROHA_NPU_POLICY_A_MARK])
++	if (!info->attrs[AIROHA_NPU_POLICY_A_SNAPSHOT] ||
++	    nla_len(info->attrs[AIROHA_NPU_POLICY_A_SNAPSHOT]) != sizeof(*wire))
 +		return -EINVAL;
-+
-+	if (nla_strscpy(ingress, info->attrs[AIROHA_NPU_POLICY_A_INGRESS],
-+			sizeof(ingress)) < 0 ||
-+	    nla_strscpy(egress, info->attrs[AIROHA_NPU_POLICY_A_EGRESS],
-+			sizeof(egress)) < 0 ||
-+	    nla_strscpy(next_hop_text, info->attrs[AIROHA_NPU_POLICY_A_NEXT_HOP],
-+			sizeof(next_hop_text)) < 0)
++	wire = nla_data(info->attrs[AIROHA_NPU_POLICY_A_SNAPSHOT]);
++	if (wire->magic != AIROHA_NPU_POLICY_SNAPSHOT_MAGIC ||
++	    wire->version != AIROHA_NPU_POLICY_FAMILY_VERSION ||
++	    !wire->rule_count || wire->rule_count > TUN3_MAX_POLICIES ||
++	    wire->list_count > TUN3_MAX_POLICY_LISTS ||
++	    wire->range_count > TUN3_MAX_POLICY_RANGES)
 +		return -EINVAL;
-+	if (!in4_pton(next_hop_text, -1, (u8 *)&next_hop, -1, NULL))
-+		return -EINVAL;
-+
-+	prefix_src = nla_get_u8(info->attrs[AIROHA_NPU_POLICY_A_SRC_PLEN]);
-+	prefix_dst = nla_get_u8(info->attrs[AIROHA_NPU_POLICY_A_DST_PLEN]);
-+	mark = nla_get_u32(info->attrs[AIROHA_NPU_POLICY_A_MARK]);
-+	if (prefix_src > 32 || prefix_dst > 32 || !mark)
-+		return -EINVAL;
-+	err = airoha_policy_parse_ipv4(info->attrs[AIROHA_NPU_POLICY_A_SRC], &src);
-+	if (err)
-+		return err;
-+	err = airoha_policy_parse_ipv4(info->attrs[AIROHA_NPU_POLICY_A_DST], &dst);
-+	if (err)
-+		return err;
 +
 +	next = kvzalloc(sizeof(*next), GFP_KERNEL);
 +	if (!next)
 +		return -ENOMEM;
-+	dst_input = kvzalloc(TUN3_MAX_POLICY_RANGES_PER_SET * sizeof(*dst_input),
-+			     GFP_KERNEL);
-+	if (!dst_input) {
-+		err = -ENOMEM;
++	err = airoha_policy_parse_capture_text(wire->capture, &next->capture_net,
++					       &next->capture_mask);
++	if (err)
++		goto out_free;
++	memcpy(next->ranges, wire->ranges,
++	       wire->range_count * sizeof(next->ranges[0]));
++	next->range_count = wire->range_count;
++	next->list_count = wire->list_count;
++	next->action_count = max_t(u32, 1U, wire->action_count);
++	next->rule_count = wire->rule_count;
++	if (next->action_count > TUN3_MAX_POLICY_ACTIONS) {
++		err = -EINVAL;
 +		goto out_free;
 +	}
 +
-+	next->rule.src_mask = prefix_src ? GENMASK(31, 32 - prefix_src) : 0;
-+	next->rule.dst_mask = prefix_dst ? GENMASK(31, 32 - prefix_dst) : 0;
-+	next->rule.src_net = src & next->rule.src_mask;
-+	next->rule.dst_net = dst & next->rule.dst_mask;
-+	list_mode = !!info->attrs[AIROHA_NPU_POLICY_A_CAPTURE];
-+	if (list_mode) {
-+		err = airoha_policy_parse_capture(
-+			info->attrs[AIROHA_NPU_POLICY_A_CAPTURE],
-+			&capture, &prefix_capture);
-+		if (err)
-+			goto out_free;
-+		capture_mask = prefix_capture ?
-+			GENMASK(31, 32 - prefix_capture) : 0;
-+		capture &= capture_mask;
-+		if (capture != next->rule.dst_net ||
-+		    capture_mask != next->rule.dst_mask) {
++	for (i = 0; i < next->list_count; i++) {
++		const struct airoha_npu_policy_wire_list *source = &wire->lists[i];
++		struct tun3_policy_list *list = &next->lists[i];
++
++		if (!source->list_id || !source->range_count ||
++		    source->range_count > TUN3_MAX_POLICY_RANGES_PER_SET ||
++		    source->range_offset > next->range_count ||
++		    source->range_count > next->range_count - source->range_offset) {
 +			err = -EINVAL;
 +			goto out_free;
 +		}
-+	}
-+
-+	err = airoha_policy_parse_ranges(
-+		info->attrs[AIROHA_NPU_POLICY_A_SRC_RANGES],
-+		next->ranges, &src_count);
-+	if (err)
-+		goto out_free;
-+	err = airoha_policy_parse_ranges(
-+		info->attrs[AIROHA_NPU_POLICY_A_DST_RANGES],
-+		dst_input, &dst_count);
-+	if (err)
-+		goto out_free;
-+	if (info->attrs[AIROHA_NPU_POLICY_A_SRC_RANGE_COUNT] &&
-+	    nla_get_u32(info->attrs[AIROHA_NPU_POLICY_A_SRC_RANGE_COUNT]) != src_count) {
-+		err = -EINVAL;
-+		goto out_free;
-+	}
-+	if (info->attrs[AIROHA_NPU_POLICY_A_DST_RANGE_COUNT] &&
-+	    nla_get_u32(info->attrs[AIROHA_NPU_POLICY_A_DST_RANGE_COUNT]) != dst_count) {
-+		err = -EINVAL;
-+		goto out_free;
-+	}
-+
-+	if (list_mode && !src_count && !dst_count) {
-+		err = -EINVAL;
-+		goto out_free;
-+	}
-+	if (!list_mode) {
-+		src_count = 0;
-+		dst_count = 0;
-+		next->ranges[0].start = next->rule.src_net;
-+		next->ranges[0].end = next->rule.src_net | ~next->rule.src_mask;
-+		src_count = 1;
-+	}
-+	if (dst_count && src_count &&
-+	    airoha_policy_ranges_equal(next->ranges, src_count,
-+				       dst_input, dst_count)) {
-+		dst_offset = src_offset;
-+		total_count = src_count;
-+	} else {
-+		if (list_mode && !dst_count) {
-+			dst_offset = 0;
-+			total_count = src_count;
-+		} else {
-+			dst_offset = src_count;
-+			total_count = src_count + dst_count;
-+		}
-+	}
-+	if (total_count > TUN3_MAX_POLICY_RANGES ||
-+	    src_count > TUN3_MAX_POLICY_RANGES_PER_SET ||
-+	    dst_count > TUN3_MAX_POLICY_RANGES_PER_SET) {
-+		err = -E2BIG;
-+		goto out_free;
-+	}
-+	if (dst_count && dst_offset != src_offset) {
-+		u32 source_live = list_mode ? src_count : 1U;
-+		u32 target = source_live;
-+		u32 copy = dst_count;
-+		const struct tun3_policy_range *from = dst_input;
-+
-+		if (!list_mode) {
-+			next->ranges[source_live].start = next->rule.dst_net;
-+			next->ranges[source_live].end =
-+				next->rule.dst_net | ~next->rule.dst_mask;
-+			dst_count = 1U;
-+			target = source_live;
-+			total_count = source_live + 1U;
-+			dst_offset = target;
-+		} else {
-+			memcpy(&next->ranges[target], from,
-+			       copy * sizeof(next->ranges[0]));
-+		}
-+	} else if (list_mode && !src_count && dst_count) {
-+		memcpy(next->ranges, dst_input,
-+		       dst_count * sizeof(next->ranges[0]));
-+	} else if (!list_mode) {
-+		next->ranges[1].start = next->rule.dst_net;
-+		next->ranges[1].end = next->rule.dst_net | ~next->rule.dst_mask;
-+		dst_offset = 1U;
-+		dst_count = 1U;
-+		total_count = 2U;
-+	}
-+
-+	if (list_mode && dst_count) {
-+		u32 capture_start = capture;
-+		u32 capture_end = capture | ~capture_mask;
-+
-+		for (i = 0; i < dst_count; i++) {
++		for (j = 0; j < i; j++)
++			if (next->lists[j].list_id == source->list_id) {
++				err = -EINVAL;
++				goto out_free;
++			}
++		for (j = 0; j < source->range_count; j++) {
 +			const struct tun3_policy_range *range =
-+				&next->ranges[dst_offset + i];
++				&next->ranges[source->range_offset + j];
 +
-+			if (range->start < capture_start || range->end > capture_end) {
++			if (range->start > range->end ||
++			    (j && range->start <= range[-1].end)) {
 +				err = -EINVAL;
 +				goto out_free;
 +			}
 +		}
++		airoha_policy_build_range_set(list, next->ranges,
++						      source->range_offset,
++						      source->range_count,
++						      next->list_class_states[i]);
++		list->list_id = source->list_id;
 +	}
-+	if (((info->attrs[AIROHA_NPU_POLICY_A_SRC_INVERT] &&
-+	      nla_get_u8(info->attrs[AIROHA_NPU_POLICY_A_SRC_INVERT])) &&
-+	     (!list_mode || !src_count)) ||
-+	    ((info->attrs[AIROHA_NPU_POLICY_A_DST_INVERT] &&
-+	      nla_get_u8(info->attrs[AIROHA_NPU_POLICY_A_DST_INVERT])) &&
-+	     (!list_mode || !dst_count))) {
-+		err = -EINVAL;
-+		goto out_free;
-+	}
-+
-+	next->range_count = total_count;
-+	airoha_policy_build_range_set(&next->src_ranges, next->ranges,
-+					 src_offset, src_count,
-+					 next->src_class_states);
-+	if (dst_count)
-+		airoha_policy_build_range_set(&next->dst_ranges, next->ranges,
-+					     dst_offset, dst_count,
-+					     next->dst_class_states);
-+
-+	next->rule.flags = TUN3_POLICY_VALID | TUN3_POLICY_DEC_TTL |
-+			   TUN3_POLICY_REDIRECT;
-+	next->rule.src_range_count = src_count;
-+	next->rule.dst_range_count = dst_count;
-+	if (src_count) {
-+		next->rule.flags |= TUN3_POLICY_MATCH_SRC;
-+		if (info->attrs[AIROHA_NPU_POLICY_A_SRC_INVERT] &&
-+		    nla_get_u8(info->attrs[AIROHA_NPU_POLICY_A_SRC_INVERT]))
-+			next->rule.flags |= TUN3_POLICY_SRC_INVERT;
-+	}
-+	if (dst_count) {
-+		next->rule.flags |= TUN3_POLICY_MATCH_DST;
-+		if (info->attrs[AIROHA_NPU_POLICY_A_DST_INVERT] &&
-+		    nla_get_u8(info->attrs[AIROHA_NPU_POLICY_A_DST_INVERT]))
-+			next->rule.flags |= TUN3_POLICY_DST_INVERT;
-+	}
-+	next->rule.set_mark = mark;
-+	next->rule.set_mark_mask = ~0U;
-+	next->rule.flags |= TUN3_POLICY_SET_MARK;
-+
-+	if (info->attrs[AIROHA_NPU_POLICY_A_PROTOCOL])
-+		next->rule.proto = nla_get_u8(info->attrs[AIROHA_NPU_POLICY_A_PROTOCOL]);
-+	if (info->attrs[AIROHA_NPU_POLICY_A_DPORT_MIN])
-+		next->rule.dport_min = nla_get_u16(info->attrs[AIROHA_NPU_POLICY_A_DPORT_MIN]);
-+	else
-+		next->rule.dport_min = 0;
-+	if (info->attrs[AIROHA_NPU_POLICY_A_DPORT_MAX])
-+		next->rule.dport_max = nla_get_u16(info->attrs[AIROHA_NPU_POLICY_A_DPORT_MAX]);
-+	else
-+		next->rule.dport_max = 65535;
-+	if (next->rule.proto)
-+		next->rule.flags |= TUN3_POLICY_MATCH_PROTO;
-+	if (next->rule.dport_min || next->rule.dport_max != 65535) {
-+		if (!next->rule.proto || next->rule.dport_min > next->rule.dport_max) {
-+			err = -EINVAL;
-+			goto out_free;
-+		}
-+		next->rule.flags |= TUN3_POLICY_MATCH_DPORT;
-+	}
-+	if (info->attrs[AIROHA_NPU_POLICY_A_DEC_TTL] &&
-+	    !nla_get_u8(info->attrs[AIROHA_NPU_POLICY_A_DEC_TTL]))
-+		next->rule.flags &= ~TUN3_POLICY_DEC_TTL;
 +
 +	rtnl_lock();
-+	in = dev_get_by_name(&init_net, ingress);
-+	if (!in || !(in->flags & IFF_UP)) {
-+		err = -ENODEV;
-+		if (in)
-+			dev_put(in);
-+		goto out_unlock;
++	for (i = 1; i < next->action_count; i++) {
++		const struct airoha_npu_policy_wire_action *source = &wire->actions[i];
++		struct tun3_policy_action *action = &next->actions[i];
++
++		if (strscpy(gateway, source->gateway, sizeof(gateway)) < 0) {
++			err = -EINVAL;
++			goto out_unlock;
++		}
++		if (strscpy(egress, source->egress, sizeof(egress)) < 0) {
++			err = -EINVAL;
++			goto out_unlock;
++		}
++		if (source->action_id != i || !source->mark ||
++		    !gateway[0] || !egress[0] ||
++		    !in4_pton(gateway, -1, (u8 *)&next_hop, -1, NULL)) {
++			err = -EINVAL;
++			goto out_unlock;
++		}
++		action->action_id = i;
++		action->set_mark = source->mark;
++		action->set_mark_mask = ~0U;
++		action->flags = TUN3_POLICY_ACTION_VALID |
++				TUN3_POLICY_ACTION_REDIRECT;
++		err = airoha_policy_resolve(t, action, egress, next_hop);
++		if (err)
++			goto out_unlock;
 +	}
-+	next->rule.ingress_ifindex = in->ifindex;
-+	err = airoha_policy_resolve_ingress(t->eth, in,
-+					    &next->rule.ingress_port_mask);
-+	dev_put(in);
-+	if (err)
-+		goto out_unlock;
-+	next->rule.flags |= TUN3_POLICY_MATCH_INGRESS_PORT;
++	for (i = 0; i < next->rule_count; i++) {
++		const struct airoha_npu_policy_wire_rule *source = &wire->rules[i];
++		struct tun3_policy_rule *rule = &next->rules[i];
++		int src_idx = -1, dst_idx = -1;
++
++		if (!(source->flags & TUN3_POLICY_VALID) ||
++		    source->action_id >= next->action_count ||
++		    source->proto > 255U || source->src_invert > 1U ||
++		    source->dst_invert > 1U || source->dec_ttl > 1U ||
++		    source->dport_min > source->dport_max) {
++			err = -EINVAL;
++			goto out_unlock;
++		}
++		if (source->src_list_id != U32_MAX) {
++			src_idx = airoha_policy_find_list(next, source->src_list_id);
++			if (src_idx < 0) {
++				err = src_idx;
++				goto out_unlock;
++			}
++		}
++		if (source->dst_list_id != U32_MAX) {
++			dst_idx = airoha_policy_find_list(next, source->dst_list_id);
++			if (dst_idx < 0) {
++				err = dst_idx;
++				goto out_unlock;
++			}
++		}
++		rule->flags = TUN3_POLICY_VALID | TUN3_POLICY_MATCH_INGRESS_PORT;
++		rule->priority = i;
++		rule->action_id = source->action_id;
++		rule->src_list_idx = src_idx < 0 ? U32_MAX : (u32)src_idx;
++		rule->dst_list_idx = dst_idx < 0 ? U32_MAX : (u32)dst_idx;
++		if (src_idx >= 0) {
++			rule->flags |= TUN3_POLICY_MATCH_SRC;
++			rule->src_list_count = next->lists[src_idx].range_count;
++		}
++		if (dst_idx >= 0) {
++			rule->flags |= TUN3_POLICY_MATCH_DST;
++			rule->dst_list_count = next->lists[dst_idx].range_count;
++		}
++		if (source->src_invert) {
++			if (src_idx < 0) {
++				err = -EINVAL;
++				goto out_unlock;
++			}
++			rule->flags |= TUN3_POLICY_SRC_INVERT;
++		}
++		if (source->dst_invert) {
++			if (dst_idx < 0) {
++				err = -EINVAL;
++				goto out_unlock;
++			}
++			rule->flags |= TUN3_POLICY_DST_INVERT;
++		}
++		rule->proto = source->proto;
++		rule->dport_min = source->dport_min;
++		rule->dport_max = source->dport_max;
++		if (source->proto)
++			rule->flags |= TUN3_POLICY_MATCH_PROTO;
++		if (source->dport_min || source->dport_max != 65535U) {
++			if (!source->proto) {
++				err = -EINVAL;
++				goto out_unlock;
++			}
++			rule->flags |= TUN3_POLICY_MATCH_DPORT;
++		}
++		if (source->dec_ttl)
++			rule->flags |= TUN3_POLICY_DEC_TTL;
++		if (strscpy(ingress, source->ingress, sizeof(ingress)) < 0) {
++			err = -EINVAL;
++			goto out_unlock;
++		}
++		in = dev_get_by_name(&init_net, ingress);
++		if (!in || !(in->flags & IFF_UP)) {
++			if (in)
++				dev_put(in);
++			err = -ENODEV;
++			goto out_unlock;
++		}
++		rule->ingress_ifindex = in->ifindex;
++		err = airoha_policy_resolve_ingress(t->eth, in,
++						    &rule->ingress_port_mask);
++		dev_put(in);
++		if (err)
++			goto out_unlock;
++	}
 +
 +	mutex_lock(&t->lock);
-+	err = airoha_policy_resolve(t, &next->rule, egress, next_hop);
-+	if (!err) {
-+		memcpy(&t->policy, next, sizeof(*next));
-+		WRITE_ONCE(t->policy.active, true);
++	next->epoch = t->policy.epoch ? t->policy.epoch + 1U : 1U;
++	for (i = 0; i < next->list_count; i++) {
++		int old_idx = airoha_policy_find_list(&t->policy,
++						      next->lists[i].list_id);
++		if (old_idx >= 0 &&
++		    t->policy.lists[old_idx].range_count == next->lists[i].range_count &&
++		    !memcmp(&t->policy.ranges[t->policy.lists[old_idx].range_offset],
++			    &next->ranges[next->lists[i].range_offset],
++			    next->lists[i].range_count * sizeof(next->ranges[0])))
++			next->lists[i].generation =
++				t->policy.lists[old_idx].generation;
++		else
++			next->lists[i].generation = next->epoch;
 +	}
++	for (i = 0; i < next->rule_count; i++) {
++		bool changed = !t->policy.active || i >= t->policy.rule_count ||
++			       !airoha_policy_rule_equal(&next->rules[i], next,
++						 &t->policy.rules[i], &t->policy);
++		prefix_epoch = max(prefix_epoch, changed ? next->epoch :
++				   t->policy.rules[i].prefix_epoch);
++		next->rules[i].prefix_epoch = prefix_epoch;
++	}
++	next->fallback_epoch = t->policy.active &&
++		t->policy.rule_count == next->rule_count ? prefix_epoch : next->epoch;
++	next->active = true;
++	memcpy(&t->policy, next, sizeof(*next));
 +	mutex_unlock(&t->lock);
++	err = 0;
 +
 +out_unlock:
 +	rtnl_unlock();
 +	if (err)
 +		goto out_free;
-+
 +	mod_delayed_work(system_wq, &t->sync_work, 0);
 +	flush_delayed_work(&t->sync_work);
-+
 +	mutex_lock(&t->lock);
 +	if (!t->core_running || !t->ifc_active) {
 +		WRITE_ONCE(t->policy.active, false);
 +		err = -ENODEV;
 +	}
 +	mutex_unlock(&t->lock);
-+	if (err) {
-+		mod_delayed_work(system_wq, &t->sync_work, 0);
-+		flush_delayed_work(&t->sync_work);
-+	}
 +out_free:
-+	kvfree(dst_input);
 +	kvfree(next);
 +	return err;
 +}
-+
 +static int airoha_policy_get(struct sk_buff *skb, struct genl_info *info)
 +{
 +	struct airoha_npu_tunnel *t = policy_instance;
 +	struct sk_buff *reply;
-+	struct tun3_policy_rule rule;
 +	void *msg;
-+	u32 active, rx_pkts = 0, tx_pkts = 0, src_ranges = 0, dst_ranges = 0;
++	u32 active, rule_count = 0, list_count = 0, action_count = 0;
++	u32 range_count = 0, flow_hits = 0, flow_misses = 0;
++	u32 flow_inserts = 0, flow_evictions = 0, flow_stale = 0;
 +	int err = 0;
 +
 +	if (!t)
 +		return -ENODEV;
 +	mutex_lock(&t->lock);
 +	active = READ_ONCE(t->policy.active);
-+	rule = t->policy.rule;
-+	src_ranges = t->policy.src_ranges.range_count;
-+	dst_ranges = t->policy.dst_ranges.range_count;
-+	if (t->shm && active) {
-+		rx_pkts = readl(&t->shm->policies[0].rx_pkts);
-+		tx_pkts = readl(&t->shm->policies[0].tx_pkts);
++	if (active) {
++		rule_count = t->policy.rule_count;
++		list_count = t->policy.list_count;
++		action_count = t->policy.action_count;
++		range_count = t->policy.range_count;
++	}
++	if (t->shm) {
++		flow_hits = readl(&t->shm->flow_cache_hits);
++		flow_misses = readl(&t->shm->flow_cache_misses);
++		flow_inserts = readl(&t->shm->flow_cache_inserts);
++		flow_evictions = readl(&t->shm->flow_cache_evictions);
++		flow_stale = readl(&t->shm->flow_cache_stale);
 +	}
 +	mutex_unlock(&t->lock);
 +
@@ -802,17 +770,32 @@ Unsupported traffic retains CDM1 Linux fallback.
 +	}
 +	err = nla_put_u32(reply, AIROHA_NPU_POLICY_A_ENABLED, active);
 +	if (!err)
-+		err = nla_put_u32(reply, AIROHA_NPU_POLICY_A_MARK, rule.set_mark);
++		err = nla_put_u32(reply, AIROHA_NPU_POLICY_A_POLICY_RULE_COUNT,
++				rule_count);
 +	if (!err)
-+		err = nla_put_u32(reply, AIROHA_NPU_POLICY_A_RX_PACKETS, rx_pkts);
++		err = nla_put_u32(reply, AIROHA_NPU_POLICY_A_POLICY_LIST_COUNT,
++				list_count);
 +	if (!err)
-+		err = nla_put_u32(reply, AIROHA_NPU_POLICY_A_TX_PACKETS, tx_pkts);
++		err = nla_put_u32(reply, AIROHA_NPU_POLICY_A_POLICY_ACTION_COUNT,
++				action_count);
 +	if (!err)
 +		err = nla_put_u32(reply, AIROHA_NPU_POLICY_A_SRC_RANGE_COUNT,
-+				src_ranges);
++				range_count);
 +	if (!err)
-+		err = nla_put_u32(reply, AIROHA_NPU_POLICY_A_DST_RANGE_COUNT,
-+				dst_ranges);
++		err = nla_put_u32(reply, AIROHA_NPU_POLICY_A_FLOW_CACHE_HITS,
++				flow_hits);
++	if (!err)
++		err = nla_put_u32(reply, AIROHA_NPU_POLICY_A_FLOW_CACHE_MISSES,
++				flow_misses);
++	if (!err)
++		err = nla_put_u32(reply, AIROHA_NPU_POLICY_A_FLOW_CACHE_INSERTS,
++				flow_inserts);
++	if (!err)
++		err = nla_put_u32(reply, AIROHA_NPU_POLICY_A_FLOW_CACHE_EVICTIONS,
++				flow_evictions);
++	if (!err)
++		err = nla_put_u32(reply, AIROHA_NPU_POLICY_A_FLOW_CACHE_STALE,
++				flow_stale);
 +	if (err) {
 +		nlmsg_free(reply);
 +		return err;
@@ -824,52 +807,28 @@ Unsupported traffic retains CDM1 Linux fallback.
 +static int airoha_policy_clear(struct sk_buff *skb, struct genl_info *info)
 +{
 +	struct airoha_npu_tunnel *t = policy_instance;
++	u32 next_epoch;
 +
 +	if (!t)
 +		return -ENODEV;
 +	mutex_lock(&t->lock);
++	next_epoch = t->policy.epoch + 1U;
 +	WRITE_ONCE(t->policy.active, false);
 +	memset(&t->policy, 0, sizeof(t->policy));
++	t->policy.epoch = next_epoch;
 +	mutex_unlock(&t->lock);
 +	mod_delayed_work(system_wq, &t->sync_work, 0);
 +	flush_delayed_work(&t->sync_work);
 +	return 0;
 +}
 +
-+static const struct nla_policy airoha_npu_policy_nla_policy[AIROHA_NPU_POLICY_A_MAX + 1] = {
-+	[AIROHA_NPU_POLICY_A_ENABLED] = { .type = NLA_U32 },
-+	[AIROHA_NPU_POLICY_A_INGRESS] = { .type = NLA_NUL_STRING, .len = IFNAMSIZ - 1 },
-+	[AIROHA_NPU_POLICY_A_EGRESS] = { .type = NLA_NUL_STRING, .len = IFNAMSIZ - 1 },
-+	[AIROHA_NPU_POLICY_A_SRC] = { .type = NLA_NUL_STRING, .len = INET_ADDRSTRLEN - 1 },
-+	[AIROHA_NPU_POLICY_A_SRC_PLEN] = { .type = NLA_U8 },
-+	[AIROHA_NPU_POLICY_A_DST] = { .type = NLA_NUL_STRING, .len = INET_ADDRSTRLEN - 1 },
-+	[AIROHA_NPU_POLICY_A_DST_PLEN] = { .type = NLA_U8 },
-+	[AIROHA_NPU_POLICY_A_NEXT_HOP] = { .type = NLA_NUL_STRING, .len = INET_ADDRSTRLEN - 1 },
-+	[AIROHA_NPU_POLICY_A_PROTOCOL] = { .type = NLA_U8 },
-+	[AIROHA_NPU_POLICY_A_DPORT_MIN] = { .type = NLA_U16 },
-+	[AIROHA_NPU_POLICY_A_DPORT_MAX] = { .type = NLA_U16 },
-+	[AIROHA_NPU_POLICY_A_MARK] = { .type = NLA_U32 },
-+	[AIROHA_NPU_POLICY_A_DEC_TTL] = { .type = NLA_U8 },
-+	[AIROHA_NPU_POLICY_A_RX_PACKETS] = { .type = NLA_U32 },
-+	[AIROHA_NPU_POLICY_A_TX_PACKETS] = { .type = NLA_U32 },
-+	[AIROHA_NPU_POLICY_A_SRC_RANGES] = {
++static const struct nla_policy
++airoha_npu_policy_nla_policy[AIROHA_NPU_POLICY_A_MAX + 1] = {
++	[AIROHA_NPU_POLICY_A_SNAPSHOT] = {
 +		.type = NLA_BINARY,
-+		.len = TUN3_MAX_POLICY_RANGES_PER_SET * sizeof(struct airoha_npu_policy_range),
-+	},
-+	[AIROHA_NPU_POLICY_A_DST_RANGES] = {
-+		.type = NLA_BINARY,
-+		.len = TUN3_MAX_POLICY_RANGES_PER_SET * sizeof(struct airoha_npu_policy_range),
-+	},
-+	[AIROHA_NPU_POLICY_A_SRC_RANGE_COUNT] = { .type = NLA_U32 },
-+	[AIROHA_NPU_POLICY_A_DST_RANGE_COUNT] = { .type = NLA_U32 },
-+	[AIROHA_NPU_POLICY_A_SRC_INVERT] = { .type = NLA_U8 },
-+	[AIROHA_NPU_POLICY_A_DST_INVERT] = { .type = NLA_U8 },
-+	[AIROHA_NPU_POLICY_A_CAPTURE] = {
-+		.type = NLA_NUL_STRING,
-+		.len = AIROHA_NPU_POLICY_CIDR_TEXT_MAX - 1,
++		.len = sizeof(struct airoha_npu_policy_snapshot),
 +	},
 +};
-+
 +static const struct genl_small_ops airoha_npu_policy_ops[] = {
 +	{
 +		.cmd = AIROHA_NPU_POLICY_CMD_SET,
@@ -900,7 +859,7 @@ Unsupported traffic retains CDM1 Linux fallback.
  /* ---------- DebugFS Interface (/sys/kernel/debug/airoha_npu_tunnel/) ---------- */
  
  static int airoha_npu_tunnel_status_show(struct seq_file *s, void *unused)
-@@ -1276,9 +2023,9 @@
+@@ -1276,9 +1985,9 @@
  	cyc = readl(&shm->busy_cycles_lo) |
  	      ((u64)readl(&shm->busy_cycles_hi) << 32);
  
@@ -912,32 +871,35 @@ Unsupported traffic retains CDM1 Linux fallback.
  	seq_printf(s, "ifc_active=%u ifc_rules=%u ifc_cfg=0x%08x\n",
  		   t->ifc_active, t->ifc_rules_used,
  		   airoha_fe_rr(t->eth, REG_FE_CSR_IFC_CFG));
-@@ -1351,6 +2098,24 @@
+@@ -1351,6 +2060,27 @@
  			   dh->eth_hdr + 6, dh->tx_msg0, dh->tx_msg1, dh->flags);
  	}
  
-+	seq_printf(s, "=== Policies (%u) ===\n", t->policy.active ? 1 : 0);
++	seq_printf(s, "=== Policies (%u) ===\n",
++		   t->policy.active ? t->policy.rule_count : 0U);
 +	if (t->policy.active) {
-+		__be32 src = htonl(t->policy.rule.src_net);
-+		__be32 dst = htonl(t->policy.rule.dst_net);
-+		u32 rxp = t->shm ? readl(&t->shm->policies[0].rx_pkts) : 0;
-+		u32 txp = t->shm ? readl(&t->shm->policies[0].tx_pkts) : 0;
++		u32 i;
 +
-+		seq_printf(s,
-+			   "[0] %pI4/%u -> %pI4/%u sport_mask=0x%x mark=0x%x dmac=%pM smac=%pM msg0=0x%08x msg1=0x%08x src_ranges=%u dst_ranges=%u rx=%u tx=%u\n",
-+			   &src, hweight32(t->policy.rule.src_mask),
-+			   &dst, hweight32(t->policy.rule.dst_mask),
-+			   t->policy.rule.ingress_port_mask,
-+			   t->policy.rule.set_mark, t->policy.rule.eth_hdr,
-+			   t->policy.rule.eth_hdr + 6, t->policy.rule.tx_msg0,
-+			   t->policy.rule.tx_msg1, t->policy.src_ranges.range_count,
-+			   t->policy.dst_ranges.range_count, rxp, txp);
++		seq_printf(s, "epoch=%u actions=%u lists=%u ranges=%u fallback_epoch=%u\n",
++			   t->policy.epoch, t->policy.action_count,
++			   t->policy.list_count, t->policy.range_count,
++			   t->policy.fallback_epoch);
++		for (i = 0; i < t->policy.rule_count; i++) {
++			const struct tun3_policy_rule *rule = &t->policy.rules[i];
++			seq_printf(s,
++				   "[%u] action=%u src_list=%u dst_list=%u sport=0x%x flags=0x%x epoch=%u rx=%u tx=%u\n",
++				   i, rule->action_id, rule->src_list_idx,
++				   rule->dst_list_idx, rule->ingress_port_mask,
++				   rule->flags, rule->prefix_epoch,
++				   t->shm ? readl(&t->shm->policies[i].rx_pkts) : 0,
++				   t->shm ? readl(&t->shm->policies[i].tx_pkts) : 0);
++		}
 +	}
 +
  	seq_puts(s, "=== Encap Steering Ports ===\n");
  	spin_lock_bh(&t->cache_lock);
  	for (i = 0; i < AIROHA_NPU_TUNNEL_MAX_EPORTS; i++) {
-@@ -1625,6 +2390,11 @@
+@@ -1625,6 +2355,11 @@
  	err = register_netevent_notifier(&t->netevent_nb);
  	if (err)
  		goto err_unreg_fib;
@@ -949,7 +911,7 @@ Unsupported traffic retains CDM1 Linux fallback.
  
  	t->debugfs_dir = debugfs_create_dir("airoha_npu_tunnel", NULL);
  	if (!IS_ERR_OR_NULL(t->debugfs_dir)) {
-@@ -1649,6 +2419,8 @@
+@@ -1649,6 +2384,8 @@
  		 AIROHA_NPU_TUNNEL_HART);
  	return;
  
@@ -958,7 +920,7 @@ Unsupported traffic retains CDM1 Linux fallback.
  err_unreg_fib:
  	unregister_fib_notifier(&init_net, &t->fib_nb);
  err_unreg_inetaddr:
-@@ -1667,6 +2439,8 @@
+@@ -1667,6 +2404,8 @@
  		return;
  
  	eth->npu_tunnel = NULL;
@@ -974,20 +936,26 @@ Unsupported traffic retains CDM1 Linux fallback.
  
  #define TUN3_SHM_MAGIC          0x54554E33U /* "TUN3" */
 -#define TUN3_SHM_ABI_VER        3U
-+#define TUN3_SHM_ABI_VER        6U
++#define TUN3_SHM_ABI_VER        7U
  #define TUN3_POOL_MAGIC         0x504F4F4CU /* "POOL" */
  
  /* Physical / NPU-uncached layout inside npu-binary@84000000 (10 MiB) */
-@@ -41,6 +41,17 @@
+@@ -41,6 +41,23 @@
  #define TUN3_MAX_TUNNELS        16U
  #define TUN3_MAX_ENCAP_ROUTES   32U
  #define TUN3_MAX_DECAP_HOSTS    32U
 +#define TUN3_MAX_POLICIES        8U
++#define TUN3_MAX_POLICY_ACTIONS  8U
++#define TUN3_MAX_POLICY_LISTS          10U
 +#define TUN3_MAX_POLICY_RANGES          6144U
 +#define TUN3_MAX_POLICY_RANGES_PER_SET  4096U
 +#define TUN3_POLICY_RANGE_BUCKETS        256U
 +#define TUN3_POLICY_CLASS_BLOCKS       65536U
 +#define TUN3_POLICY_CLASS_WORDS         4096U
++#define TUN3_POLICY_FLOW_CACHE_ENTRIES  512U
++#define TUN3_POLICY_FLOW_CACHE_WAYS      2U
++#define TUN3_POLICY_FLOW_CACHE_SETS \
++	(TUN3_POLICY_FLOW_CACHE_ENTRIES / TUN3_POLICY_FLOW_CACHE_WAYS)
 +
 +#define TUN3_POLICY_CLASS_NONE           0U
 +#define TUN3_POLICY_CLASS_ALL            1U
@@ -996,7 +964,7 @@ Unsupported traffic retains CDM1 Linux fallback.
  
  /* Global ctrl_flags */
  #define TUN3_F_OWN_RX17         (1U << 0)
-@@ -112,6 +123,63 @@
+@@ -112,6 +129,76 @@
  	tun_u32 reserved[3];
  };
  
@@ -1015,13 +983,21 @@ Unsupported traffic retains CDM1 Linux fallback.
 +#define TUN3_POLICY_REWRITE_L2     (1U << 11)
 +#define TUN3_POLICY_DEC_TTL        (1U << 12)
 +#define TUN3_POLICY_MATCH_INGRESS_PORT (1U << 13)
++#define TUN3_POLICY_ACTION_DIRECT      0U
++
++#define TUN3_POLICY_ACTION_VALID       (1U << 0)
++#define TUN3_POLICY_ACTION_SET_MARK    (1U << 1)
++#define TUN3_POLICY_ACTION_REDIRECT    (1U << 2)
++#define TUN3_POLICY_ACTION_REWRITE_L2  (1U << 3)
 +
 +struct tun3_policy_range {
 +	tun_u32 start;
 +	tun_u32 end;
 +};
 +
-+struct tun3_policy_range_set {
++struct tun3_policy_list {
++	tun_u32 list_id;
++	tun_u32 generation;
 +	tun_u32 range_offset;
 +	tun_u32 range_count;
 +	tun_u32 bucket_start[TUN3_POLICY_RANGE_BUCKETS];
@@ -1031,24 +1007,18 @@ Unsupported traffic retains CDM1 Linux fallback.
 +struct tun3_policy_rule {
 +	tun_u32 flags;
 +	tun_u32 priority;
++	tun_u32 action_id;
 +	tun_u32 ingress_ifindex;
 +	tun_u32 ingress_port_mask; /* Bits indexed by QDMA RX msg1.SPORT/FE port */
-+	tun_u32 src_net;
-+	tun_u32 src_mask;
-+	tun_u32 dst_net;
-+	tun_u32 dst_mask;
++	tun_u32 src_list_idx;
++	tun_u32 dst_list_idx;
++	tun_u32 prefix_epoch;
++	tun_u32 src_list_count;
++	tun_u32 dst_list_count;
 +	tun_u32 proto;            /* 0 = any, otherwise IANA protocol number */
-+	tun_u32 src_range_count;
-+	tun_u32 dst_range_count;
 +	tun_u16 dport_min;
 +	tun_u16 dport_max;
-+	tun_u32 match_mark;
-+	tun_u32 match_mark_mask;
-+	tun_u32 set_mark;
-+	tun_u32 set_mark_mask;
-+	tun_u32 tx_msg0;
-+	tun_u32 tx_msg1;
-+	tun_u8  eth_hdr[16];
++	tun_u32 reserved[4];
 +	tun_u32 rx_pkts;
 +	tun_u32 tx_pkts;
 +	tun_u32 rx_bytes_lo;
@@ -1057,16 +1027,43 @@ Unsupported traffic retains CDM1 Linux fallback.
 +	tun_u32 tx_bytes_hi;
 +};
 +
++struct tun3_policy_action {
++	tun_u32 flags;
++	tun_u32 action_id;
++	tun_u32 set_mark;
++	tun_u32 set_mark_mask;
++	tun_u32 tx_msg0;
++	tun_u32 tx_msg1;
++	tun_u8  eth_hdr[16];
++	tun_u32 reserved[2];
++};
++
  struct tun3_shm {
  	/* +0x000: Status & global telemetry (written by Core 6) */
  	tun_u32 magic;
-@@ -148,12 +216,20 @@
+@@ -140,7 +227,12 @@
+ 	tun_u32 rx_ring_idx;
+ 	tun_u32 tx_ring_idx;
+ 	tun_u32 pool_magic;
+-	tun_u32 reserved_stat[6];
++	tun_u32 flow_cache_hits;
++	tun_u32 flow_cache_misses;
++	tun_u32 flow_cache_inserts;
++	tun_u32 flow_cache_evictions;
++	tun_u32 flow_cache_stale;
++	tun_u32 policy_epoch;
+ 
+ 	/* +0x080: Control header (written by Linux kernel with seqlock cfg_seq) */
+ 	tun_u32 cfg_seq;          /* Odd = kernel updating, Even = ready */
+@@ -148,12 +240,22 @@
  	tun_u32 tunnel_count;
  	tun_u32 encap_route_count;
  	tun_u32 decap_host_count;
 -	tun_u32 reserved_ctrl[3];
 +	tun_u32 policy_rule_count;
 +	tun_u32 policy_range_count;
++	tun_u32 policy_list_count;
++	tun_u32 policy_action_count;
 +	tun_u32 reserved_ctrl;
  
  	/* +0x0A0: Tables */
@@ -1074,44 +1071,60 @@ Unsupported traffic retains CDM1 Linux fallback.
  	struct tun3_encap_route encap_routes[TUN3_MAX_ENCAP_ROUTES];
  	struct tun3_decap_host  decap_hosts[TUN3_MAX_DECAP_HOSTS];
 +	struct tun3_policy_rule policies[TUN3_MAX_POLICIES];
-+	struct tun3_policy_range_set policy_src_ranges;
-+	struct tun3_policy_range_set policy_dst_ranges;
++	struct tun3_policy_action policy_actions[TUN3_MAX_POLICY_ACTIONS];
++	struct tun3_policy_list policy_lists[TUN3_MAX_POLICY_LISTS];
 +	struct tun3_policy_range policy_ranges[TUN3_MAX_POLICY_RANGES];
-+	tun_u32 policy_src_class_states[TUN3_POLICY_CLASS_WORDS];
-+	tun_u32 policy_dst_class_states[TUN3_POLICY_CLASS_WORDS];
++	tun_u32 policy_list_class_states[TUN3_MAX_POLICY_LISTS]
++					  [TUN3_POLICY_CLASS_WORDS];
  
  	/* Persistent zero-copy TX31 buffer ownership table */
  	tun_u32 tx_pool[TUN3_RING_NDESC];
-@@ -163,7 +239,11 @@
+@@ -163,7 +265,13 @@
  _Static_assert(sizeof(struct tun3_tunnel) == 88, "tun3_tunnel size");
  _Static_assert(sizeof(struct tun3_encap_route) == 32, "tun3_encap_route size");
  _Static_assert(sizeof(struct tun3_decap_host) == 48, "tun3_decap_host size");
 -_Static_assert(sizeof(struct tun3_shm) < 0x10000, "tun3_shm fits in 64KiB");
 +_Static_assert(sizeof(struct tun3_policy_range) == 8, "tun3_policy_range size");
-+_Static_assert(sizeof(struct tun3_policy_range_set) == 2056,
-+	       "tun3_policy_range_set size");
-+_Static_assert(sizeof(struct tun3_policy_rule) == 112, "tun3_policy_rule size");
++_Static_assert(sizeof(struct tun3_policy_list) == 2064,
++	       "tun3_policy_list size");
++_Static_assert(sizeof(struct tun3_policy_rule) == 88, "tun3_policy_rule size");
++_Static_assert(sizeof(struct tun3_policy_action) == 48,
++	       "tun3_policy_action size");
 +_Static_assert(sizeof(struct tun3_shm) < 0x40000, "tun3_shm fits in 256KiB");
  #endif
  
  #endif /* AIROHA_NPU_TUNNEL_ABI_H */
 --- /dev/null
 +++ b/drivers/net/ethernet/airoha/airoha_npu_policy_abi.h
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,134 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef AIROHA_NPU_POLICY_ABI_H
 +#define AIROHA_NPU_POLICY_ABI_H
 +
 +#define AIROHA_NPU_POLICY_FAMILY_NAME "airoha_policy"
-+#define AIROHA_NPU_POLICY_FAMILY_VERSION 3
++#define AIROHA_NPU_POLICY_FAMILY_VERSION 4
 +#define AIROHA_NPU_POLICY_MAX_RANGES 6144
 +#define AIROHA_NPU_POLICY_MAX_RANGES_PER_SET 4096
 +#define AIROHA_NPU_POLICY_CIDR_TEXT_MAX 20
++#define AIROHA_NPU_POLICY_MAX_RULES 8
++#define AIROHA_NPU_POLICY_MAX_ACTIONS 8
++#define AIROHA_NPU_POLICY_MAX_LISTS 10
++#define AIROHA_NPU_POLICY_SNAPSHOT_MAGIC 0x4e503756U /* "NP7V" */
++#define AIROHA_NPU_POLICY_WIRE_VALID          (1U << 0)
++#define AIROHA_NPU_POLICY_WIRE_MATCH_DST      (1U << 1)
++#define AIROHA_NPU_POLICY_WIRE_DST_INVERT     (1U << 2)
++#define AIROHA_NPU_POLICY_WIRE_MATCH_SRC      (1U << 3)
++#define AIROHA_NPU_POLICY_WIRE_SRC_INVERT     (1U << 4)
++#define AIROHA_NPU_POLICY_WIRE_MATCH_PROTO    (1U << 5)
++#define AIROHA_NPU_POLICY_WIRE_MATCH_DPORT    (1U << 6)
++#define AIROHA_NPU_POLICY_WIRE_MATCH_INGRESS  (1U << 13)
 +
 +#ifndef __KERNEL__
 +#include <linux/genetlink.h>
 +_Static_assert(sizeof(AIROHA_NPU_POLICY_FAMILY_NAME) <= GENL_NAMSIZ,
 +	       "genetlink family name must fit in GENL_NAMSIZ with NUL");
++#else
++#include <linux/types.h>
 +#endif
 +
 +enum airoha_npu_policy_cmd {
@@ -1149,6 +1162,15 @@ Unsupported traffic retains CDM1 Linux fallback.
 +	AIROHA_NPU_POLICY_A_DST_RANGES,
 +	AIROHA_NPU_POLICY_A_SRC_RANGE_COUNT,
 +	AIROHA_NPU_POLICY_A_DST_RANGE_COUNT,
++	AIROHA_NPU_POLICY_A_POLICY_RULE_COUNT,
++	AIROHA_NPU_POLICY_A_POLICY_LIST_COUNT,
++	AIROHA_NPU_POLICY_A_POLICY_ACTION_COUNT,
++	AIROHA_NPU_POLICY_A_FLOW_CACHE_HITS,
++	AIROHA_NPU_POLICY_A_FLOW_CACHE_MISSES,
++	AIROHA_NPU_POLICY_A_FLOW_CACHE_INSERTS,
++	AIROHA_NPU_POLICY_A_FLOW_CACHE_EVICTIONS,
++	AIROHA_NPU_POLICY_A_FLOW_CACHE_STALE,
++	AIROHA_NPU_POLICY_A_SNAPSHOT,
 +	__AIROHA_NPU_POLICY_A_MAX,
 +};
 +#define AIROHA_NPU_POLICY_A_MAX (__AIROHA_NPU_POLICY_A_MAX - 1)
@@ -1157,5 +1179,55 @@ Unsupported traffic retains CDM1 Linux fallback.
 +	uint32_t start;
 +	uint32_t end;
 +};
++
++struct airoha_npu_policy_wire_action {
++	uint32_t action_id;
++	uint32_t mark;
++	uint32_t flags;
++	char gateway[16];
++	char egress[16];
++};
++
++struct airoha_npu_policy_wire_list {
++	uint32_t list_id;
++	uint32_t range_offset;
++	uint32_t range_count;
++};
++
++struct airoha_npu_policy_wire_rule {
++	uint32_t flags;
++	uint32_t priority;
++	uint32_t action_id;
++	uint32_t src_list_id;
++	uint32_t dst_list_id;
++	uint32_t proto;
++	uint16_t dport_min;
++	uint16_t dport_max;
++	uint8_t src_invert;
++	uint8_t dst_invert;
++	uint8_t dec_ttl;
++	uint8_t reserved;
++	char ingress[16];
++};
++
++struct airoha_npu_policy_snapshot {
++	uint32_t magic;
++	uint32_t version;
++	uint32_t rule_count;
++	uint32_t action_count;
++	uint32_t list_count;
++	uint32_t range_count;
++	uint32_t reserved[3];
++	char capture[AIROHA_NPU_POLICY_CIDR_TEXT_MAX];
++	struct airoha_npu_policy_wire_action actions[AIROHA_NPU_POLICY_MAX_ACTIONS];
++	struct airoha_npu_policy_wire_list lists[AIROHA_NPU_POLICY_MAX_LISTS];
++	struct airoha_npu_policy_wire_rule rules[AIROHA_NPU_POLICY_MAX_RULES];
++	struct airoha_npu_policy_range ranges[AIROHA_NPU_POLICY_MAX_RANGES];
++};
++
++#ifndef __KERNEL__
++_Static_assert(sizeof(struct airoha_npu_policy_snapshot) < 65536,
++	       "policy snapshot must fit one netlink attribute");
++#endif
 +
 +#endif

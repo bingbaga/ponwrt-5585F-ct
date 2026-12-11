@@ -3,15 +3,29 @@
 #define AIROHA_NPU_POLICY_ABI_H
 
 #define AIROHA_NPU_POLICY_FAMILY_NAME "airoha_policy"
-#define AIROHA_NPU_POLICY_FAMILY_VERSION 3
+#define AIROHA_NPU_POLICY_FAMILY_VERSION 4
 #define AIROHA_NPU_POLICY_MAX_RANGES 6144
 #define AIROHA_NPU_POLICY_MAX_RANGES_PER_SET 4096
 #define AIROHA_NPU_POLICY_CIDR_TEXT_MAX 20
+#define AIROHA_NPU_POLICY_MAX_RULES 8
+#define AIROHA_NPU_POLICY_MAX_ACTIONS 8
+#define AIROHA_NPU_POLICY_MAX_LISTS 10
+#define AIROHA_NPU_POLICY_SNAPSHOT_MAGIC 0x4e503756U /* "NP7V" */
+#define AIROHA_NPU_POLICY_WIRE_VALID          (1U << 0)
+#define AIROHA_NPU_POLICY_WIRE_MATCH_DST      (1U << 1)
+#define AIROHA_NPU_POLICY_WIRE_DST_INVERT     (1U << 2)
+#define AIROHA_NPU_POLICY_WIRE_MATCH_SRC      (1U << 3)
+#define AIROHA_NPU_POLICY_WIRE_SRC_INVERT     (1U << 4)
+#define AIROHA_NPU_POLICY_WIRE_MATCH_PROTO    (1U << 5)
+#define AIROHA_NPU_POLICY_WIRE_MATCH_DPORT    (1U << 6)
+#define AIROHA_NPU_POLICY_WIRE_MATCH_INGRESS  (1U << 13)
 
 #ifndef __KERNEL__
 #include <linux/genetlink.h>
 _Static_assert(sizeof(AIROHA_NPU_POLICY_FAMILY_NAME) <= GENL_NAMSIZ,
 	       "genetlink family name must fit in GENL_NAMSIZ with NUL");
+#else
+#include <linux/types.h>
 #endif
 
 enum airoha_npu_policy_cmd {
@@ -49,6 +63,15 @@ enum airoha_npu_policy_attr {
 	AIROHA_NPU_POLICY_A_DST_RANGES,
 	AIROHA_NPU_POLICY_A_SRC_RANGE_COUNT,
 	AIROHA_NPU_POLICY_A_DST_RANGE_COUNT,
+	AIROHA_NPU_POLICY_A_POLICY_RULE_COUNT,
+	AIROHA_NPU_POLICY_A_POLICY_LIST_COUNT,
+	AIROHA_NPU_POLICY_A_POLICY_ACTION_COUNT,
+	AIROHA_NPU_POLICY_A_FLOW_CACHE_HITS,
+	AIROHA_NPU_POLICY_A_FLOW_CACHE_MISSES,
+	AIROHA_NPU_POLICY_A_FLOW_CACHE_INSERTS,
+	AIROHA_NPU_POLICY_A_FLOW_CACHE_EVICTIONS,
+	AIROHA_NPU_POLICY_A_FLOW_CACHE_STALE,
+	AIROHA_NPU_POLICY_A_SNAPSHOT,
 	__AIROHA_NPU_POLICY_A_MAX,
 };
 #define AIROHA_NPU_POLICY_A_MAX (__AIROHA_NPU_POLICY_A_MAX - 1)
@@ -57,5 +80,55 @@ struct airoha_npu_policy_range {
 	uint32_t start;
 	uint32_t end;
 };
+
+struct airoha_npu_policy_wire_action {
+	uint32_t action_id;
+	uint32_t mark;
+	uint32_t flags;
+	char gateway[16];
+	char egress[16];
+};
+
+struct airoha_npu_policy_wire_list {
+	uint32_t list_id;
+	uint32_t range_offset;
+	uint32_t range_count;
+};
+
+struct airoha_npu_policy_wire_rule {
+	uint32_t flags;
+	uint32_t priority;
+	uint32_t action_id;
+	uint32_t src_list_id;
+	uint32_t dst_list_id;
+	uint32_t proto;
+	uint16_t dport_min;
+	uint16_t dport_max;
+	uint8_t src_invert;
+	uint8_t dst_invert;
+	uint8_t dec_ttl;
+	uint8_t reserved;
+	char ingress[16];
+};
+
+struct airoha_npu_policy_snapshot {
+	uint32_t magic;
+	uint32_t version;
+	uint32_t rule_count;
+	uint32_t action_count;
+	uint32_t list_count;
+	uint32_t range_count;
+	uint32_t reserved[3];
+	char capture[AIROHA_NPU_POLICY_CIDR_TEXT_MAX];
+	struct airoha_npu_policy_wire_action actions[AIROHA_NPU_POLICY_MAX_ACTIONS];
+	struct airoha_npu_policy_wire_list lists[AIROHA_NPU_POLICY_MAX_LISTS];
+	struct airoha_npu_policy_wire_rule rules[AIROHA_NPU_POLICY_MAX_RULES];
+	struct airoha_npu_policy_range ranges[AIROHA_NPU_POLICY_MAX_RANGES];
+};
+
+#ifndef __KERNEL__
+_Static_assert(sizeof(struct airoha_npu_policy_snapshot) < 65536,
+	       "policy snapshot must fit one netlink attribute");
+#endif
 
 #endif

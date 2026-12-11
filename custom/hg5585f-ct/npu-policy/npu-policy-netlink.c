@@ -684,6 +684,30 @@ static int status(int fd, int family)
 				case AIROHA_NPU_POLICY_A_DST_RANGE_COUNT:
 					printf("dst_ranges=%u\n", value);
 					break;
+				case AIROHA_NPU_POLICY_A_POLICY_RULE_COUNT:
+					printf("policy_rules=%u\n", value);
+					break;
+				case AIROHA_NPU_POLICY_A_POLICY_LIST_COUNT:
+					printf("policy_lists=%u\n", value);
+					break;
+				case AIROHA_NPU_POLICY_A_POLICY_ACTION_COUNT:
+					printf("policy_actions=%u\n", value);
+					break;
+				case AIROHA_NPU_POLICY_A_FLOW_CACHE_HITS:
+					printf("flow_hits=%u\n", value);
+					break;
+				case AIROHA_NPU_POLICY_A_FLOW_CACHE_MISSES:
+					printf("flow_misses=%u\n", value);
+					break;
+				case AIROHA_NPU_POLICY_A_FLOW_CACHE_INSERTS:
+					printf("flow_inserts=%u\n", value);
+					break;
+				case AIROHA_NPU_POLICY_A_FLOW_CACHE_EVICTIONS:
+					printf("flow_evictions=%u\n", value);
+					break;
+				case AIROHA_NPU_POLICY_A_FLOW_CACHE_STALE:
+					printf("flow_stale=%u\n", value);
+					break;
 				default:
 					break;
 				}
@@ -845,6 +869,278 @@ static int range_stats(const char *path)
 	return err;
 }
 
+static uint32_t stable_id(const char *text)
+{
+	uint32_t hash = 2166136261U;
+
+	while (*text) {
+		hash ^= (uint8_t)*text++;
+		hash *= 16777619U;
+	}
+	return hash ? hash : 1U;
+}
+
+static int parse_u32(const char *text, uint32_t *value)
+{
+	char *end;
+	unsigned long parsed;
+
+	errno = 0;
+	parsed = strtoul(text, &end, 0);
+	if (errno || !*text || *end || parsed > UINT32_MAX)
+		return -EINVAL;
+	*value = (uint32_t)parsed;
+	return 0;
+}
+
+static int copy_string(char *destination, size_t size, const char *source)
+{
+	size_t length = strlen(source);
+
+	if (!length || length >= size)
+		return -EINVAL;
+	memcpy(destination, source, length + 1U);
+	return 0;
+}
+
+static int append_list_ranges(struct airoha_npu_policy_snapshot *snapshot,
+			      struct airoha_npu_policy_wire_list *wire,
+			      uint32_t list_id, const char *path)
+{
+	struct range_list raw = {}, ranges = {};
+	uint32_t offset = snapshot->range_count;
+	int err;
+
+	err = parse_range_file(path, &raw);
+	if (!err)
+		err = normalize_ranges(&raw, &ranges);
+	if (err)
+		goto out;
+	if (!ranges.count || ranges.count > AIROHA_NPU_POLICY_MAX_RANGES_PER_SET ||
+	    ranges.count > AIROHA_NPU_POLICY_MAX_RANGES - offset) {
+		err = -EFBIG;
+		goto out;
+	}
+	memcpy(&snapshot->ranges[offset], ranges.item,
+	       ranges.count * sizeof(ranges.item[0]));
+	wire->list_id = list_id;
+	wire->range_offset = offset;
+	wire->range_count = ranges.count;
+	snapshot->range_count += ranges.count;
+out:
+	range_list_free(&raw);
+	range_list_free(&ranges);
+	return err;
+}
+
+static int build_snapshot(const char *path,
+			  struct airoha_npu_policy_snapshot *snapshot)
+{
+	char line[1024];
+	char list_names[AIROHA_NPU_POLICY_MAX_LISTS][64] = {};
+	char list_files[AIROHA_NPU_POLICY_MAX_LISTS][256] = {};
+	uint8_t rule_seen[AIROHA_NPU_POLICY_MAX_RULES] = {};
+	uint32_t action_seen = 1U;
+	FILE *file;
+	int err = 0;
+
+	memset(snapshot, 0, sizeof(*snapshot));
+	snapshot->magic = AIROHA_NPU_POLICY_SNAPSHOT_MAGIC;
+	snapshot->version = AIROHA_NPU_POLICY_FAMILY_VERSION;
+	file = fopen(path, "r");
+	if (!file)
+		return -errno;
+	while (fgets(line, sizeof(line), file)) {
+		char *saveptr = NULL;
+		char *op, *p1, *p2, *p3, *p4, *p5, *p6, *p7, *p8, *p9, *p10, *p11;
+		uint32_t value, rule_index;
+
+		if (strlen(line) == sizeof(line) - 1U && line[sizeof(line) - 2U] != '\n') {
+			err = -EINVAL;
+			break;
+		}
+		op = strtok_r(line, " \t\r\n", &saveptr);
+		if (!op || op[0] == '#')
+			continue;
+		if (!strcmp(op, "capture")) {
+			p1 = strtok_r(NULL, " \t\r\n", &saveptr);
+			if (!p1 || copy_string(snapshot->capture, sizeof(snapshot->capture), p1)) {
+				err = -EINVAL;
+				break;
+			}
+		} else if (!strcmp(op, "action")) {
+			p1 = strtok_r(NULL, " \t\r\n", &saveptr);
+			p2 = strtok_r(NULL, " \t\r\n", &saveptr);
+			p3 = strtok_r(NULL, " \t\r\n", &saveptr);
+			p4 = strtok_r(NULL, " \t\r\n", &saveptr);
+			if (!p1 || !p2 || !p3 || !p4 || parse_u32(p1, &value) || !value ||
+			    value >= AIROHA_NPU_POLICY_MAX_ACTIONS ||
+			    snapshot->actions[value].action_id ||
+			    parse_u32(p2, &snapshot->actions[value].mark) ||
+			    copy_string(snapshot->actions[value].gateway,
+					sizeof(snapshot->actions[value].gateway), p3) ||
+			    copy_string(snapshot->actions[value].egress,
+					sizeof(snapshot->actions[value].egress), p4)) {
+				err = -EINVAL;
+				break;
+			}
+			snapshot->actions[value].action_id = value;
+			if (value >= action_seen)
+				action_seen = value + 1U;
+		} else if (!strcmp(op, "list")) {
+			p1 = strtok_r(NULL, " \t\r\n", &saveptr);
+			p2 = strtok_r(NULL, " \t\r\n", &saveptr);
+			if (!p1 || !p2 || snapshot->list_count >= AIROHA_NPU_POLICY_MAX_LISTS ||
+			    copy_string(list_names[snapshot->list_count],
+					 sizeof(list_names[0]), p1) ||
+			    copy_string(list_files[snapshot->list_count],
+					 sizeof(list_files[0]), p2)) {
+				err = -EINVAL;
+				break;
+			}
+			snapshot->list_count++;
+		} else if (!strcmp(op, "rule")) {
+			p1 = strtok_r(NULL, " \t\r\n", &saveptr);
+			p2 = strtok_r(NULL, " \t\r\n", &saveptr);
+			p3 = strtok_r(NULL, " \t\r\n", &saveptr);
+			p4 = strtok_r(NULL, " \t\r\n", &saveptr);
+			p5 = strtok_r(NULL, " \t\r\n", &saveptr);
+			p6 = strtok_r(NULL, " \t\r\n", &saveptr);
+			p7 = strtok_r(NULL, " \t\r\n", &saveptr);
+			p8 = strtok_r(NULL, " \t\r\n", &saveptr);
+			p9 = strtok_r(NULL, " \t\r\n", &saveptr);
+			p10 = strtok_r(NULL, " \t\r\n", &saveptr);
+			p11 = strtok_r(NULL, " \t\r\n", &saveptr);
+			if (!p1 || !p2 || !p3 || !p4 || !p5 || !p6 || !p7 || !p8 ||
+			    !p9 || !p10 || !p11 || parse_u32(p1, &rule_index) ||
+			    rule_index >= AIROHA_NPU_POLICY_MAX_RULES || rule_seen[rule_index] ||
+			    parse_u32(p2, &snapshot->rules[rule_index].action_id) ||
+			    copy_string(snapshot->rules[rule_index].ingress,
+					 sizeof(snapshot->rules[rule_index].ingress), p3) ||
+			    parse_u32(p5, &value)) {
+				err = -EINVAL;
+				break;
+			}
+			snapshot->rules[rule_index].priority = rule_index;
+			snapshot->rules[rule_index].src_list_id = !strcmp(p4, "-") ?
+				UINT32_MAX : stable_id(p4);
+			if (value > 1U) {
+				err = -EINVAL;
+				break;
+			}
+			snapshot->rules[rule_index].src_invert = (uint8_t)value;
+			if (parse_u32(p7, &value)) {
+				err = -EINVAL;
+				break;
+			}
+			snapshot->rules[rule_index].dst_list_id = !strcmp(p6, "-") ?
+				UINT32_MAX : stable_id(p6);
+			if (value > 1U) {
+				err = -EINVAL;
+				break;
+			}
+			snapshot->rules[rule_index].dst_invert = (uint8_t)value;
+			if (parse_u32(p8, &snapshot->rules[rule_index].proto) ||
+			    snapshot->rules[rule_index].proto > 255U ||
+			    parse_u32(p9, &value) || value > 65535U) {
+				err = -EINVAL;
+				break;
+			}
+			snapshot->rules[rule_index].dport_min = (uint16_t)value;
+			if (parse_u32(p10, &value) || value > 65535U) {
+				err = -EINVAL;
+				break;
+			}
+			snapshot->rules[rule_index].dport_max = (uint16_t)value;
+			if (parse_u32(p11, &value) || value > 1U) {
+				err = -EINVAL;
+				break;
+			}
+			snapshot->rules[rule_index].dec_ttl = (uint8_t)value;
+			rule_seen[rule_index] = 1;
+			if (rule_index + 1U > snapshot->rule_count)
+				snapshot->rule_count = rule_index + 1U;
+		} else {
+			err = -EINVAL;
+			break;
+		}
+	}
+	if (ferror(file))
+		err = -EIO;
+	fclose(file);
+	if (err)
+		return err;
+	if (!snapshot->capture[0] || !snapshot->rule_count)
+		return -EINVAL;
+	snapshot->action_count = action_seen;
+	for (uint32_t i = 0; i < snapshot->list_count; i++) {
+		err = append_list_ranges(snapshot, &snapshot->lists[i],
+					stable_id(list_names[i]), list_files[i]);
+		if (err)
+			return err;
+	}
+	for (uint32_t i = 0; i < snapshot->rule_count; i++) {
+		struct airoha_npu_policy_wire_rule *rule = &snapshot->rules[i];
+		rule->flags = AIROHA_NPU_POLICY_WIRE_VALID |
+			      AIROHA_NPU_POLICY_WIRE_MATCH_INGRESS;
+		if (rule->src_list_id != UINT32_MAX)
+			rule->flags |= AIROHA_NPU_POLICY_WIRE_MATCH_SRC;
+		if (rule->dst_list_id != UINT32_MAX)
+			rule->flags |= AIROHA_NPU_POLICY_WIRE_MATCH_DST;
+		if (rule->src_invert)
+			rule->flags |= AIROHA_NPU_POLICY_WIRE_SRC_INVERT;
+		if (rule->dst_invert)
+			rule->flags |= AIROHA_NPU_POLICY_WIRE_DST_INVERT;
+		if (rule->proto)
+			rule->flags |= AIROHA_NPU_POLICY_WIRE_MATCH_PROTO;
+		if (rule->dport_min || rule->dport_max != 65535U)
+			rule->flags |= AIROHA_NPU_POLICY_WIRE_MATCH_DPORT;
+		if (rule->action_id >= snapshot->action_count && rule->action_id)
+			return -EINVAL;
+	}
+	return 0;
+}
+
+static int set_snapshot(int fd, int family, const char *path)
+{
+	struct airoha_npu_policy_snapshot *snapshot;
+	struct request request;
+	int err;
+
+	snapshot = calloc(1, sizeof(*snapshot));
+	if (!snapshot)
+		return -ENOMEM;
+	err = build_snapshot(path, snapshot);
+	if (err)
+		goto out;
+	request_init(&request, AIROHA_NPU_POLICY_CMD_SET);
+	if (!put_attr(&request, AIROHA_NPU_POLICY_A_SNAPSHOT, snapshot,
+		      sizeof(*snapshot)))
+		err = -EMSGSIZE;
+	else
+		err = send_policy(fd, family, &request);
+out:
+	free(snapshot);
+	return err;
+}
+
+static int snapshot_stats(const char *path)
+{
+	struct airoha_npu_policy_snapshot *snapshot;
+	int err;
+
+	snapshot = calloc(1, sizeof(*snapshot));
+	if (!snapshot)
+		return -ENOMEM;
+	err = build_snapshot(path, snapshot);
+	if (!err)
+		printf("rules=%u actions=%u lists=%u ranges=%u\n",
+		       snapshot->rule_count, snapshot->action_count,
+		       snapshot->list_count, snapshot->range_count);
+	free(snapshot);
+	return err;
+}
+
 int main(int argc, char **argv)
 {
 	int fd, family, err;
@@ -876,8 +1172,15 @@ int main(int argc, char **argv)
 			fprintf(stderr, "range-stats: %s\n", strerror(-err));
 		return err ? 1 : 0;
 	}
+	if (argc == 3 && !strcmp(argv[1], "snapshot-stats")) {
+		err = snapshot_stats(argv[2]);
+		if (err < 0)
+			fprintf(stderr, "snapshot-stats: %s\n", strerror(-err));
+		return err ? 1 : 0;
+	}
 	if (argc < 2) {
-		fprintf(stderr, "usage: %s set|status|clear\n", argv[0]);
+		fprintf(stderr, "usage: %s set --snapshot-file FILE|status|clear\n",
+			argv[0]);
 		return 2;
 	}
 	fd = open_netlink();
@@ -892,7 +1195,10 @@ int main(int argc, char **argv)
 		close(fd);
 		return 1;
 	}
-	if (!strcmp(argv[1], "set"))
+	if (!strcmp(argv[1], "set") && argc == 4 &&
+	    !strcmp(argv[2], "--snapshot-file"))
+		err = set_snapshot(fd, family, argv[3]);
+	else if (!strcmp(argv[1], "set"))
 		err = set_policy(fd, family, argc - 1, argv + 1);
 	else if (!strcmp(argv[1], "status"))
 		err = status(fd, family);

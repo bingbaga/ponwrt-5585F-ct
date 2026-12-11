@@ -5,7 +5,8 @@ status_value() {
 }
 
 get_status() {
-	local enabled rule_count npu_enabled mark rx tx fallback src_ranges dst_ranges
+	local enabled rule_count npu_rule_count action_count list_count npu_enabled
+	local rx tx fallback range_count flow_hits flow_misses flow_evictions flow_stale
 
 	enabled=$(uci -q get npu_policy.settings.enabled 2>/dev/null || true)
 	[ -n "$enabled" ] || enabled=$(uci -q get npu_policy.main.enabled 2>/dev/null || echo 0)
@@ -16,12 +17,20 @@ get_status() {
 	mark=$(status_value mark)
 	rx=$(status_value rx_packets)
 	tx=$(status_value tx_packets)
-	src_ranges=$(status_value src_ranges)
-	dst_ranges=$(status_value dst_ranges)
+	npu_rule_count=$(status_value policy_rules)
+	action_count=$(status_value policy_actions)
+	list_count=$(status_value policy_lists)
+	range_count=$(status_value src_ranges)
+	flow_hits=$(status_value flow_hits)
+	flow_misses=$(status_value flow_misses)
+	flow_evictions=$(status_value flow_evictions)
+	flow_stale=$(status_value flow_stale)
 	fallback=$enabled
-	printf '{"enabled":%s,"fallback":%s,"npu_enabled":%s,"rule_count":%s,"mark":"%s","src_ranges":%s,"dst_ranges":%s,"rx_packets":%s,"tx_packets":%s}\n' \
+	printf '{"enabled":%s,"fallback":%s,"npu_enabled":%s,"rule_count":%s,"npu_rule_count":%s,"action_count":%s,"list_count":%s,"ranges":%s,"flow_hits":%s,"flow_misses":%s,"flow_evictions":%s,"flow_stale":%s,"mark":"%s","rx_packets":%s,"tx_packets":%s}\n' \
 		"${enabled:-0}" "${fallback:-0}" "$npu_enabled" "${rule_count:-0}" \
-		"${mark:-}" "${src_ranges:-0}" "${dst_ranges:-0}" "${rx:-0}" "${tx:-0}"
+		"${npu_rule_count:-0}" "${action_count:-0}" "${list_count:-0}" \
+		"${range_count:-0}" "${flow_hits:-0}" "${flow_misses:-0}" \
+		"${flow_evictions:-0}" "${flow_stale:-0}" "${mark:-}" "${rx:-0}" "${tx:-0}"
 }
 
 case "$1" in

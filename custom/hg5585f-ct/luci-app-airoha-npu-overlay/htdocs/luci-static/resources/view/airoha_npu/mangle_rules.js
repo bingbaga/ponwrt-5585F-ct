@@ -37,7 +37,7 @@ return view.extend({
 	render: function(data) {
 		var status = data[1] || {};
 		var m = new form.Map('npu_policy', _('NPU Mangle Rules'),
-			_('Rules are evaluated from top to bottom. Drag rows to reorder. Direct returns to the main routing table; route sets the selected policy mark.'));
+		_('The first 8 supported enabled rules are evaluated from top to bottom in Core 6. Drag rows to reorder; later rules remain Linux/nftables only.'));
 		var banner = m.section(form.NamedSection, 'settings', 'settings', _('Global NPU Settings'));
 		var o = banner.option(form.Flag, 'enabled', _('Enable policy service'));
 		o.rmempty = false;
@@ -48,8 +48,11 @@ return view.extend({
 	o.rawhtml = false;
 	o.cfgvalue = function() {
 		if (!status.enabled) return _('Policy disabled');
-		if (status.npu_enabled) return _('NPU fast path active; %s/%s intervals; %s packets')
-			.format(status.src_ranges || 0, status.dst_ranges || 0, status.rx_packets || 0);
+		if (status.npu_enabled) return _('NPU active: %s/%s rules, %s actions, %s lists, %s ranges; flow cache %s hits / %s misses')
+			.format(status.npu_rule_count || 0, status.rule_count || 0,
+				status.action_count || 0, status.list_count || 0,
+				status.ranges || 0, status.flow_hits || 0,
+				status.flow_misses || 0);
 		return _('Linux fallback active; NPU not active');
 	};
 		var s = m.section(form.TypedSection, 'rule', _('Mangle Rules'));
@@ -123,10 +126,6 @@ return view.extend({
 		o.depends('action', 'route');
 		o.rmempty = false;
 
-		o = s.option(form.Value, 'npu_capture', _('Rule NPU capture prefix'),
-			_('Leave empty to inherit the global capture. NOT IN destination rules require an explicit safe envelope.'));
-		o.datatype = 'cidr4';
-
 		o = s.option(form.Flag, 'dec_ttl', _('Decrement TTL'));
 		o.default = '1';
 
@@ -137,23 +136,30 @@ return view.extend({
 			var first = uci.sections('npu_policy', 'rule').find(function(sec) {
 				return uci.get('npu_policy', sec['.name'], 'enabled') != '0';
 			});
-			if (!first || first['.name'] != sid)
-				return _('Linux only: only the first enabled rule is an NPU candidate');
-			if (uci.get('npu_policy', sid, 'action') != 'route')
-				return _('Linux only: direct rules use main routing');
+			var enabledRules = uci.sections('npu_policy', 'rule').filter(function(sec) {
+				return uci.get('npu_policy', sec['.name'], 'enabled') != '0';
+			});
+			var index = enabledRules.findIndex(function(sec) {
+				return sec['.name'] == sid;
+			});
+			if (index < 0 || index >= 8)
+				return _('Linux only: outside the first 8 enabled rule slots');
+			var selectedAction = uci.get('npu_policy', sid, 'action') || 'direct';
+			if (selectedAction == 'direct')
+				return _('NPU action 0: direct Linux/CDM fallback');
 			var route = uci.get('npu_policy', sid, 'route');
 			if (!route || !uci.get('npu_policy', route, 'device'))
-				return _('Linux only: NPU acceleration requires a policy-route device');
+				return _('Linux only: policy-route device is required for NPU redirect');
 			var src = uci.get('npu_policy', sid, 'src_list');
 			var dst = uci.get('npu_policy', sid, 'dst_list');
 			var hasImported = (src && uci.get('npu_policy', src, 'source_file')) ||
 				(dst && uci.get('npu_policy', dst, 'source_file'));
-			var capture = uci.get('npu_policy', sid, 'npu_capture') || uci.get('npu_policy', 'settings', 'npu_capture');
+			var capture = uci.get('npu_policy', 'settings', 'npu_capture');
 			if (!capture)
 				return _('Linux only: capture prefix is missing');
 			if (hasImported)
-				return _('NPU candidate: imported CIDRs are normalized into the v6 range matcher');
-			return _('NPU candidate: CIDRs are normalized into /16 states and /8 intervals');
+				return _('NPU candidate: shared imported list with prefix-epoch cache invalidation');
+			return _('NPU candidate: ordered rule, shared list, action ID and flow cache');
 		};
 
 		reloadPolicy(m);

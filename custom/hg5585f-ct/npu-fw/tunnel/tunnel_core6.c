@@ -91,8 +91,12 @@ struct local_tables {
 	uint32_t encap_route_count;
 	uint32_t decap_host_count;
 	uint32_t policy_rule_count;
+	uint32_t policy_action_count;
+	uint32_t policy_list_count;
+	uint32_t policy_fallback_epoch;
 	uint32_t cfg_seq;
-	struct tun3_policy_rule policy;
+	struct tun3_policy_rule policy_rules[TUN3_MAX_POLICIES];
+	struct tun3_policy_action policy_actions[TUN3_MAX_POLICY_ACTIONS];
 	struct local_tunnel     tunnels[TUN3_MAX_TUNNELS];
 	struct tun3_encap_route encap_routes[TUN3_MAX_ENCAP_ROUTES];
 	struct tun3_decap_host  decap_hosts[TUN3_MAX_DECAP_HOSTS];
@@ -185,6 +189,16 @@ static void copy_policy_rule(struct tun3_policy_rule *dst,
 
 	for (uint32_t word = 0;
 	     word < sizeof(*dst) / sizeof(uint32_t); word++)
+		to[word] = from[word];
+}
+
+static void copy_policy_words(void *dst, const volatile void *src, uint32_t size)
+{
+	volatile uint32_t *from = (volatile uint32_t *)src;
+	uint32_t *to = (uint32_t *)dst;
+	uint32_t words = size / sizeof(uint32_t);
+
+	for (uint32_t word = 0; word < words; word++)
 		to[word] = from[word];
 }
 
@@ -328,8 +342,18 @@ static void reload_tables(struct local_tables *lt, volatile struct tun3_shm *shm
 		uint32_t pc = shm->policy_rule_count;
 		if (pc > TUN3_MAX_POLICIES) pc = TUN3_MAX_POLICIES;
 		lt->policy_rule_count = pc;
-		if (pc)
-			copy_policy_rule(&lt->policy, &shm->policies[0]);
+		uint32_t ac = shm->policy_action_count;
+		if (ac > TUN3_MAX_POLICY_ACTIONS) ac = TUN3_MAX_POLICY_ACTIONS;
+		lt->policy_action_count = ac;
+		uint32_t lc = shm->policy_list_count;
+		if (lc > TUN3_MAX_POLICY_LISTS) lc = TUN3_MAX_POLICY_LISTS;
+		lt->policy_list_count = lc;
+		lt->policy_fallback_epoch = shm->policy_epoch;
+		for (uint32_t i = 0; i < pc; i++)
+			copy_policy_rule(&lt->policy_rules[i], &shm->policies[i]);
+		for (uint32_t i = 0; i < ac; i++)
+			copy_policy_words(&lt->policy_actions[i], &shm->policy_actions[i],
+					  sizeof(lt->policy_actions[i]));
 
 		for (uint32_t i = 0; i < tc; i++) {
 			volatile struct tun3_tunnel *st = &shm->tunnels[i];
@@ -409,7 +433,12 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 	uint32_t shm_addr = arg_addr ? arg_addr : TUN3_SHM_NPU;
 	volatile struct tun3_shm *shm = (volatile struct tun3_shm *)shm_addr;
 	struct local_tables lt;
+	struct tun3_policy_flow_entry flow_cache[TUN3_POLICY_FLOW_CACHE_ENTRIES];
+	uint32_t flow_age = 1U;
 	uint32_t local_tx_pool[TUN3_RING_NDESC];
+
+	for (uint32_t i = 0; i < TUN3_POLICY_FLOW_CACHE_ENTRIES; i++)
+		flow_cache[i].valid = 0U;
 
 	uint32_t rx_base_phys = rd32(QDMA0_RX17_BASE);
 	uint32_t rx_ndesc = rd32(QDMA0_RX17_SIZE) & 0xFFFFU;
@@ -451,6 +480,11 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 	shm->busy_cycles_lo = 0U;
 	shm->busy_cycles_hi = 0U;
 	shm->max_burst = 0U;
+	shm->flow_cache_hits = 0U;
+	shm->flow_cache_misses = 0U;
+	shm->flow_cache_inserts = 0U;
+	shm->flow_cache_evictions = 0U;
+	shm->flow_cache_stale = 0U;
 
 	if (!own_mode) {
 		shm->state = 0xDEAD0002U;
@@ -546,74 +580,126 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 					volatile uint8_t *pkt = (volatile uint8_t *)pw;
 					uint8_t ip_proto = (uint8_t)(pw[5] >> 24);
 					uint32_t tc = lt.tunnel_count;
-					uint32_t pkt_mark = 0U;
 					uint32_t ihl = (uint32_t)(pkt[14] & 0x0FU) * 4U;
 					uint32_t total_len = get_be16(pkt + 16U);
 
-					/*
-					 * Stateless policy runs before tunnel transforms.
-					 * No conntrack state is required, so asymmetric
-					 * side-router return traffic cannot invalidate it.
-					 */
-					if (lt.policy_rule_count && !(pkt[0] & 1U) &&
-					    tun3_policy_ipv4_header_valid(ihl, total_len, len) &&
-					    (get_be16(pkt + 20U) & 0x3FFFU) == 0U) {
-						uint32_t src_ip = get_be32(pkt + 26U);
-						uint32_t dst_ip = get_be32(pkt + 30U);
-						uint32_t dport = 0U;
-						int dport_valid = 0;
-						uint32_t ingress_port = (rd->msg1 >> 21U) & 0x1FU;
-						uint32_t policy_seq = shm->cfg_seq;
+				/*
+				 * ABI v7: exact-flow memoization in Core-local memory.
+				 * The cache is only a hint; cfg_seq and rule-prefix epochs
+				 * decide whether an entry can execute.
+				 */
+				if (lt.policy_rule_count && !(pkt[0] & 1U) &&
+				    tun3_policy_ipv4_header_valid(ihl, total_len, len) &&
+				    (get_be16(pkt + 20U) & 0x3FFFU) == 0U) {
+					uint32_t src_ip = get_be32(pkt + 26U);
+					uint32_t dst_ip = get_be32(pkt + 30U);
+					uint32_t dport = 0U;
+					int dport_valid = 0;
+					uint32_t ingress_port = (rd->msg1 >> 21U) & 0x1FU;
+					uint32_t policy_seq = shm->cfg_seq;
+					struct tun3_policy_flow_key key = {
+						.src_ip = src_ip,
+						.dst_ip = dst_ip,
+						.ingress_port = (uint8_t)ingress_port,
+						.proto = ip_proto,
+					};
 
-						if (total_len >= ihl + 4U &&
-						    (ip_proto == 6U || ip_proto == 17U)) {
-							dport = get_be16(pkt + 14U + ihl + 2U);
-							dport_valid = 1;
+					if (total_len >= ihl + 4U &&
+					    (ip_proto == 6U || ip_proto == 17U)) {
+						dport = get_be16(pkt + 14U + ihl + 2U);
+						dport_valid = 1;
+					}
+					key.dport = (uint16_t)dport;
+					key.dport_valid = (uint8_t)dport_valid;
+
+					if (tun3_policy_snapshot_valid(policy_seq, lt.cfg_seq)) {
+						struct tun3_policy_flow_entry *flow = 0;
+						int lookup = tun3_policy_flow_lookup(flow_cache, &key,
+								lt.policy_rules,
+								lt.policy_rule_count,
+								lt.policy_fallback_epoch,
+								&flow);
+						int match;
+						uint32_t rule_idx;
+						uint32_t action_id;
+						uint32_t prefix_epoch;
+
+						if (lookup == 1) {
+							flow_age++;
+							if (!flow_age)
+								flow_age = 1U;
+							flow->lru = flow_age;
+							rule_idx = flow->rule_idx;
+							action_id = flow->action_id;
+							shm->flow_cache_hits++;
+						} else {
+							if (lookup == 2)
+								shm->flow_cache_stale++;
+							shm->flow_cache_misses++;
+							match = tun3_policy_first_match(
+								lt.policy_rules,
+								lt.policy_rule_count,
+								shm->policy_lists,
+								shm->policy_ranges,
+								shm->policy_list_class_states[0],
+								src_ip, dst_ip, ip_proto,
+								dport, dport_valid,
+								ingress_port);
+							if (match >= 0) {
+								rule_idx = (uint32_t)match;
+								action_id = lt.policy_rules[match].action_id;
+								prefix_epoch = lt.policy_rules[match].prefix_epoch;
+							} else {
+								rule_idx = TUN3_POLICY_FLOW_NO_RULE;
+								action_id = TUN3_POLICY_ACTION_DIRECT;
+								prefix_epoch = lt.policy_fallback_epoch;
+							}
 						}
 
-						if (tun3_policy_snapshot_valid(policy_seq, lt.cfg_seq)) {
-							const struct tun3_policy_rule *pr = &lt.policy;
+						io_fence();
+						if (policy_seq == shm->cfg_seq) {
+							if (lookup != 1) {
+								if (tun3_policy_flow_store(flow_cache, &key,
+											   (uint8_t)action_id,
+											   (uint8_t)rule_idx,
+											   prefix_epoch,
+											   &flow_age))
+									shm->flow_cache_evictions++;
+								shm->flow_cache_inserts++;
+							}
+							if (action_id == TUN3_POLICY_ACTION_DIRECT)
+								goto cdm_fallback;
+							if (action_id >= lt.policy_action_count ||
+							    rule_idx >= lt.policy_rule_count)
+								goto cdm_fallback;
+							{
+								const struct tun3_policy_rule *policy_rule =
+									&lt.policy_rules[rule_idx];
+								const struct tun3_policy_action *action =
+									&lt.policy_actions[action_id];
 
-							if (tun3_policy_mark_matches(pr, pkt_mark) &&
-							    tun3_policy_matches(pr,
-									&shm->policy_src_ranges,
-									shm->policy_ranges,
-									shm->policy_src_class_states,
-									&shm->policy_dst_ranges,
-									shm->policy_ranges,
-									shm->policy_dst_class_states,
-									src_ip, dst_ip,
-									ip_proto, dport,
-									dport_valid,
-									ingress_port)) {
-								io_fence();
-								if (policy_seq == shm->cfg_seq) {
-									if (pr->flags & TUN3_POLICY_SET_MARK)
-										pkt_mark = (pkt_mark & ~pr->set_mark_mask) |
-											   (pr->set_mark & pr->set_mark_mask);
-									if (pr->flags & TUN3_POLICY_REDIRECT) {
-										if ((pr->flags & TUN3_POLICY_DEC_TTL) &&
-									    !dec_ipv4_ttl(pkt + 14U))
-										goto cdm_fallback;
-										if (pr->flags & TUN3_POLICY_REWRITE_L2)
-											copy_bytes_local(pkt, pr->eth_hdr, 14U);
-										tx_phys = pkt_phys;
-										tx_len = len;
-										tx_msg0 = pr->tx_msg0;
-										tx_msg1 = pr->tx_msg1;
-										shm->policies[0].rx_pkts++;
-										shm->policies[0].tx_pkts++;
-										add64(&shm->policies[0].rx_bytes_lo,
-										      &shm->policies[0].rx_bytes_hi, len);
-										add64(&shm->policies[0].tx_bytes_lo,
-										      &shm->policies[0].tx_bytes_hi, len);
-										matched = 1;
-									}
-								}
+								if (!(action->flags & TUN3_POLICY_ACTION_VALID))
+									goto cdm_fallback;
+								if ((policy_rule->flags & TUN3_POLICY_DEC_TTL) &&
+								    !dec_ipv4_ttl(pkt + 14U))
+									goto cdm_fallback;
+								if (action->flags & TUN3_POLICY_ACTION_REWRITE_L2)
+									copy_bytes_local(pkt, action->eth_hdr, 14U);
+								tx_phys = pkt_phys;
+								tx_len = len;
+								tx_msg0 = action->tx_msg0;
+								tx_msg1 = action->tx_msg1;
+								shm->policies[rule_idx].rx_pkts++;
+								shm->policies[rule_idx].tx_pkts++;
+								add64(&shm->policies[rule_idx].rx_bytes_lo,
+								      &shm->policies[rule_idx].rx_bytes_hi, len);
+								add64(&shm->policies[rule_idx].tx_bytes_lo,
+								      &shm->policies[rule_idx].tx_bytes_hi, len);
+								matched = 1;
 							}
 						}
 					}
-
+				}
 					/* 1. Try DECAP match across configured tunnels */
 					if (!matched) {
 					if (ip_proto == 17U && len >= 64U &&

@@ -16,19 +16,61 @@ KERNEL_PATCH = (
     / "airoha"
     / "998-93-net-airoha-npu-policy-netlink.patch"
 )
+TUNNEL_PATCH = (
+    ROOT.parent
+    / "patches"
+    / "airoha"
+    / "998-92-net-airoha-npu-tunnel-ctrl.patch"
+)
 
 
 class NetlinkCliTest(unittest.TestCase):
     def test_kernel_capture_contract_accepts_full_ipv4_cidr(self):
         patch = KERNEL_PATCH.read_text()
-        self.assertIn(".len = AIROHA_NPU_POLICY_CIDR_TEXT_MAX - 1", patch)
-        self.assertIn("airoha_policy_parse_capture", patch)
-        self.assertIn("range->start < capture_start", patch)
+        self.assertIn("AIROHA_NPU_POLICY_CIDR_TEXT_MAX", patch)
+        self.assertIn("airoha_policy_parse_capture_text", patch)
+        self.assertIn("next->capture_net", patch)
 
-    def test_kernel_copies_destination_ranges_without_a_source_list(self):
+    def test_kernel_accepts_shared_list_references(self):
         patch = KERNEL_PATCH.read_text()
-        self.assertIn("else if (list_mode && !src_count && dst_count)", patch)
-        self.assertIn("memcpy(next->ranges, dst_input", patch)
+        self.assertIn("TUN3_MAX_POLICY_LISTS", patch)
+        self.assertIn("src_list_id", patch)
+        self.assertIn("dst_list_id", patch)
+
+    def test_kernel_invalidates_only_dependent_rule_suffix(self):
+        patch = KERNEL_PATCH.read_text()
+        self.assertIn("!memcmp(&t->policy.ranges", patch)
+        self.assertIn("next->lists[i].generation = next->epoch", patch)
+        self.assertIn("!airoha_policy_rule_equal(&next->rules[i], next", patch)
+        self.assertIn("changed ? next->epoch :", patch)
+        self.assertIn("t->policy.rules[i].prefix_epoch", patch)
+        self.assertIn("next->rules[i].prefix_epoch = prefix_epoch", patch)
+
+    def test_kernel_policy_epoch_survives_clear_and_reapply(self):
+        patch = KERNEL_PATCH.read_text()
+        self.assertIn(
+            "next->epoch = t->policy.epoch ? t->policy.epoch + 1U : 1U;",
+            patch,
+        )
+        self.assertIn("u32 next_epoch;", patch)
+        self.assertIn("next_epoch = t->policy.epoch + 1U;", patch)
+        self.assertIn("t->policy.epoch = next_epoch;", patch)
+
+    def test_kernel_rule_prefix_epoch_never_regresses(self):
+        patch = KERNEL_PATCH.read_text()
+        self.assertIn(
+            "prefix_epoch = max(prefix_epoch, changed ? next->epoch :",
+            patch,
+        )
+        self.assertNotIn("else if (!prefix_epoch)", patch)
+
+    def test_kernel_accepts_rules_without_shared_lists(self):
+        patch = KERNEL_PATCH.read_text()
+        self.assertIn(
+            "wire->list_count > TUN3_MAX_POLICY_LISTS",
+            patch,
+        )
+        self.assertNotIn("!wire->list_count ||", patch)
 
     def test_kernel_patch_hunks_match_declared_line_counts(self):
         current = None
@@ -69,6 +111,58 @@ class NetlinkCliTest(unittest.TestCase):
                 (current[2], current[3]),
                 "final patch hunk has mismatched counts",
             )
+
+    def test_kernel_patch_hunks_have_valid_prefixes_and_new_positions(self):
+        hunk_header = re.compile(
+            r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@"
+        )
+        for patch in (TUNNEL_PATCH, KERNEL_PATCH):
+            lines = patch.read_text().splitlines()
+            index = 0
+            delta = 0
+            while index < len(lines):
+                line = lines[index]
+                if line.startswith("--- "):
+                    delta = 0
+                match = hunk_header.match(line)
+                if not match:
+                    index += 1
+                    continue
+                old_start = int(match.group(1))
+                old_count = int(match.group(2) or 1)
+                declared_new_start = int(match.group(3))
+                declared_new_count = int(match.group(4) or 1)
+                cursor = index + 1
+                actual_old = 0
+                actual_new = 0
+                while cursor < len(lines) and not lines[cursor].startswith("@@ "):
+                    hunk_line = lines[cursor]
+                    if hunk_line.startswith("--- "):
+                        break
+                    self.assertTrue(
+                        hunk_line == "" or hunk_line.startswith((" ", "+", "-", "\\")),
+                        f"{patch.name}:{cursor + 1} has no unified-diff prefix",
+                    )
+                    if hunk_line.startswith("\\"):
+                        pass
+                    elif hunk_line.startswith("-"):
+                        actual_old += 1
+                    elif hunk_line.startswith("+"):
+                        actual_new += 1
+                    else:
+                        actual_old += 1
+                        actual_new += 1
+                    cursor += 1
+                expected_new_start = old_start + delta
+                if old_start == 0 and actual_new:
+                    expected_new_start = 1
+                self.assertEqual(
+                    (old_count, declared_new_start, declared_new_count),
+                    (actual_old, expected_new_start, actual_new),
+                    f"{patch.name}:{index + 1} has an inconsistent hunk header",
+                )
+                delta += actual_new - actual_old
+                index = cursor
 
     def test_compiles_and_parser_self_test_passes(self):
         with tempfile.TemporaryDirectory(
@@ -178,6 +272,38 @@ class NetlinkCliTest(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.strip(), "ranges=2807 max=4096")
+
+    def test_multi_rule_snapshot_compiler(self):
+        with tempfile.TemporaryDirectory(
+            dir=os.environ.get("TMPDIR", "/data/tmp")
+        ) as output:
+            output = pathlib.Path(output)
+            binary = output / "npu-policy-netlink"
+            list0 = output / "list0.txt"
+            list1 = output / "list1.txt"
+            snapshot = output / "snapshot.txt"
+            list0.write_text("192.168.0.0/17\n192.168.128.0/17\n")
+            list1.write_text("192.168.199.0/24\n192.168.200.0/24\n")
+            snapshot.write_text(
+                "capture 0.0.0.0/0\n"
+                "action 1 256 192.168.99.254 br-lan\n"
+                f"list lan {list0}\n"
+                f"list targets {list1}\n"
+                "rule 0 1 br-lan lan 0 targets 1 17 20000 30000 1\n"
+                "rule 1 0 br-lan lan 0 targets 0 0 0 65535 1\n"
+            )
+            subprocess.run(
+                ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                 "-I" + str(ROOT), str(SOURCE), "-o", str(binary)],
+                check=True,
+            )
+            result = subprocess.run(
+                [str(binary), "snapshot-stats", str(snapshot)],
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "rules=2 actions=2 lists=2 ranges=2")
 
 
 if __name__ == "__main__":

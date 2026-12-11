@@ -1927,7 +1927,7 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
 +	    !eth->qdma[1].npu_tunnel_tx31_owned)
 +		return;
 +
-+	t = kzalloc(sizeof(*t), GFP_KERNEL);
++	t = kvzalloc(sizeof(*t), GFP_KERNEL);
 +	if (!t)
 +		return;
 +
@@ -1986,7 +1986,7 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
 +err_unreg_netdev:
 +	unregister_netdevice_notifier(&t->netdev_nb);
 +err_free:
-+	kfree(t);
++	kvfree(t);
 +}
 +
 +void airoha_npu_tunnel_deinit(struct airoha_eth *eth)
@@ -2013,7 +2013,7 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
 +
 +	if (t->npu)
 +		airoha_npu_put(t->npu);
-+	kfree(t);
++	kvfree(t);
 +}
 --- a/drivers/net/ethernet/airoha/Makefile
 +++ b/drivers/net/ethernet/airoha/Makefile

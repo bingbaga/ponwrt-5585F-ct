@@ -7,6 +7,7 @@ CLANG=${CLANG:-clang}
 LD_LLD=${LD_LLD:-ld.lld}
 OBJCOPY=${OBJCOPY:-llvm-objcopy}
 OBJDUMP=${OBJDUMP:-llvm-objdump}
+MAX_STACK_FRAME=${MAX_STACK_FRAME:-32768}
 
 mkdir -p "$OUT_DIR"
 
@@ -22,6 +23,8 @@ mkdir -p "$OUT_DIR"
     -fno-stack-protector \
     -fno-jump-tables \
     -mno-relax \
+    -fstack-usage \
+    -Wframe-larger-than=${MAX_STACK_FRAME} \
     -Wall -Wextra -Werror \
     -c "$SCRIPT_DIR/tunnel_core6.c" \
     -o "$OUT_DIR/tunnel_core6.o"
@@ -38,4 +41,6 @@ mkdir -p "$OUT_DIR"
 
 ENTRY_ADDR=$("$OBJDUMP" -f "$OUT_DIR/tunnel_core6.elf" | awk '/start address/{print $NF}')
 echo "Built $OUT_DIR/tunnel_core6.bin ($(wc -c < "$OUT_DIR/tunnel_core6.bin") bytes, entry=$ENTRY_ADDR)"
+echo "Max stack frame budget: ${MAX_STACK_FRAME} bytes"
+awk -F '\t' '{ print $2 "\t" $1 }' "$OUT_DIR/tunnel_core6.su" | sort -nr | head -5
 sha256sum "$OUT_DIR/tunnel_core6.bin"

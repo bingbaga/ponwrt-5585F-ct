@@ -18,6 +18,12 @@ FE IFC 已通过 `192.168.199.0/24` 正例和相邻 `192.168.198.0/24` 反例验
 
 策略描述符本地缓存后，每包不再复制 112 B。按优化前后 RV32 汇编，旧路径约 140 条 copy loop 指令被移除，其中包含 28 次 UNCACHED SHM word load 和 28 次本地 store；新路径只增加约 2–3 条本地 `cfg_seq` 比较指令。区间/状态表查询本身不变。
 
+ABI v7 在上述本地表基础上增加 512 项、两路 set-associative 的 Core-local
+flow cache。命中时只需计算完整 flow hash、校验 key、规则 `prefix_epoch` 与
+`cfg_seq`，然后直接执行缓存动作；未命中才按最多 8 条规则做 first-match，并
+写入缓存。缓存项为 28 B，总计 14 KiB，条目中的 32-bit LRU age 避免 16-bit
+计数快速回绕。当前没有设备可达性，因此不把静态路径缩短换算成新的实机 PPS。
+
 下表是基于已实测纯隧道基线 `1,251 cycles/packet` 和静态指令路径的工程预估，不是当前策略固件的实测值：
 
 | 被引流包的策略路径 | 预估总 cycles/packet | 880 MHz 单核上限 | 1500 B 理论上限 |
@@ -49,6 +55,8 @@ FE IFC 已通过 `192.168.199.0/24` 正例和相邻 `192.168.198.0/24` 反例验
 
 Cursor 与主 review 给出一致结论：保留当前 `/16` 2-bit 状态、`/8` bucket 和桶内有序区间二分。Radix trie 会增加 uncached SHM 指针追逐；全位图和 Roaring 对完整 IPv4 过大；Bloom/XOR filter 需要哈希、误判和二次精确查询；双状态表只会省一次布尔运算却增加 16 KiB/方向。Eytzinger 对 RV32IMC 的 in-order 执行收益没有证据，而 sparse `mixed /16` 子索引只有在实机采样显示 mixed 查询超过约 15% PPS，或让单包 cycle 明显偏离现有预算时才值得升级。
 
+ABI v7 flow cache 修复后的第二轮 Cursor 复审逐项确认：跨 clear epoch 单调、逐规则 prefix epoch 不回退、零共享列表合法、cache miss 仅在稳定 `cfg_seq` 内写入，四项均为 PASS；这四处修复未引入新的 blocker/high、越界、空解引用或无界自旋。
+
 ## 已发现并处理的死机 / 断网风险
 
 1. **已发生的启动 panic**：generic-netlink family 名原为 `airoha_npu_policy`，占 17 字节，超过 `GENL_NAMSIZ=16`（含 NUL）。严格 op 校验修复后，family 注册成功并进入 `genl_ctrl_event()`，触发 `CONFIG_FORTIFY_SOURCE` 的 `fortify_panic("strlen")`。现已改为 `airoha_policy`，并同时加入用户态 `_Static_assert` 和内核 `BUILD_BUG_ON`。
@@ -65,6 +73,14 @@ Cursor 与主 review 给出一致结论：保留当前 `/16` 2-bit 状态、`/8`
 12. **TTL 过期导致的 RX17 描述符停滞已修复**：双审发现策略命中且 TTL<=1 时原代码 `break` 整个 burst，跳过 refill 与 head/tail 前进，会让同一 done descriptor 被反复处理。现改为跳到 CDM1 Linux 回退标签，仍完成 refill，并由 Linux 处理 TTL 过期或 ICMP。
 13. **持久 odd `cfg_seq` 的 Core 6 忙等已加上界**：表重载等待最多 88M cycles（约 100 ms）；超时后清除本核的 `policy_rule_count` 并保留旧隧道快照，策略包回退，heartbeat 不再永久停住。
 14. **112 B 策略描述符不再逐包复制**：Core 6 本地表现在保存 `cfg_seq` 和策略描述符，只在稳定 even sequence 的表 reload 中复制。每包先确认真实 SHM sequence 与本地快照一致，动作前再校验一次；配置变化或 odd sequence 会跳过旧快照。优化移除了热路径上的 28 次 UNCACHED word load 和 28 次本地 store。
+15. **ABI v7 多规则和 flow cache 已实现**：最多 8 条 UCI 顺序规则、8 个动作对象、10 个共享列表、512 项两路缓存均已接入 LuCI、快照编译器、netlink、内核 SHM 和 Core 6；未支持规则从第一条开始截断 NPU 前缀，后续规则继续由 nftables/Linux 处理。
+16. **大对象不再用 `kzalloc()`**：加入 ABI v7 列表状态后，`airoha_npu_tunnel` 约 240 KiB，连续页分配可能失败。初始化及错误/卸载路径已改为 `kvzalloc()` / `kvfree()`，并有补丁契约测试。
+17. **固定宽度 netlink 字符串不再越界解析**：capture 使用 `strnlen()` 有界检查，gateway/egress/ingress 先 `strscpy()` 到 NUL 结尾缓冲并检查返回值；无终止或超长字符串返回 `-EINVAL`，不会继续发布半成品动作。
+18. **跨 `/8` 规范区间已修复**：区间合并可能跨高字节边界。内核现在为区间覆盖的每个 `/8` bucket 写入 start/end 索引，并允许 `/16` 状态覆盖完整区间；这保证 CN 等导入列表不会因跨 bucket 被整体拒绝。
+19. **共享列表上限在用户态截断**：第 11 个共享列表会停止 NPU 前缀，而不是上传一个必然被内核拒绝的超限快照；完整 nftables 规则不受影响。
+20. **缓存 epoch 选择性失效**：列表内容 generation、动作/MAC/mark 和规则引用共同参与 `rule_equal()`；改动第 i 条规则只推进 i 及之后的 `prefix_epoch`。此前规则的缓存项保持有效，陈旧项通过 epoch miss 和两路 LRU 自然替换。
+21. **Cursor 双审发现的跨 apply 复活已修复**：`clear` 现在保留并递增 `policy.epoch`；逐规则 epoch 使用 `max(running, changed ? new : old[i])`，不会再折叠中间历史代次。缓存 miss 的写入也延后到 `cfg_seq` 稳定检查之后。
+22. **无地址列表的合法规则不再被误拒**：仅按 ingress/protocol/dport 匹配的快照允许 `list_count=0`，同时仍校验不超过 10 个共享列表。
 
 ## 仍存在但不能等同于系统死机的风险
 
@@ -87,8 +103,9 @@ Cursor 与主 review 给出一致结论：保留当前 `/16` 2-bit 状态、`/8`
 | Core 6 内部逻辑 mark | 已实现，但只用于规则内部，等价于本 PoC 的选择结果 |
 | Linux `skb->mark` 快速路径传播 | 未实现；NPU 直发时 Linux 看不到该 packet/mark |
 | nftables 任意表达式、否定、ct mark、NAT、QoS | 未实现 |
-| 多规则 first-match、拖拽排序 | LuCI 已支持；控制面当前只把第一条可等价的 route 规则交给 NPU |
-| 大规模地址列表 `in`/`not in` | ABI v6 已实现；每方向最多 4,096 个规范区间、总计 6,144 个，CN 当前占用 2,807 个 |
+| 多规则 first-match、拖拽排序 | ABI v7 已实现；最多前置 8 条等价规则，首条不支持规则起回退 Linux |
+| 运行时两路 flow cache | ABI v7 已实现；512 项、256 set、32-bit LRU、选择性 epoch 失效 |
+| 大规模地址列表 `in`/`not in` | ABI v7 已实现；10 个共享列表，每个最多 4,096 个规范区间、共享池总计 6,144 个 |
 | LuCI IPv4 CIDR 文件导入 | 已实现；文件位于 `/etc/npu-policy/lists`，IPv6 行忽略，畸形 IPv4 拒绝 reload |
 | 完全失败开放 | 已保留 nft route；Core/IFC 启动失败有回滚 |
 | 动态 ARP/egress 刷新 | 未完成，需要策略重载 |
@@ -173,13 +190,14 @@ uci commit npu_policy
 
 ## 当前构建验证
 
-- `python3 -m unittest discover -v custom/hg5585f-ct/npu-policy/tests`：41/41 通过，包含 TTL 回退、odd `cfg_seq` 上界和本地规则快照失效测试。
+- `python3 -m unittest discover -v custom/hg5585f-ct/npu-policy/tests`：55/55 通过；在 LibreSSL/OpenWrt 容器内同样 55/55 通过。覆盖 8 条顺序规则、action 0、`not in`、跨 `/8` 区间、两路 LRU、选择性 epoch、跨 clear 单调 epoch、零共享列表、稳定 `cfg_seq` 插入、10 列表上限、无终止 netlink 字符串和大对象分配器契约。
 - CN fixture：5,424 行、4,137 个 IPv4 CIDR、1,287 个忽略的 IPv6 项；规范化为 2,807 个 `/8` 区间。`/16` 状态为 60,484 `none`、4,158 `all`、894 `mixed`，98.64% 的 `/16` 查询无需二分。
 - 本地 LuCI JavaScript `node --check`、shell `sh -n` 和 `git diff --check` 通过。
-- CCS 从全新 Linux 6.18.60 解包开始成功应用 998-92 与 998-93；`airoha_npu_tunnel.o` 为 1,012,704 B，包含 range parser、state builder、set/get/clear 符号。
-- RV32 Core 6：7,158 B，SHA256 `846c43484191779d41f05718cde1cf8ee1a059a65bc8edc39e8481e369ab74d5`；仅有 `.text`，无未解析符号。
-- rootfs 与 manifest 包含 `npu-policy - 1`、`luci-app-airoha-npu - 1.4.0-r1`、三页 LuCI、RPCD、CLI、netlink 客户端、`/etc/npu-policy/lists` 和两份同一份 7,158 B Core 6 固件。
-- initramfs recovery SHA256：`6c4750be71470960147b8a482a90319dd165aa54115b4342bc50bb688a391e11`。
-- squashfs sysupgrade SHA256：`dfba4c4d7d614c8af634dd137e480278f3ee25d022e9fe181ee06daf1de9afbb`。
+- CCS 删除目标 Linux build dir 后，从全新 Linux 6.18.60 解包开始成功应用 998-92 与 998-93；最终 `vmlinux` 和 `airoha_npu_tunnel.o` 都包含 `airoha_policy_set/get/clear` 与隧道 init/deinit 符号。
+- RV32 Core 6：8,450 B，SHA256 `490fb1f999a43ab261d6409ca3207a2300fe8219d04f469b39548ee609279322`；仅有 `.text`，无未解析符号；`-fstack-usage` 最大静态帧 20,320 B，构建脚本硬限制 32,768 B。
+- rootfs 与 manifest 包含 `npu-policy - 1`、`luci-app-airoha-npu - 1.4.0-r1`、`luci-i18n-airoha-npu-zh-cn`、三页 LuCI、RPCD、CLI、netlink 客户端、`/etc/npu-policy/lists` 和两份同一份 8,450 B Core 6 固件。
+- initramfs recovery SHA256：`2cc4786593e252ce03622686a20f66a8ab590dcae532e31cceaf729a4969acaf`。
+- squashfs sysupgrade SHA256：`758e93fa41791755133e4ff363319354d6440bfaad3d6913ed378bd92ab9db12`。
+- manifest SHA256：`b6bb1321a42c936da2acde507f0b6ba6e6c58ce523111701058b856f78164b6a`。
 - 本次构建时 `key-build` / `key-build.ucert` 不存在，因此镜像没有嵌入签名；不应把 SHA256 当作签名校验结果。
 - 镜像 revision 仍为 `r43460-ae39e00a9c`；本次修正位于工作树的后续提交范围，镜像版本字符串不会反映最新提交哈希。
