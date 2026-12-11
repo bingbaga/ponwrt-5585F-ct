@@ -245,7 +245,7 @@ class OrderedPolicyCliTest(CliContractTest):
         self.assertIn("rule 0 0 br-lan lan_clients 0 targets 1 17 20000 30000 1 1", snapshot)
         self.assertIn("rule 1 0 br-lan lan_clients 0 targets 0 0 0 65535 1 0", snapshot)
 
-    def test_destination_only_not_in_rule_uploads_only_destination_ranges(self):
+    def test_destination_only_not_in_rule_requires_source_scope(self):
         self._set_ordered_config(first_action="route")
         self.uci_show.write_text(self.uci_show.read_text().replace(
             "npu_policy.rule_1.src_list='lan_clients'",
@@ -255,11 +255,10 @@ class OrderedPolicyCliTest(CliContractTest):
             "npu_policy.settings.npu_capture='0.0.0.0/0'",
         ))
         result = self._run("apply")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        calls = self.log.read_text()
-        self.assertIn("netlink set --snapshot-file", calls)
-        snapshot = (self.root / "state/npu.snapshot").read_text()
-        self.assertIn("rule 0 1 br-lan - 0 targets 1", snapshot)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("destination not-in requires source scope", result.stderr)
+        calls = self.log.read_text() if self.log.exists() else ""
+        self.assertNotIn("netlink set --snapshot-file", calls)
 
     def test_imported_large_list_skips_ipv6_and_uses_range_upload(self):
         self._set_ordered_config(first_action="route")

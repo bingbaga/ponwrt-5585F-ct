@@ -1,0 +1,24 @@
+From: HG5585F-CT Maintainer <hg5585f-ct@local>
+Subject: [PATCH] net: airoha: expose PPe direct policy status
+
+Report the published PPe capability bits and direct-handoff counters in the
+npu_tunnel debugfs status file consumed by LuCI.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
++++ b/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
+@@ -2048,6 +2048,14 @@ static int airoha_npu_tunnel_status_show(struct seq_file *s, void *unused)
+ 	seq_printf(s, "cfg_seq=%u applied_cfg_seq=%u ctrl_flags=0x%08x\n",
+ 		   readl(&shm->cfg_seq), readl(&shm->applied_cfg_seq),
+ 		   readl(&shm->ctrl_flags));
++	seq_printf(s, "ppe_ready=%u ppe_inject_verified=%u ppe_foe_first_verified=%u\n",
++		   !!(readl(&shm->ctrl_flags) & TUN3_F_PPE_RUNTIME_READY),
++		   !!(readl(&shm->ctrl_flags) & TUN3_F_PPE_INJECT_VERIFIED),
++		   !!(readl(&shm->ctrl_flags) & TUN3_F_PPE_FOE_FIRST_VERIFIED));
++	seq_printf(s, "ppe_direct_ok=%u ppe_direct_unavailable=%u ppe_direct_tx_timeout=%u linux_direct_fallback=%u\n",
++		   readl(&shm->ppe_direct_ok), readl(&shm->ppe_direct_unavailable),
++		   readl(&shm->ppe_direct_tx_timeout),
++		   readl(&shm->linux_direct_fallback));
+ 	seq_printf(s, "rx_pkts=%u tx_ok=%u tx_err=%u max_burst=%u\n",
+ 		   readl(&shm->rx_pkts), readl(&shm->tx_ok),
+ 		   readl(&shm->tx_err), readl(&shm->max_burst));

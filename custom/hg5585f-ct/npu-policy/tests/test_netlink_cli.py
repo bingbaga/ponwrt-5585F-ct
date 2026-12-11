@@ -34,9 +34,38 @@ PPE_CAPS_PATCH = (
     / "airoha"
     / "998-95-net-airoha-npu-ppe-direct-caps.patch"
 )
+PPE_PROBE_ARM_PATCH = (
+    ROOT.parent
+    / "patches"
+    / "airoha"
+    / "998-97-net-airoha-npu-ppe-probe-arm.patch"
+)
+PPE_STATUS_PATCH = (
+    ROOT.parent
+    / "patches"
+    / "airoha"
+    / "998-98-net-airoha-npu-ppe-status.patch"
+)
 
 
 class NetlinkCliTest(unittest.TestCase):
+    def test_kernel_status_exposes_ppe_capabilities_and_counters(self):
+        patch = PPE_STATUS_PATCH.read_text()
+        self.assertIn(
+            "ppe_ready=%u ppe_inject_verified=%u ppe_foe_first_verified=%u",
+            patch,
+        )
+        self.assertIn("ppe_direct_ok", patch)
+        self.assertIn("linux_direct_fallback", patch)
+    def test_armed_ppe_probe_publishes_action_zero_handoff_metadata(self):
+        patch = PPE_PROBE_ARM_PATCH.read_text()
+        self.assertIn("if (t->ppe_probe.armed", patch)
+        self.assertIn("next->actions[0].flags", patch)
+        self.assertIn("TUN3_POLICY_ACTION_PPE_LOOKUP", patch)
+        self.assertIn("next->actions[0].tx_msg1", patch)
+        self.assertIn("airoha_npu_tunnel_schedule_sync(t)", patch)
+        self.assertIn("t->policy.actions[0]", patch)
+
     def test_kernel_publishes_verified_caps_and_validates_direct_mode(self):
         patch = PPE_CAPS_PATCH.read_text()
         self.assertIn("TUN3_SHM_ABI_VER        8U", patch)
@@ -51,6 +80,8 @@ class NetlinkCliTest(unittest.TestCase):
         self.assertIn("AIROHA_NPU_PPE_DEFAULT_CPU_PORT", patch)
         self.assertIn("rule->direct_mode = source->direct_mode", patch)
         self.assertIn("source->action_id && source->direct_mode", patch)
+        self.assertIn("tun_u32 ppe_direct_ok;", patch)
+        self.assertIn("tun_u32 linux_direct_fallback;", patch)
 
     def test_ppe_probe_is_debugfs_gated_and_disabled_by_default(self):
         patch = PPE_PROBE_PATCH.read_text()
@@ -153,7 +184,14 @@ class NetlinkCliTest(unittest.TestCase):
         hunk_header = re.compile(
             r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@"
         )
-        for patch in (TUNNEL_PATCH, KERNEL_PATCH, PPE_PROBE_PATCH, PPE_CAPS_PATCH):
+        for patch in (
+            TUNNEL_PATCH,
+            KERNEL_PATCH,
+            PPE_PROBE_PATCH,
+            PPE_CAPS_PATCH,
+            PPE_PROBE_ARM_PATCH,
+            PPE_STATUS_PATCH,
+        ):
             lines = patch.read_text().splitlines()
             index = 0
             delta = 0

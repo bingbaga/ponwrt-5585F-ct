@@ -1,0 +1,63 @@
+From: HG5585F-CT Maintainer <hg5585f-ct@local>
+Subject: [PATCH] net: airoha: arm isolated PPe handoff metadata
+
+When the debugfs probe is armed, publish action-zero PPe handoff metadata
+and temporarily advertise injection capability to Core 6.  Disarming the
+probe removes both the metadata and capability and forces the next cfg_seq
+publication before more policy packets execute.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
++++ b/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
+@@ -575,3 +575,6 @@ static void airoha_npu_tunnel_publish_shm(struct airoha_npu_tunnel *t,
+-	writel(TUN3_F_OWN_RX17 | TUN3_F_CDM_FALLBACK | TUN3_F_TX31_IRQ1 |
+-	       airoha_ppe_npu_policy_caps(t->eth), &shm->ctrl_flags);
++	writel(TUN3_F_OWN_RX17 | TUN3_F_CDM_FALLBACK | TUN3_F_TX31_IRQ1 |
++	       airoha_ppe_npu_policy_caps(t->eth) |
++	       (t->ppe_probe.armed ?
++		TUN3_F_PPE_RUNTIME_READY | TUN3_F_PPE_INJECT_VERIFIED : 0U),
++	       &shm->ctrl_flags);
+ 	writel(tun_cnt, &shm->tunnel_count);
+@@ -1715,4 +1718,13 @@ static int airoha_policy_set(struct sk_buff *skb, struct genl_info *info)
+ 
+ 	rtnl_lock();
++	if (t->ppe_probe.armed &&
++	    t->ppe_probe.ppe_id < t->eth->soc->num_ppe &&
++	    airoha_ppe_is_enabled(t->eth, t->ppe_probe.ppe_id)) {
++		next->actions[0].flags = TUN3_POLICY_ACTION_VALID |
++					 TUN3_POLICY_ACTION_PPE_LOOKUP;
++		next->actions[0].action_id = 0;
++		next->actions[0].tx_msg0 = t->ppe_probe.tx_msg0;
++		next->actions[0].tx_msg1 = t->ppe_probe.tx_msg1;
++	}
+ 	for (i = 1; i < next->action_count; i++) {
+ 		const struct airoha_npu_policy_wire_action *source = &wire->actions[i];
+@@ -2102,9 +2114,13 @@ static ssize_t airoha_npu_ppe_probe_write(struct file *file,
+ 	if (!strcmp(text, "clear")) {
+ 		mutex_lock(&t->lock);
+ 		t->ppe_probe.armed = false;
+ 		t->ppe_probe.ppe_id = 0;
+ 		t->ppe_probe.tx_msg0 = 0;
+ 		t->ppe_probe.tx_msg1 = 0;
++		memset(&t->policy.actions[0], 0,
++		       sizeof(t->policy.actions[0]));
+ 		mutex_unlock(&t->lock);
++		airoha_npu_tunnel_schedule_sync(t);
++		flush_delayed_work(&t->sync_work);
+ 		goto out_free;
+ 	}
+@@ -2120,7 +2136,14 @@ static ssize_t airoha_npu_ppe_probe_write(struct file *file,
+ 	t->ppe_probe.ppe_id = ppe_id;
+ 	t->ppe_probe.tx_msg0 = 0;
+ 	t->ppe_probe.tx_msg1 = tx_msg1;
++	t->policy.actions[0].flags = TUN3_POLICY_ACTION_VALID |
++					  TUN3_POLICY_ACTION_PPE_LOOKUP;
++	t->policy.actions[0].action_id = 0;
++	t->policy.actions[0].tx_msg0 = 0;
++	t->policy.actions[0].tx_msg1 = tx_msg1;
+ 	mutex_unlock(&t->lock);
++	airoha_npu_tunnel_schedule_sync(t);
++	flush_delayed_work(&t->sync_work);
+ out_free:
+ 	kfree(text);
+ 	return err;

@@ -48,6 +48,8 @@ return view.extend({
 	o.rawhtml = false;
 	o.cfgvalue = function() {
 		if (!status.enabled) return _('Policy disabled');
+			if (status.npu_enabled && status.ppe_inject_verified && !status.ppe_foe_first_verified)
+				return _('NPU active: direct traffic uses PPe handoff, but the hardware probe shows IFC still sees mature-flow packets; keep a scoped capture.');
 		if (status.npu_enabled) return _('NPU active: %s/%s rules, %s actions, %s lists, %s ranges; flow cache %s hits / %s misses')
 			.format(status.npu_rule_count || 0, status.rule_count || 0,
 				status.action_count || 0, status.list_count || 0,
@@ -97,6 +99,11 @@ return view.extend({
 		o.value('0', _('in'));
 		o.value('1', _('not in'));
 		o.default = '0';
+		o.validate = function(section_id, value) {
+			if (value == '1' && !uci.get('npu_policy', section_id, 'src_list'))
+				return _('destination not-in requires source scope');
+			return true;
+		};
 
 		o = s.option(form.ListValue, 'protocol', _('Protocol'));
 		o.value('any', _('Any'));
@@ -116,7 +123,8 @@ return view.extend({
 		o.depends('protocol', 'udp');
 
 		o = s.option(form.ListValue, 'action', _('Action'));
-		o.value('direct', _('Direct (main route)'));
+		o.value('direct', _('Direct (PPe preferred)'));
+		o.value('linux', _('Direct (Linux only)'));
 		o.value('route', _('Policy route'));
 		o.default = 'direct';
 		o.rmempty = false;
@@ -145,8 +153,15 @@ return view.extend({
 			if (index < 0 || index >= 8)
 				return _('Linux only: outside the first 8 enabled rule slots');
 			var selectedAction = uci.get('npu_policy', sid, 'action') || 'direct';
-			if (selectedAction == 'direct')
-				return _('NPU action 0: direct Linux/CDM fallback');
+			if (selectedAction == 'linux')
+				return _('NPU action 0: explicit Linux/CDM direct fallback');
+			if (selectedAction == 'direct') {
+				if (status.ppe_ready && status.ppe_inject_verified && !status.ppe_foe_first_verified)
+					return _('PPe direct handoff verified; scoped capture required because IFC precedes mature FOE');
+				if (status.ppe_ready && status.ppe_inject_verified)
+					return _('PPe direct handoff verified with FOE-first hardware behavior');
+				return _('PPe preferred; currently resolves to Linux/CDM until the injection probe passes');
+			}
 			var route = uci.get('npu_policy', sid, 'route');
 			if (!route || !uci.get('npu_policy', route, 'device'))
 				return _('Linux only: policy-route device is required for NPU redirect');

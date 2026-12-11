@@ -119,6 +119,14 @@ handoff CPU tuple removes all verified bits before Core can consume them.
 +	tun_u32 direct_mode;
 +	tun_u32 reserved[3];
  	tun_u32 rx_pkts;
+@@ -235,3 +242,7 @@
+ 	tun_u32 policy_epoch;
++	tun_u32 ppe_direct_ok;
++	tun_u32 ppe_direct_unavailable;
++	tun_u32 ppe_direct_tx_timeout;
++	tun_u32 linux_direct_fallback;
+ 
+ 	/* +0x080: Control header (written by Linux kernel with seqlock cfg_seq) */
 --- a/drivers/net/ethernet/airoha/airoha_npu_policy_abi.h
 +++ b/drivers/net/ethernet/airoha/airoha_npu_policy_abi.h
 @@ -5,7 +5,7 @@
