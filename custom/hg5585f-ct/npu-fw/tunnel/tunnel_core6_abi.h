@@ -21,7 +21,7 @@ typedef uint32_t tun_u32;
 #endif
 
 #define TUN3_SHM_MAGIC          0x54554E33U /* "TUN3" */
-#define TUN3_SHM_ABI_VER        5U
+#define TUN3_SHM_ABI_VER        6U
 #define TUN3_POOL_MAGIC         0x504F4F4CU /* "POOL" */
 
 /* Physical / NPU-uncached layout inside npu-binary@84000000 (10 MiB) */
@@ -42,7 +42,16 @@ typedef uint32_t tun_u32;
 #define TUN3_MAX_ENCAP_ROUTES   32U
 #define TUN3_MAX_DECAP_HOSTS    32U
 #define TUN3_MAX_POLICIES        8U
-#define TUN3_MAX_POLICY_PREFIXES 64U
+#define TUN3_MAX_POLICY_RANGES          6144U
+#define TUN3_MAX_POLICY_RANGES_PER_SET  4096U
+#define TUN3_POLICY_RANGE_BUCKETS        256U
+#define TUN3_POLICY_CLASS_BLOCKS       65536U
+#define TUN3_POLICY_CLASS_WORDS         4096U
+
+#define TUN3_POLICY_CLASS_NONE           0U
+#define TUN3_POLICY_CLASS_ALL            1U
+#define TUN3_POLICY_CLASS_MIXED          2U
+#define TUN3_POLICY_CLASS_RESERVED       3U
 
 /* Global ctrl_flags */
 #define TUN3_F_OWN_RX17         (1U << 0)
@@ -130,9 +139,16 @@ struct tun3_decap_host {
 #define TUN3_POLICY_DEC_TTL        (1U << 12)
 #define TUN3_POLICY_MATCH_INGRESS_PORT (1U << 13)
 
-struct tun3_policy_prefix {
-	tun_u32 network;
-	tun_u32 mask;
+struct tun3_policy_range {
+	tun_u32 start;
+	tun_u32 end;
+};
+
+struct tun3_policy_range_set {
+	tun_u32 range_offset;
+	tun_u32 range_count;
+	tun_u32 bucket_start[TUN3_POLICY_RANGE_BUCKETS];
+	tun_u32 bucket_end[TUN3_POLICY_RANGE_BUCKETS];
 };
 
 struct tun3_policy_rule {
@@ -145,8 +161,8 @@ struct tun3_policy_rule {
 	tun_u32 dst_net;
 	tun_u32 dst_mask;
 	tun_u32 proto;            /* 0 = any, otherwise IANA protocol number */
-	tun_u32 src_prefix_count;
-	tun_u32 dst_prefix_count;
+	tun_u32 src_range_count;
+	tun_u32 dst_range_count;
 	tun_u16 dport_min;
 	tun_u16 dport_max;
 	tun_u32 match_mark;
@@ -208,8 +224,11 @@ struct tun3_shm {
 	struct tun3_encap_route encap_routes[TUN3_MAX_ENCAP_ROUTES];
 	struct tun3_decap_host  decap_hosts[TUN3_MAX_DECAP_HOSTS];
 	struct tun3_policy_rule policies[TUN3_MAX_POLICIES];
-	struct tun3_policy_prefix src_prefixes[TUN3_MAX_POLICY_PREFIXES];
-	struct tun3_policy_prefix dst_prefixes[TUN3_MAX_POLICY_PREFIXES];
+	struct tun3_policy_range_set policy_src_ranges;
+	struct tun3_policy_range_set policy_dst_ranges;
+	struct tun3_policy_range policy_ranges[TUN3_MAX_POLICY_RANGES];
+	tun_u32 policy_src_class_states[TUN3_POLICY_CLASS_WORDS];
+	tun_u32 policy_dst_class_states[TUN3_POLICY_CLASS_WORDS];
 
 	/* Persistent zero-copy TX31 buffer ownership table */
 	tun_u32 tx_pool[TUN3_RING_NDESC];
@@ -219,9 +238,11 @@ struct tun3_shm {
 _Static_assert(sizeof(struct tun3_tunnel) == 88, "tun3_tunnel size");
 _Static_assert(sizeof(struct tun3_encap_route) == 32, "tun3_encap_route size");
 _Static_assert(sizeof(struct tun3_decap_host) == 48, "tun3_decap_host size");
-_Static_assert(sizeof(struct tun3_policy_prefix) == 8, "tun3_policy_prefix size");
+_Static_assert(sizeof(struct tun3_policy_range) == 8, "tun3_policy_range size");
+_Static_assert(sizeof(struct tun3_policy_range_set) == 2056,
+	       "tun3_policy_range_set size");
 _Static_assert(sizeof(struct tun3_policy_rule) == 112, "tun3_policy_rule size");
-_Static_assert(sizeof(struct tun3_shm) < 0x10000, "tun3_shm fits in 64KiB");
+_Static_assert(sizeof(struct tun3_shm) < 0x40000, "tun3_shm fits in 256KiB");
 #endif
 
 #endif /* AIROHA_NPU_TUNNEL_ABI_H */

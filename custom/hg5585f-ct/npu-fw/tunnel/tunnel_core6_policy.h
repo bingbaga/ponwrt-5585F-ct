@@ -12,33 +12,54 @@ static inline int tun3_policy_ipv4_header_valid(tun_u32 ihl,
 	       total_len <= frame_len - 14U;
 }
 
-static inline int tun3_prefix_match(tun_u32 address, tun_u32 network,
-				    tun_u32 mask)
+static inline int tun3_policy_range_set_contains(
+	const volatile struct tun3_policy_range_set *set,
+	const volatile struct tun3_policy_range *ranges,
+	const volatile tun_u32 *states, tun_u32 address)
 {
-	return (address & mask) == network;
-}
+	tun_u32 block, shift, state, bucket, lo, hi, mid;
+	const volatile struct tun3_policy_range *range;
 
-static inline int tun3_prefix_list_match(const struct tun3_policy_prefix *prefixes,
-					 tun_u32 count, tun_u32 address,
-					 tun_u32 invert)
-{
-	tun_u32 i;
-
-	if (count > TUN3_MAX_POLICY_PREFIXES || (count && !prefixes))
+	if (!set || set->range_count > TUN3_MAX_POLICY_RANGES_PER_SET ||
+	    set->range_offset > TUN3_MAX_POLICY_RANGES ||
+	    set->range_count > TUN3_MAX_POLICY_RANGES - set->range_offset ||
+	    !ranges || !states)
 		return 0;
 
-	for (i = 0; i < count; i++) {
-		if (tun3_prefix_match(address, prefixes[i].network,
-				      prefixes[i].mask))
-			return invert ? 0 : 1;
-	}
+	block = (address >> 16U) & (TUN3_POLICY_CLASS_BLOCKS - 1U);
+	shift = (block & 15U) * 2U;
+	state = (states[block >> 4U] >> shift) & 3U;
+	if (state == TUN3_POLICY_CLASS_ALL)
+		return 1;
+	if (state != TUN3_POLICY_CLASS_MIXED)
+		return 0;
 
-	return invert ? 1 : 0;
+	bucket = address >> 24U;
+	lo = set->bucket_start[bucket];
+	hi = set->bucket_end[bucket];
+	if (lo >= hi || hi > set->range_count)
+		return 0;
+
+	while (lo < hi) {
+		mid = lo + ((hi - lo) >> 1U);
+		if (ranges[set->range_offset + mid].start <= address)
+			lo = mid + 1U;
+		else
+			hi = mid;
+	}
+	if (lo == set->bucket_start[bucket])
+		return 0;
+	range = &ranges[set->range_offset + lo - 1U];
+	return address >= range->start && address <= range->end;
 }
 
 static inline int tun3_policy_matches(const struct tun3_policy_rule *rule,
-				      const struct tun3_policy_prefix *src_prefixes,
-				      const struct tun3_policy_prefix *dst_prefixes,
+				      const struct tun3_policy_range_set *src_set,
+				      const struct tun3_policy_range *src_ranges,
+				      const tun_u32 *src_states,
+				      const struct tun3_policy_range_set *dst_set,
+				      const struct tun3_policy_range *dst_ranges,
+				      const tun_u32 *dst_states,
 				      tun_u32 src_ip, tun_u32 dst_ip,
 				      tun_u32 proto, tun_u32 dport, int dport_valid,
 				      tun_u32 ingress_port)
@@ -52,16 +73,18 @@ static inline int tun3_policy_matches(const struct tun3_policy_rule *rule,
 		return 0;
 
 	if (rule->flags & TUN3_POLICY_MATCH_SRC) {
-		if (!tun3_prefix_list_match(src_prefixes, rule->src_prefix_count,
-					    src_ip,
-					    !!(rule->flags & TUN3_POLICY_SRC_INVERT)))
+		int inside = tun3_policy_range_set_contains(src_set, src_ranges,
+							 src_states, src_ip);
+
+		if (inside == !!(rule->flags & TUN3_POLICY_SRC_INVERT))
 			return 0;
 	}
 
 	if (rule->flags & TUN3_POLICY_MATCH_DST) {
-		if (!tun3_prefix_list_match(dst_prefixes, rule->dst_prefix_count,
-					    dst_ip,
-					    !!(rule->flags & TUN3_POLICY_DST_INVERT)))
+		int inside = tun3_policy_range_set_contains(dst_set, dst_ranges,
+							 dst_states, dst_ip);
+
+		if (inside == !!(rule->flags & TUN3_POLICY_DST_INVERT))
 			return 0;
 	}
 
