@@ -17,6 +17,7 @@ NPU_POLICY_PATCH_SRC="$SCRIPT_DIR/patches/airoha/998-93-net-airoha-npu-policy-ne
 NPU_POLICY_PATCH_DST=target/linux/airoha/patches-6.18/998-93-net-airoha-npu-policy-netlink.patch
 NPU_POLICY_PACKAGE_SRC="$SCRIPT_DIR/npu-policy"
 NPU_POLICY_PACKAGE_DST=package/npu-policy
+NPU_LUCI_OVERLAY="$SCRIPT_DIR/luci-app-airoha-npu-overlay"
 NPU_AUX_FW_GEN="$SCRIPT_DIR/npu-fw/gen_amp_tunnel_poc.py"
 NPU_AUX_FW_SRC="$SCRIPT_DIR/npu-fw/tunnel_poc_rv32.bin"
 NPU_AUX_FW_DST=files/usr/share/airoha-npu-poc/tunnel_poc_rv32.bin
@@ -128,6 +129,8 @@ grep -q 'LUCI_NAME:=luci-app-airoha-npu' "$npu_clone/Makefile" || die "unexpecte
 rm -rf package/luci-app-airoha-npu
 mkdir -p package/luci-app-airoha-npu
 cp -a "$npu_clone"/. package/luci-app-airoha-npu/
+cp -a "$NPU_LUCI_OVERLAY"/. package/luci-app-airoha-npu/
+sed -i '/^LUCI_DEPENDS:=/s/$/ +npu-policy/' package/luci-app-airoha-npu/Makefile
 rm -rf -- "$npu_clone"
 printf "%s\n" "$NPU_COMMIT" > package/luci-app-airoha-npu/.hg5585f-source-commit
 log "installed Enceka luci-app-airoha-npu at $NPU_COMMIT"
@@ -430,6 +433,8 @@ for pkg in tailscale luci-app-tailscale-community luci-theme-vantage luci-app-va
     assert_disabled "$pkg"
 done
 grep -q 'LUCI_URL:=https://github.com/Enceka/luci-app-airoha-npu' package/luci-app-airoha-npu/Makefile || die "plugin replacement failed"
+grep -q '+npu-policy' package/luci-app-airoha-npu/Makefile || die 'npu-policy LuCI dependency missing'
+[ -f package/luci-app-airoha-npu/htdocs/luci-static/resources/view/airoha_npu/mangle_rules.js ] || die 'NPU mangle LuCI view missing'
 [ -f "$FULLCONE_DIR/patches/011-honour-port-range-and-flags.patch" ] || die "fullconenat-nft 011 patch missing"
 [ -f "$FULLCONE_DIR/patches/012-avoid-quadratic-tuple-scans-and-lock-stalls.patch" ] || die "fullconenat-nft 012 patch missing"
 grep -qx 'PKG_RELEASE:=5' "$FULLCONE_DIR/Makefile" || die "fullconenat-nft PKG_RELEASE was not bumped to 5"

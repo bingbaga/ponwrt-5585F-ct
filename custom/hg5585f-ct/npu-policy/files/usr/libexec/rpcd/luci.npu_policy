@@ -1,0 +1,35 @@
+#!/bin/sh
+
+status_value() {
+	printf '%s\n' "$NPU_STATUS_TEXT" | sed -n "s/^$1=//p" | head -n 1
+}
+
+get_status() {
+	local enabled rule_count npu_enabled mark rx tx fallback
+
+	enabled=$(uci -q get npu_policy.settings.enabled 2>/dev/null || true)
+	[ -n "$enabled" ] || enabled=$(uci -q get npu_policy.main.enabled 2>/dev/null || echo 0)
+	rule_count=$(uci -q show npu_policy 2>/dev/null | awk -F= '$2 == "rule" { count++ } END { print count + 0 }')
+	NPU_STATUS_TEXT=$(/usr/sbin/npu-policyctl status 2>/dev/null || true)
+	npu_enabled=0
+	[ "$(status_value enabled)" = 1 ] && npu_enabled=1
+	mark=$(status_value mark)
+	rx=$(status_value rx_packets)
+	tx=$(status_value tx_packets)
+	fallback=$enabled
+	printf '{"enabled":%s,"fallback":%s,"npu_enabled":%s,"rule_count":%s,"mark":"%s","rx_packets":%s,"tx_packets":%s}\n' \
+		"${enabled:-0}" "${fallback:-0}" "$npu_enabled" "${rule_count:-0}" \
+		"${mark:-}" "${rx:-0}" "${tx:-0}"
+}
+
+case "$1" in
+	list)
+		echo '{"getStatus":{}}'
+		;;
+	call)
+		case "$2" in
+			getStatus) get_status ;;
+			*) echo '{"error":"Invalid method"}' ;;
+		esac
+		;;
+esac

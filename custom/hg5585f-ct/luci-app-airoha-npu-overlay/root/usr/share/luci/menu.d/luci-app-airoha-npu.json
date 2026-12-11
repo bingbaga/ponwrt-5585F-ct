@@ -1,0 +1,47 @@
+{
+	"admin/status/npu": {
+		"title": "SoC Status",
+		"order": 15,
+		"action": {
+			"type": "view",
+			"path": "airoha_npu/status"
+		},
+		"depends": {
+			"acl": [ "luci-app-airoha-npu" ]
+		}
+	},
+	"admin/network/npu_policy": {
+		"title": "NPU Policy",
+		"order": 55,
+		"action": {
+			"type": "firstchild"
+		},
+		"depends": {
+			"acl": [ "luci-app-airoha-npu" ]
+		}
+	},
+	"admin/network/npu_policy/address-lists": {
+		"title": "Address Lists",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "airoha_npu/address_lists"
+		}
+	},
+	"admin/network/npu_policy/mangle-rules": {
+		"title": "Mangle Rules",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "airoha_npu/mangle_rules"
+		}
+	},
+	"admin/network/npu_policy/policy-routes": {
+		"title": "Policy Routes",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "airoha_npu/policy_routes"
+		}
+	}
+}
