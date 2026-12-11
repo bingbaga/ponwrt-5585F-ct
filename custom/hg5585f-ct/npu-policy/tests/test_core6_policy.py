@@ -104,7 +104,7 @@ class Core6PolicyTest(unittest.TestCase):
 
     def test_policy_ttl_drop_refills_descriptor(self):
         core = CORE.read_text()
-        policy_start = core.index("ABI v7: exact-flow memoization")
+        policy_start = core.index("ABI v8: PPe direct handoff")
         policy_end = core.index("/* 1. Try DECAP", policy_start)
         policy_path = core[policy_start:policy_end]
         self.assertIn("!dec_ipv4_ttl(pkt + 14U)", policy_path)
@@ -112,7 +112,7 @@ class Core6PolicyTest(unittest.TestCase):
 
     def test_flow_cache_insert_waits_for_stable_snapshot(self):
         core = CORE.read_text()
-        policy_start = core.index("ABI v7: exact-flow memoization")
+        policy_start = core.index("ABI v8: PPe direct handoff")
         policy_end = core.index("/* 1. Try DECAP", policy_start)
         policy_path = core[policy_start:policy_end]
         stable = policy_path.index("if (policy_seq == shm->cfg_seq)")
@@ -167,7 +167,7 @@ class Core6PolicyTest(unittest.TestCase):
         self.assertIn("copy_policy_rule(&lt->policy_rules[i], &shm->policies[i])", reload_path)
         self.assertIn("lt->policy_rule_count = pc", reload_path)
         self.assertIn("lt->cfg_seq = seq1", reload_path)
-        policy_start = core.index("ABI v7: exact-flow memoization")
+        policy_start = core.index("ABI v8: PPe direct handoff")
         policy_end = core.index("/* 1. Try DECAP", policy_start)
         policy_path = core[policy_start:policy_end]
         self.assertIn("tun3_policy_snapshot_valid(policy_seq, lt.cfg_seq)", policy_path)
