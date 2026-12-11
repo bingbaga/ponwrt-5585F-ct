@@ -3,8 +3,9 @@
 #define AIROHA_NPU_POLICY_ABI_H
 
 #define AIROHA_NPU_POLICY_FAMILY_NAME "airoha_policy"
-#define AIROHA_NPU_POLICY_FAMILY_VERSION 2
-#define AIROHA_NPU_POLICY_MAX_PREFIXES 64
+#define AIROHA_NPU_POLICY_FAMILY_VERSION 3
+#define AIROHA_NPU_POLICY_MAX_RANGES 6144
+#define AIROHA_NPU_POLICY_MAX_RANGES_PER_SET 4096
 #define AIROHA_NPU_POLICY_CIDR_TEXT_MAX 20
 
 #ifndef __KERNEL__
@@ -44,22 +45,17 @@ enum airoha_npu_policy_attr {
 	AIROHA_NPU_POLICY_A_SRC_INVERT,
 	AIROHA_NPU_POLICY_A_DST_INVERT,
 	AIROHA_NPU_POLICY_A_CAPTURE,
+	AIROHA_NPU_POLICY_A_SRC_RANGES,
+	AIROHA_NPU_POLICY_A_DST_RANGES,
+	AIROHA_NPU_POLICY_A_SRC_RANGE_COUNT,
+	AIROHA_NPU_POLICY_A_DST_RANGE_COUNT,
 	__AIROHA_NPU_POLICY_A_MAX,
 };
 #define AIROHA_NPU_POLICY_A_MAX (__AIROHA_NPU_POLICY_A_MAX - 1)
 
-struct airoha_npu_policy_prefix {
-	uint32_t network;
-	uint32_t mask;
+struct airoha_npu_policy_range {
+	uint32_t start;
+	uint32_t end;
 };
-
-static inline int airoha_npu_policy_prefix_contains(uint32_t outer_network,
-							uint32_t outer_mask,
-							uint32_t inner_network,
-							uint32_t inner_mask)
-{
-	return (inner_network & outer_mask) == outer_network &&
-	       (outer_mask & inner_mask) == outer_mask;
-}
 
 #endif

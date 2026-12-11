@@ -14,7 +14,7 @@
 #include "npu_policy_abi.h"
 
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
-#define POLICY_REQUEST_SIZE 4096
+#define POLICY_REQUEST_SIZE 131072
 
 #ifndef NLA_ALIGNTO
 #define NLA_ALIGNTO 4
@@ -41,23 +41,24 @@ struct cidr {
 	uint8_t prefix;
 };
 
-struct prefix_list {
-	struct airoha_npu_policy_prefix item[AIROHA_NPU_POLICY_MAX_PREFIXES];
+struct range_list {
+	struct airoha_npu_policy_range *item;
 	size_t count;
+	size_t capacity;
 };
 
-static int compare_prefix(const void *a, const void *b)
+static int compare_range(const void *a, const void *b)
 {
-	const struct airoha_npu_policy_prefix *left = a;
-	const struct airoha_npu_policy_prefix *right = b;
-	int left_length = __builtin_popcount(left->mask);
-	int right_length = __builtin_popcount(right->mask);
+	const struct airoha_npu_policy_range *left = a;
+	const struct airoha_npu_policy_range *right = b;
 
-	if (left_length != right_length)
-		return right_length - left_length;
-	if (left->network < right->network)
+	if (left->start < right->start)
 		return -1;
-	return left->network > right->network;
+	if (left->start > right->start)
+		return 1;
+	if (left->end < right->end)
+		return -1;
+	return left->end > right->end;
 }
 
 static int parse_cidr(const char *text, struct cidr *cidr)
@@ -88,17 +89,65 @@ static int parse_cidr(const char *text, struct cidr *cidr)
 	return 0;
 }
 
-static int parse_prefix_list(const char *text, struct prefix_list *list)
+static void range_list_free(struct range_list *list)
+{
+	free(list->item);
+	memset(list, 0, sizeof(*list));
+}
+
+static int range_list_add(struct range_list *list, uint32_t start, uint32_t end)
+{
+	struct airoha_npu_policy_range *next;
+	size_t capacity;
+
+	if (list->count >= list->capacity) {
+		capacity = list->capacity ? list->capacity * 2U : 256U;
+		if (capacity > AIROHA_NPU_POLICY_MAX_RANGES_PER_SET * 4U)
+			return -EFBIG;
+		next = realloc(list->item, capacity * sizeof(*next));
+		if (!next)
+			return -ENOMEM;
+		list->item = next;
+		list->capacity = capacity;
+	}
+	list->item[list->count].start = start;
+	list->item[list->count].end = end;
+	list->count++;
+	return 0;
+}
+
+static int cidr_to_range(const char *text, struct range_list *list)
+{
+	struct airoha_npu_policy_range *entry;
+	struct in_addr address;
+	struct cidr cidr;
+	uint32_t mask, start;
+
+	if (parse_cidr(text, &cidr) ||
+	    inet_pton(AF_INET, cidr.address, &address) != 1)
+		return -EINVAL;
+	mask = cidr.prefix ? UINT32_MAX << (32U - cidr.prefix) : 0U;
+	start = ntohl(address.s_addr) & mask;
+	if (range_list_add(list, start, start | ~mask))
+		return -ENOMEM;
+	entry = &list->item[list->count - 1U];
+	if (entry->start > entry->end)
+		return -EINVAL;
+	return 0;
+}
+
+static int parse_range_text(const char *text, struct range_list *list)
 {
 	char *copy, *token, *saveptr = NULL;
-	int err = -EINVAL;
+	int err = 0;
 	size_t length;
 
-	memset(list, 0, sizeof(*list));
 	if (!text)
 		return 0;
 	length = strlen(text);
-	if (!length || length > 2048)
+	if (!length)
+		return 0;
+	if (length > 1048576U)
 		return -EINVAL;
 	copy = malloc(length + 1);
 	if (!copy)
@@ -106,25 +155,102 @@ static int parse_prefix_list(const char *text, struct prefix_list *list)
 	memcpy(copy, text, length + 1);
 	for (token = strtok_r(copy, ",", &saveptr); token;
 	     token = strtok_r(NULL, ",", &saveptr)) {
-		struct airoha_npu_policy_prefix *entry;
-		struct in_addr address;
-		struct cidr cidr;
-		uint32_t mask;
-
-		if (list->count >= AIROHA_NPU_POLICY_MAX_PREFIXES ||
-		    parse_cidr(token, &cidr) ||
-		    inet_pton(AF_INET, cidr.address, &address) != 1)
-			goto out;
-		mask = cidr.prefix ? UINT32_MAX << (32 - cidr.prefix) : 0;
-		entry = &list->item[list->count++];
-		entry->network = ntohl(address.s_addr) & mask;
-		entry->mask = mask;
+		err = cidr_to_range(token, list);
+		if (err)
+			break;
 	}
-	qsort(list->item, list->count, sizeof(list->item[0]), compare_prefix);
-	err = list->count ? 0 : -EINVAL;
-out:
 	free(copy);
 	return err;
+}
+
+static char *trim_line(char *line)
+{
+	char *end;
+
+	while (*line == ' ' || *line == '\t' || *line == '\r' || *line == '\n')
+		line++;
+	end = line + strlen(line);
+	while (end > line && (end[-1] == ' ' || end[-1] == '\t' ||
+			      end[-1] == '\r' || end[-1] == '\n'))
+		*--end = '\0';
+	return line;
+}
+
+static int parse_range_file(const char *path, struct range_list *list)
+{
+	char line[256];
+	FILE *file;
+
+	file = fopen(path, "r");
+	if (!file)
+		return -errno;
+	while (fgets(line, sizeof(line), file)) {
+		char *text = trim_line(line);
+		char *comment;
+
+		if (strlen(line) == sizeof(line) - 1U && line[sizeof(line) - 2U] != '\n') {
+			fclose(file);
+			return -EINVAL;
+		}
+		if (!*text || *text == '#')
+			continue;
+		comment = strchr(text, '#');
+		if (comment)
+			*comment = '\0';
+		text = trim_line(text);
+		if (!*text)
+			continue;
+		if (strchr(text, ':'))
+			continue;
+		if (cidr_to_range(text, list)) {
+			fclose(file);
+			return -EINVAL;
+		}
+	}
+	if (ferror(file)) {
+		fclose(file);
+		return -EIO;
+	}
+	fclose(file);
+	return 0;
+}
+
+static int normalize_ranges(struct range_list *input, struct range_list *output)
+{
+	size_t i;
+
+	memset(output, 0, sizeof(*output));
+	if (!input->count)
+		return 0;
+	qsort(input->item, input->count, sizeof(input->item[0]), compare_range);
+	for (i = 0; i < input->count; i++) {
+		uint32_t start = input->item[i].start;
+		uint32_t end = input->item[i].end;
+
+		while (i + 1U < input->count &&
+		       (input->item[i + 1U].start <= end ||
+			(end != UINT32_MAX &&
+			 input->item[i + 1U].start == end + 1U))) {
+			if (input->item[i + 1U].end > end)
+				end = input->item[i + 1U].end;
+			i++;
+		}
+		while ((start >> 24U) != (end >> 24U)) {
+			uint32_t boundary = ((start >> 24U) + 1U) << 24U;
+
+			if (range_list_add(output, start, boundary - 1U))
+				goto fail;
+			start = boundary;
+		}
+		if (range_list_add(output, start, end))
+			goto fail;
+		if (output->count > AIROHA_NPU_POLICY_MAX_RANGES_PER_SET)
+			goto fail;
+	}
+	return 0;
+fail:
+	range_list_free(output);
+	return -EFBIG;
 }
 
 static struct nlattr *put_attr(struct request *request, uint16_t type,
@@ -166,8 +292,8 @@ static int put_u32(struct request *request, uint16_t type, uint32_t value)
 	return put_attr(request, type, &value, sizeof(value)) ? 0 : -EMSGSIZE;
 }
 
-static int put_prefix_list(struct request *request, uint16_t type,
-			   const struct prefix_list *list)
+static int put_ranges(struct request *request, uint16_t type,
+		      const struct range_list *list)
 {
 	if (!list->count)
 		return 0;
@@ -315,12 +441,14 @@ static int set_policy(int fd, int family, int argc, char **argv)
 	const char *src_plen = NULL, *dst_plen = NULL;
 	const char *destination = NULL, *next_hop = NULL, *mark_text = NULL;
 	const char *src_prefixes_text = NULL, *dst_prefixes_text = NULL;
+	const char *src_list_file = NULL, *dst_list_file = NULL;
 	const char *capture_text = NULL;
 	uint16_t dport_min = 0, dport_max = 65535;
 	uint8_t protocol = 0, src_invert = 0, dst_invert = 0;
 	int dec_ttl = 1;
 	struct cidr src, dst, capture;
-	struct prefix_list src_prefixes, dst_prefixes;
+	struct range_list src_raw = {}, dst_raw = {};
+	struct range_list src_ranges = {}, dst_ranges = {};
 	struct request request;
 	unsigned long mark, tmp;
 	char *end;
@@ -345,6 +473,8 @@ static int set_policy(int fd, int family, int argc, char **argv)
 		{ "src-invert", required_argument, NULL, 1002 },
 		{ "dst-invert", required_argument, NULL, 1003 },
 		{ "capture-cidr", required_argument, NULL, 1004 },
+		{ "src-list-file", required_argument, NULL, 1005 },
+		{ "dst-list-file", required_argument, NULL, 1006 },
 		{ NULL, 0, NULL, 0 },
 	};
 	char source_cidr[INET_ADDRSTRLEN + 4] = {};
@@ -395,6 +525,8 @@ static int set_policy(int fd, int family, int argc, char **argv)
 			dst_invert = (uint8_t)tmp;
 			break;
 		case 1004: capture_text = optarg; break;
+		case 1005: src_list_file = optarg; break;
+		case 1006: dst_list_file = optarg; break;
 		default: return -EINVAL;
 		}
 	}
@@ -415,12 +547,21 @@ static int set_policy(int fd, int family, int argc, char **argv)
 	mark = strtoul(mark_text, &end, 0);
 	if (*end || !mark || mark > UINT32_MAX)
 		return -EINVAL;
-	if (parse_cidr(source_cidr, &src) || parse_cidr(destination_cidr, &dst) ||
-	    parse_prefix_list(src_prefixes_text, &src_prefixes) ||
-	    parse_prefix_list(dst_prefixes_text, &dst_prefixes))
+	if (parse_cidr(source_cidr, &src) || parse_cidr(destination_cidr, &dst))
 		return -EINVAL;
 	if (capture_text && parse_cidr(capture_text, &capture))
 		return -EINVAL;
+	if (parse_range_text(src_prefixes_text, &src_raw) ||
+	    parse_range_text(dst_prefixes_text, &dst_raw) ||
+	    (src_list_file && parse_range_file(src_list_file, &src_raw)) ||
+	    (dst_list_file && parse_range_file(dst_list_file, &dst_raw)) ||
+	    normalize_ranges(&src_raw, &src_ranges) ||
+	    normalize_ranges(&dst_raw, &dst_ranges) ||
+	    (src_invert && !src_ranges.count) ||
+	    (dst_invert && !dst_ranges.count)) {
+		err = -EINVAL;
+		goto out;
+	}
 
 	request_init(&request, AIROHA_NPU_POLICY_CMD_SET);
 	if ((err = put_string(&request, AIROHA_NPU_POLICY_A_INGRESS, ingress)) ||
@@ -433,27 +574,37 @@ static int set_policy(int fd, int family, int argc, char **argv)
 	    (err = put_u32(&request, AIROHA_NPU_POLICY_A_MARK, (uint32_t)mark)) ||
 	    (err = put_u16(&request, AIROHA_NPU_POLICY_A_DPORT_MIN, dport_min)) ||
 	    (err = put_u16(&request, AIROHA_NPU_POLICY_A_DPORT_MAX, dport_max)))
-		return err;
+		goto out;
 	if (protocol &&
 	    (err = put_u8(&request, AIROHA_NPU_POLICY_A_PROTOCOL, protocol)))
-		return err;
+		goto out;
 	if (!dec_ttl &&
 	    (err = put_u8(&request, AIROHA_NPU_POLICY_A_DEC_TTL, 0)))
-		return err;
-	if ((err = put_prefix_list(&request, AIROHA_NPU_POLICY_A_SRC_PREFIXES,
-				   &src_prefixes)) ||
-	    (err = put_prefix_list(&request, AIROHA_NPU_POLICY_A_DST_PREFIXES,
-				   &dst_prefixes)) ||
+		goto out;
+	if ((err = put_u32(&request, AIROHA_NPU_POLICY_A_SRC_RANGE_COUNT,
+			   src_ranges.count)) ||
+	    (err = put_u32(&request, AIROHA_NPU_POLICY_A_DST_RANGE_COUNT,
+			   dst_ranges.count)) ||
+	    (err = put_ranges(&request, AIROHA_NPU_POLICY_A_SRC_RANGES,
+			      &src_ranges)) ||
+	    (err = put_ranges(&request, AIROHA_NPU_POLICY_A_DST_RANGES,
+			      &dst_ranges)) ||
 	    (err = put_u8(&request, AIROHA_NPU_POLICY_A_SRC_INVERT, src_invert)) ||
 	    (err = put_u8(&request, AIROHA_NPU_POLICY_A_DST_INVERT, dst_invert)))
-		return err;
+		goto out;
 	if (capture_text) {
 		snprintf(source_cidr, sizeof(source_cidr), "%s", capture_text);
 		if ((err = put_string(&request, AIROHA_NPU_POLICY_A_CAPTURE,
 				      source_cidr)))
-			return err;
+			goto out;
 	}
-	return send_policy(fd, family, &request);
+	err = send_policy(fd, family, &request);
+out:
+	range_list_free(&src_raw);
+	range_list_free(&dst_raw);
+	range_list_free(&src_ranges);
+	range_list_free(&dst_ranges);
+	return err;
 }
 
 static int simple_command(int fd, int family, uint16_t command)
@@ -515,6 +666,12 @@ static int status(int fd, int family)
 				case AIROHA_NPU_POLICY_A_TX_PACKETS:
 					printf("tx_packets=%u\n", value);
 					break;
+				case AIROHA_NPU_POLICY_A_SRC_RANGE_COUNT:
+					printf("src_ranges=%u\n", value);
+					break;
+				case AIROHA_NPU_POLICY_A_DST_RANGE_COUNT:
+					printf("dst_ranges=%u\n", value);
+					break;
 				default:
 					break;
 				}
@@ -528,10 +685,12 @@ static int status(int fd, int family)
 static int self_test(void)
 {
 	struct cidr cidr;
+	struct range_list ranges = {};
 	struct request req;
 	struct nlattr *attr;
 	int remaining, count = 0;
-	uint32_t seen_mark = 0;
+	uint32_t seen_mark = 0, seen_range_count = 0;
+	size_t seen_range_bytes = 0;
 
 	if (parse_cidr("192.168.199.1/24", &cidr) ||
 	    strcmp(cidr.address, "192.168.199.1") || cidr.prefix != 24)
@@ -540,6 +699,9 @@ static int self_test(void)
 		return 1;
 	if (!parse_cidr("fd00::1/64", &cidr))
 		return 1;
+	if (range_list_add(&ranges, 0x0a000000U, 0x0a0000ffU) ||
+	    range_list_add(&ranges, 0xc0a8c700U, 0xc0a8c7ffU))
+		return 1;
 
 	/* Verify multi-attribute packing appends sequentially with NLA alignment */
 	request_init(&req, AIROHA_NPU_POLICY_CMD_SET);
@@ -547,7 +709,10 @@ static int self_test(void)
 	    put_string(&req, AIROHA_NPU_POLICY_A_EGRESS, "lan4") ||
 	    put_u8(&req, AIROHA_NPU_POLICY_A_SRC_PLEN, 24) ||
 	    put_u16(&req, AIROHA_NPU_POLICY_A_DPORT_MIN, 20000) ||
-	    put_u32(&req, AIROHA_NPU_POLICY_A_MARK, 0x100U))
+		put_u32(&req, AIROHA_NPU_POLICY_A_MARK, 0x100U) ||
+		put_u32(&req, AIROHA_NPU_POLICY_A_SRC_RANGE_COUNT,
+			(uint32_t)ranges.count) ||
+		put_ranges(&req, AIROHA_NPU_POLICY_A_SRC_RANGES, &ranges))
 		return 1;
 
 	remaining = req.nlh.nlmsg_len - NLMSG_LENGTH(GENL_HDRLEN);
@@ -555,54 +720,117 @@ static int self_test(void)
 	while (NLA_OK(attr, remaining)) {
 		if ((attr->nla_type & NLA_TYPE_MASK) == AIROHA_NPU_POLICY_A_MARK)
 			memcpy(&seen_mark, (char *)attr + NLA_HDRLEN, sizeof(seen_mark));
+		if ((attr->nla_type & NLA_TYPE_MASK) ==
+		    AIROHA_NPU_POLICY_A_SRC_RANGE_COUNT)
+			memcpy(&seen_range_count, (char *)attr + NLA_HDRLEN,
+			       sizeof(seen_range_count));
+		if ((attr->nla_type & NLA_TYPE_MASK) ==
+		    AIROHA_NPU_POLICY_A_SRC_RANGES)
+			seen_range_bytes = attr->nla_len - NLA_HDRLEN;
 		count++;
 		attr = NLA_NEXT(attr, remaining);
 	}
-	if (count != 5 || remaining != 0 || seen_mark != 0x100U)
+	if (count != 7 || remaining != 0 || seen_mark != 0x100U ||
+	    seen_range_count != 2U ||
+	    seen_range_bytes != 2U * sizeof(struct airoha_npu_policy_range))
 		return 1;
+	range_list_free(&ranges);
 	return 0;
 }
 
-static int prefix_self_test(void)
+static int write_test_file(const char *text, char *path, size_t path_size)
 {
-	char text[2048];
-	char item[32];
-	struct prefix_list list;
-	size_t offset = 0;
-	int i;
+	FILE *file;
+	int fd;
 
-	for (i = 0; i < AIROHA_NPU_POLICY_MAX_PREFIXES; i++) {
-		int length = snprintf(item, sizeof(item), "%s10.0.%d.%d/32",
-				      i ? "," : "", i / 254, i % 254 + 1);
-
-		if (length <= 0 || offset + length >= sizeof(text))
-			return 1;
-		memcpy(text + offset, item, length + 1);
-		offset += length;
+	snprintf(path, path_size, "/tmp/npu-range-XXXXXX");
+	fd = mkstemp(path);
+	if (fd < 0)
+		return -errno;
+	file = fdopen(fd, "w");
+	if (!file) {
+		close(fd);
+		unlink(path);
+		return -errno;
 	}
-	if (parse_prefix_list(text, &list) ||
-	    list.count != AIROHA_NPU_POLICY_MAX_PREFIXES)
-		return 1;
-	if (offset + strlen(",10.1.0.1/32") >= sizeof(text))
-		return 1;
-	strcat(text, ",10.1.0.1/32");
-	if (!parse_prefix_list(text, &list))
-		return 1;
-	if (!parse_prefix_list("10.0.0.1/33", &list))
-		return 1;
-	if (parse_prefix_list("10.0.0.0/8,10.1.1.1/32,10.2.0.0/24", &list) ||
-	    __builtin_popcount(list.item[0].mask) != 32 ||
-	    __builtin_popcount(list.item[1].mask) != 24 ||
-	    __builtin_popcount(list.item[2].mask) != 8)
-		return 1;
-	if (!airoha_npu_policy_prefix_contains(0xc0a80000, 0xffff0000,
-						0xc0a8c700, 0xffffff00) ||
-	    airoha_npu_policy_prefix_contains(0xc0a80000, 0xffff0000,
-						0xc0a9c700, 0xffffff00) ||
-	    airoha_npu_policy_prefix_contains(0xc0a8c700, 0xffffff00,
-						0xc0a80000, 0xffff0000))
-		return 1;
+	if (fputs(text, file) == EOF) {
+		fclose(file);
+		unlink(path);
+		return -EIO;
+	}
+	if (fclose(file)) {
+		unlink(path);
+		return -EIO;
+	}
 	return 0;
+}
+
+static int range_self_test(void)
+{
+	struct range_list raw = {}, ranges = {};
+	char file_name[64];
+	int err = 1;
+
+	if (parse_range_text("192.168.128.0/17,192.168.0.0/17,"
+			     "203.0.113.0/24,200.0.0.0/7", &raw) ||
+	    normalize_ranges(&raw, &ranges) || ranges.count != 4U)
+		goto out;
+	if (ranges.item[0].start != 0xc0a80000U ||
+	    ranges.item[0].end != 0xc0a8ffffU ||
+	    ranges.item[1].start != 0xc8000000U ||
+	    ranges.item[1].end != 0xc8ffffffU ||
+	    ranges.item[2].start != 0xc9000000U ||
+	    ranges.item[2].end != 0xc9ffffffU ||
+	    ranges.item[3].start != 0xcb007100U ||
+	    ranges.item[3].end != 0xcb0071ffU)
+		goto out;
+	range_list_free(&raw);
+	range_list_free(&ranges);
+	if (write_test_file("# comment\n10.0.0.0/8\n10.1.0.0/16\n"
+			    "11.0.0.0/8\n2a00::/16\n",
+			    file_name, sizeof(file_name)) ||
+	    parse_range_file(file_name, &raw) ||
+	    normalize_ranges(&raw, &ranges) || ranges.count != 2U)
+		goto out;
+	unlink(file_name);
+	range_list_free(&raw);
+	range_list_free(&ranges);
+	if (write_test_file("not-a-cidr\n", file_name, sizeof(file_name)) ||
+	    parse_range_file(file_name, &raw) == 0)
+		goto out;
+	unlink(file_name);
+	range_list_free(&raw);
+	range_list_free(&ranges);
+	for (size_t i = 0; i <= AIROHA_NPU_POLICY_MAX_RANGES_PER_SET; i++) {
+		if (range_list_add(&raw, (uint32_t)(i * 2U),
+				   (uint32_t)(i * 2U)))
+			goto out;
+	}
+	if (normalize_ranges(&raw, &ranges) != -EFBIG)
+		goto out;
+	range_list_free(&raw);
+	range_list_free(&ranges);
+	err = 0;
+out:
+	range_list_free(&raw);
+	range_list_free(&ranges);
+	return err;
+}
+
+static int range_stats(const char *path)
+{
+	struct range_list raw = {}, ranges = {};
+	int err;
+
+	err = parse_range_file(path, &raw);
+	if (!err)
+		err = normalize_ranges(&raw, &ranges);
+	if (!err)
+		printf("ranges=%zu max=%u\n", ranges.count,
+		       AIROHA_NPU_POLICY_MAX_RANGES_PER_SET);
+	range_list_free(&raw);
+	range_list_free(&ranges);
+	return err;
 }
 
 int main(int argc, char **argv)
@@ -617,11 +845,24 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (argc == 2 && !strcmp(argv[1], "prefix-self-test")) {
-		if (prefix_self_test()) {
+		if (range_self_test()) {
 			fprintf(stderr, "prefix-self-test failed\n");
 			return 1;
 		}
 		return 0;
+	}
+	if (argc == 2 && !strcmp(argv[1], "range-self-test")) {
+		if (range_self_test()) {
+			fprintf(stderr, "range-self-test failed\n");
+			return 1;
+		}
+		return 0;
+	}
+	if (argc == 3 && !strcmp(argv[1], "range-stats")) {
+		err = range_stats(argv[2]);
+		if (err < 0)
+			fprintf(stderr, "range-stats: %s\n", strerror(-err));
+		return err ? 1 : 0;
 	}
 	if (argc < 2) {
 		fprintf(stderr, "usage: %s set|status|clear\n", argv[0]);

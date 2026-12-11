@@ -63,6 +63,55 @@ class NetlinkCliTest(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_range_compiler_self_test_passes(self):
+        with tempfile.TemporaryDirectory(
+            dir=os.environ.get("TMPDIR", "/data/tmp")
+        ) as output:
+            binary = pathlib.Path(output) / "npu-policy-netlink"
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-I" + str(ROOT), str(SOURCE), "-o", str(binary),
+                ],
+                check=True,
+            )
+            result = subprocess.run(
+                [str(binary), "range-self-test"],
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_range_file_compiler_reports_normalized_count(self):
+        with tempfile.TemporaryDirectory(
+            dir=os.environ.get("TMPDIR", "/data/tmp")
+        ) as output:
+            output = pathlib.Path(output)
+            binary = output / "npu-policy-netlink"
+            fixture = output / "ranges.txt"
+            fixture.write_text(
+                "# comment\n"
+                "192.168.0.0/17\n"
+                "192.168.128.0/17\n"
+                "203.0.113.0/24\n"
+                "200.0.0.0/7\n"
+                "2001:db8::/32\n"
+            )
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-I" + str(ROOT), str(SOURCE), "-o", str(binary),
+                ],
+                check=True,
+            )
+            result = subprocess.run(
+                [str(binary), "range-stats", str(fixture)],
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "ranges=4 max=4096")
+
 
 if __name__ == "__main__":
     unittest.main()

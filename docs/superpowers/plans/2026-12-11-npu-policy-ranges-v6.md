@@ -59,11 +59,11 @@
 - Consumes: comma CIDR arguments and `--src-list-file` / `--dst-list-file`.
 - Produces: canonical `(start,end)` range attributes and range counts.
 
-- [ ] **Step 1: Add failing tests** for merge/adjacent collapse, `/8` split, IPv6 filtering, >4,096 rejection, and encoded range counts.
-- [ ] **Step 2: Run focused tests and confirm the new mode is absent.**
-- [ ] **Step 3: Implement dynamic CIDR collection, normalization, file parsing, bounded encoding, and `range-self-test`.**
-- [ ] **Step 4: Run netlink and full tests; require pass.**
-- [ ] **Step 5: Commit.**
+- [x] **Step 1: Add failing tests** for merge/adjacent collapse, `/8` split, IPv6 filtering, >4,096 rejection, and encoded range counts.
+- [x] **Step 2: Run focused tests and confirm the new mode is absent.**
+- [x] **Step 3: Implement dynamic CIDR collection, normalization, file parsing, bounded encoding, and `range-self-test`.**
+- [x] **Step 4: Run netlink and full tests; require pass.**
+- [x] **Step 5: Commit.**
 
 ### Task 3: Core 6 ABI v6 lookup and safe publication
 
