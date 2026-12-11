@@ -952,7 +952,7 @@ static int build_snapshot(const char *path,
 		return -errno;
 	while (fgets(line, sizeof(line), file)) {
 		char *saveptr = NULL;
-		char *op, *p1, *p2, *p3, *p4, *p5, *p6, *p7, *p8, *p9, *p10, *p11;
+		char *op, *p1, *p2, *p3, *p4, *p5, *p6, *p7, *p8, *p9, *p10, *p11, *p12;
 		uint32_t value, rule_index;
 
 		if (strlen(line) == sizeof(line) - 1U && line[sizeof(line) - 2U] != '\n') {
@@ -1011,8 +1011,9 @@ static int build_snapshot(const char *path,
 			p9 = strtok_r(NULL, " \t\r\n", &saveptr);
 			p10 = strtok_r(NULL, " \t\r\n", &saveptr);
 			p11 = strtok_r(NULL, " \t\r\n", &saveptr);
+			p12 = strtok_r(NULL, " \t\r\n", &saveptr);
 			if (!p1 || !p2 || !p3 || !p4 || !p5 || !p6 || !p7 || !p8 ||
-			    !p9 || !p10 || !p11 || parse_u32(p1, &rule_index) ||
+			    !p9 || !p10 || !p11 || !p12 || parse_u32(p1, &rule_index) ||
 			    rule_index >= AIROHA_NPU_POLICY_MAX_RULES || rule_seen[rule_index] ||
 			    parse_u32(p2, &snapshot->rules[rule_index].action_id) ||
 			    copy_string(snapshot->rules[rule_index].ingress,
@@ -1057,6 +1058,11 @@ static int build_snapshot(const char *path,
 				break;
 			}
 			snapshot->rules[rule_index].dec_ttl = (uint8_t)value;
+			if (parse_u32(p12, &value) || value > 1U) {
+				err = -EINVAL;
+				break;
+			}
+			snapshot->rules[rule_index].direct_mode = (uint8_t)value;
 			rule_seen[rule_index] = 1;
 			if (rule_index + 1U > snapshot->rule_count)
 				snapshot->rule_count = rule_index + 1U;
@@ -1097,6 +1103,11 @@ static int build_snapshot(const char *path,
 			rule->flags |= AIROHA_NPU_POLICY_WIRE_MATCH_DPORT;
 		if (rule->action_id >= snapshot->action_count && rule->action_id)
 			return -EINVAL;
+		if (rule->action_id && rule->direct_mode) {
+			fprintf(stderr,
+				"snapshot: direct mode is valid only for action zero\n");
+			return -EINVAL;
+		}
 	}
 	return 0;
 }

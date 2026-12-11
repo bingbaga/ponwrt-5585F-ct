@@ -22,9 +22,25 @@ TUNNEL_PATCH = (
     / "airoha"
     / "998-92-net-airoha-npu-tunnel-ctrl.patch"
 )
+PPE_PROBE_PATCH = (
+    ROOT.parent
+    / "patches"
+    / "airoha"
+    / "998-94-net-airoha-npu-ppe-probe.patch"
+)
 
 
 class NetlinkCliTest(unittest.TestCase):
+    def test_ppe_probe_is_debugfs_gated_and_disabled_by_default(self):
+        patch = PPE_PROBE_PATCH.read_text()
+        self.assertIn('debugfs_create_file("ppe_probe", 0600', patch)
+        self.assertIn(r'"enabled=%u armed=%u ppe=%u\n"', patch)
+        self.assertIn("FE_PSE_PORT_PPE1", patch)
+        self.assertIn("FE_PSE_PORT_PPE2", patch)
+        self.assertIn("REG_PPE_DFT_CPORT", patch)
+        self.assertIn('strcmp(text, "clear")', patch)
+        self.assertIn("t->ppe_probe.armed = false", patch)
+
     def test_kernel_capture_contract_accepts_full_ipv4_cidr(self):
         patch = KERNEL_PATCH.read_text()
         self.assertIn("AIROHA_NPU_POLICY_CIDR_TEXT_MAX", patch)
@@ -116,7 +132,7 @@ class NetlinkCliTest(unittest.TestCase):
         hunk_header = re.compile(
             r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@"
         )
-        for patch in (TUNNEL_PATCH, KERNEL_PATCH):
+        for patch in (TUNNEL_PATCH, KERNEL_PATCH, PPE_PROBE_PATCH):
             lines = patch.read_text().splitlines()
             index = 0
             delta = 0
@@ -289,8 +305,8 @@ class NetlinkCliTest(unittest.TestCase):
                 "action 1 256 192.168.99.254 br-lan\n"
                 f"list lan {list0}\n"
                 f"list targets {list1}\n"
-                "rule 0 1 br-lan lan 0 targets 1 17 20000 30000 1\n"
-                "rule 1 0 br-lan lan 0 targets 0 0 0 65535 1\n"
+                "rule 0 1 br-lan lan 0 targets 1 17 20000 30000 1 0\n"
+                "rule 1 0 br-lan lan 0 targets 0 0 0 65535 1 0\n"
             )
             subprocess.run(
                 ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
@@ -304,6 +320,31 @@ class NetlinkCliTest(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.strip(), "rules=2 actions=2 lists=2 ranges=2")
+
+    def test_snapshot_rejects_route_rule_with_direct_mode(self):
+        with tempfile.TemporaryDirectory(
+            dir=os.environ.get("TMPDIR", "/data/tmp")
+        ) as output:
+            output = pathlib.Path(output)
+            binary = output / "npu-policy-netlink"
+            snapshot = output / "snapshot.txt"
+            snapshot.write_text(
+                "capture 0.0.0.0/0\n"
+                "action 1 256 192.168.99.254 br-lan\n"
+                "rule 0 1 br-lan - 0 - 0 0 0 65535 1 1\n"
+            )
+            subprocess.run(
+                ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                 "-I" + str(ROOT), str(SOURCE), "-o", str(binary)],
+                check=True,
+            )
+            result = subprocess.run(
+                [str(binary), "snapshot-stats", str(snapshot)],
+                text=True,
+                capture_output=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("direct mode", result.stderr)
 
 
 if __name__ == "__main__":

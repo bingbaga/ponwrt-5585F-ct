@@ -391,7 +391,7 @@ compile_rules() {
 			echo "npu-policy: rule $sid destination ports require tcp or udp" >&2
 			return 1
 		fi
-		case "$action" in direct|route) ;; *) echo "npu-policy: rule $sid has invalid action" >&2; return 1 ;; esac
+		case "$action" in direct|linux|route) ;; *) echo "npu-policy: rule $sid has invalid action" >&2; return 1 ;; esac
 		if [ "$action" = route ]; then
 			is_section_type "$route" policy_route || {
 				echo "npu-policy: rule $sid references unknown policy route: $route" >&2
@@ -427,7 +427,7 @@ compile_rules() {
 			classify="$classify $proto_name dport $dport_min-$dport_max"
 		fi
 		printf '\t\t# %s\n\t\t%s notrack\n' "$name" "$classify" >> "$STATE_DIR/raw.rules"
-		if [ "$action" = direct ]; then
+		if [ "$action" = direct ] || [ "$action" = linux ]; then
 			printf '\t\t# %s\n\t\t%s return\n' "$name" "$classify" >> "$STATE_DIR/mangle.rules"
 		else
 			printf '\t\t# %s\n\t\t%s meta mark set 0x%x return\n' "$name" "$classify" "$mark_num" >> "$STATE_DIR/mangle.rules"
@@ -509,6 +509,7 @@ compile_npu_snapshot() {
 			break
 		fi
 		action_id=0
+		direct_mode=0
 		if [ "$action" = route ]; then
 			is_section_type "$route" policy_route || break
 			gateway=$(show_get "$route" gateway)
@@ -523,6 +524,8 @@ compile_npu_snapshot() {
 				printf 'action %s %s %s %s\n' "$action_id" "$((mark))" "$gateway" "$egress" >> "$NPU_SNAPSHOT_FILE"
 				printf '%s %s\n' "$route" "$action_id" >> "$NPU_ACTION_MAP"
 			fi
+		elif [ "$action" = linux ]; then
+			direct_mode=1
 		elif [ "$action" != direct ]; then
 			break
 		fi
@@ -537,10 +540,10 @@ compile_npu_snapshot() {
 		else
 			dst_list=-
 		fi
-		printf 'rule %s %s %s %s %s %s %s %s %s %s %s %s\n' \
+		printf 'rule %s %s %s %s %s %s %s %s %s %s %s %s %s\n' \
 			"$rule_index" "$action_id" "$ingress" "$src_list" "$src_invert" \
 			"$dst_list" "$dst_invert" "$proto" "$dport_min" "$dport_max" \
-			"$dec_ttl" >> "$NPU_SNAPSHOT_FILE"
+			"$dec_ttl" "$direct_mode" >> "$NPU_SNAPSHOT_FILE"
 		rule_index=$((rule_index + 1))
 	done
 	[ "$rule_index" -gt 0 ] || return 0

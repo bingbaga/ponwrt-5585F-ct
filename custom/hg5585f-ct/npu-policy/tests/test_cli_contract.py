@@ -230,8 +230,20 @@ class OrderedPolicyCliTest(CliContractTest):
         self.assertEqual(snapshot.count("action "), 1)
         self.assertEqual(snapshot.count("list lan_clients "), 1)
         self.assertEqual(snapshot.count("list targets "), 1)
-        self.assertIn("rule 0 1 br-lan lan_clients 0 targets 1 17 20000 30000 1", snapshot)
-        self.assertIn("rule 1 1 br-lan lan_clients 0 targets 0 0 0 65535 1", snapshot)
+        self.assertIn("rule 0 1 br-lan lan_clients 0 targets 1 17 20000 30000 1 0", snapshot)
+        self.assertIn("rule 1 1 br-lan lan_clients 0 targets 0 0 0 65535 1 0", snapshot)
+
+    def test_direct_auto_and_linux_actions_serialize_distinct_modes(self):
+        self._set_ordered_config(first_action="linux")
+        self.uci_show.write_text(self.uci_show.read_text().replace(
+            "npu_policy.rule_2.action='route'",
+            "npu_policy.rule_2.action='direct'",
+        ))
+        result = self._run("apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot = (self.root / "state/npu.snapshot").read_text()
+        self.assertIn("rule 0 0 br-lan lan_clients 0 targets 1 17 20000 30000 1 1", snapshot)
+        self.assertIn("rule 1 0 br-lan lan_clients 0 targets 0 0 0 65535 1 0", snapshot)
 
     def test_destination_only_not_in_rule_uploads_only_destination_ranges(self):
         self._set_ordered_config(first_action="route")

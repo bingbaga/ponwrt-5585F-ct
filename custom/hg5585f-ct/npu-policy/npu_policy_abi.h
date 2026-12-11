@@ -3,14 +3,14 @@
 #define AIROHA_NPU_POLICY_ABI_H
 
 #define AIROHA_NPU_POLICY_FAMILY_NAME "airoha_policy"
-#define AIROHA_NPU_POLICY_FAMILY_VERSION 4
+#define AIROHA_NPU_POLICY_FAMILY_VERSION 5
 #define AIROHA_NPU_POLICY_MAX_RANGES 6144
 #define AIROHA_NPU_POLICY_MAX_RANGES_PER_SET 4096
 #define AIROHA_NPU_POLICY_CIDR_TEXT_MAX 20
 #define AIROHA_NPU_POLICY_MAX_RULES 8
 #define AIROHA_NPU_POLICY_MAX_ACTIONS 8
 #define AIROHA_NPU_POLICY_MAX_LISTS 10
-#define AIROHA_NPU_POLICY_SNAPSHOT_MAGIC 0x4e503756U /* "NP7V" */
+#define AIROHA_NPU_POLICY_SNAPSHOT_MAGIC 0x4e503850U /* "NP8P" */
 #define AIROHA_NPU_POLICY_WIRE_VALID          (1U << 0)
 #define AIROHA_NPU_POLICY_WIRE_MATCH_DST      (1U << 1)
 #define AIROHA_NPU_POLICY_WIRE_DST_INVERT     (1U << 2)
@@ -107,7 +107,7 @@ struct airoha_npu_policy_wire_rule {
 	uint8_t src_invert;
 	uint8_t dst_invert;
 	uint8_t dec_ttl;
-	uint8_t reserved;
+	uint8_t direct_mode;
 	char ingress[16];
 };
 
