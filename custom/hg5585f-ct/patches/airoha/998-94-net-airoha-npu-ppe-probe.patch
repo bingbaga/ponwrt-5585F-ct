@@ -1,0 +1,137 @@
+From: HG5585F-CT Maintainer <hg5585f-ct@local>
+Subject: [PATCH] net: airoha: add isolated AN7581 PPe handoff probe gate
+
+Expose a debugfs-only PPe handoff probe that is disabled by default.  The
+gate enumerates the live PPe engines and their candidate FE handoff ports
+without changing policy or redirecting production traffic.  Later probe
+steps may arm one engine only after the tuple has been validated.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
++++ b/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
+@@ -94,5 +94,12 @@
+ };
+ 
++struct airoha_npu_ppe_probe_state {
++	bool armed;
++	u32 ppe_id;
++	u32 tx_msg0;
++	u32 tx_msg1;
++};
++
+ struct airoha_npu_policy_state {
+ 	bool active;
+ 	u32 epoch;
+@@ -138,8 +145,9 @@ struct airoha_npu_tunnel {
+ 	struct airoha_tun_cached_route cached_routes[TUN3_MAX_ENCAP_ROUTES];
+ 	struct airoha_tun_cached_neigh cached_neighs[AIROHA_NPU_TUNNEL_MAX_NEIGHS];
+ 	struct airoha_tun_encap_port encap_ports[AIROHA_NPU_TUNNEL_MAX_EPORTS];
+ 	struct airoha_tun_manual_dh manual_dh[AIROHA_NPU_TUNNEL_MAX_MANUAL_DH];
+ 	struct airoha_npu_policy_state policy;
++	struct airoha_npu_ppe_probe_state ppe_probe;
+ 
+ 	/* Shadow copies for lock-free / clean debugfs display */
+ 	struct tun3_tunnel shadow_tunnels[TUN3_MAX_TUNNELS];
+@@ -2010,7 +2018,93 @@ static int airoha_npu_tunnel_status_show(struct seq_file *s, void *unused)
+ 	return 0;
+ }
+ DEFINE_SHOW_ATTRIBUTE(airoha_npu_tunnel_status);
+ 
++static int airoha_npu_ppe_probe_show(struct seq_file *s, void *unused)
++{
++	struct airoha_npu_tunnel *t = s->private;
++	u32 i;
++
++	mutex_lock(&t->lock);
++	seq_printf(s, "enabled=%u armed=%u ppe=%u\n",
++		   READ_ONCE(t->enabled), t->ppe_probe.armed,
++		   t->ppe_probe.ppe_id);
++	seq_printf(s, "production_effect=none engines=%u\n",
++		   t->eth->soc->num_ppe);
++	for (i = 0; i < t->eth->soc->num_ppe; i++) {
++		u32 fport = i ? FE_PSE_PORT_PPE2 : FE_PSE_PORT_PPE1;
++		u32 tx_msg1 = FIELD_PREP(QDMA_ETH_TXMSG_METER_MASK, 0x7f) |
++			      FIELD_PREP(QDMA_ETH_TXMSG_FPORT_MASK, fport);
++		u32 cport = airoha_fe_rr(
++			t->eth, REG_PPE_DFT_CPORT(i, AIROHA_GDM2_IDX));
++
++		seq_printf(s,
++			   "candidate=%u ppe_runtime_ready=%u handoff_fport=%u tx_msg0=0x%08x tx_msg1=0x%08x default_cpu_port=%lu default_cpu_nbq=unobserved ingress_metadata=unobserved\n",
++			   i, airoha_ppe_is_enabled(t->eth, i), fport, 0U,
++			   tx_msg1,
++			   FIELD_GET(DFT_CPORT_MASK(AIROHA_GDM2_IDX), cport));
++	}
++	mutex_unlock(&t->lock);
++	return 0;
++}
++
++static int airoha_npu_ppe_probe_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, airoha_npu_ppe_probe_show, inode->i_private);
++}
++
++static ssize_t airoha_npu_ppe_probe_write(struct file *file,
++					  const char __user *buf,
++					  size_t count, loff_t *ppos)
++{
++	struct airoha_npu_tunnel *t = file->private_data;
++	char *text;
++	u32 ppe_id, fport, tx_msg1;
++	int err = count;
++
++	if (!count || count > 64)
++		return -EINVAL;
++	text = memdup_user_nul(buf, count);
++	if (IS_ERR(text))
++		return PTR_ERR(text);
++	strim(text);
++	if (!strcmp(text, "clear")) {
++		mutex_lock(&t->lock);
++		t->ppe_probe.armed = false;
++		t->ppe_probe.ppe_id = 0;
++		t->ppe_probe.tx_msg0 = 0;
++		t->ppe_probe.tx_msg1 = 0;
++		mutex_unlock(&t->lock);
++		goto out_free;
++	}
++	if (sscanf(text, "arm %u", &ppe_id) != 1 ||
++	    ppe_id >= t->eth->soc->num_ppe ||
++	    !airoha_ppe_is_enabled(t->eth, ppe_id)) {
++		err = -EINVAL;
++		goto out_free;
++	}
++	fport = ppe_id ? FE_PSE_PORT_PPE2 : FE_PSE_PORT_PPE1;
++	tx_msg1 = FIELD_PREP(QDMA_ETH_TXMSG_METER_MASK, 0x7f) |
++		  FIELD_PREP(QDMA_ETH_TXMSG_FPORT_MASK, fport);
++	mutex_lock(&t->lock);
++	t->ppe_probe.armed = true;
++	t->ppe_probe.ppe_id = ppe_id;
++	t->ppe_probe.tx_msg0 = 0;
++	t->ppe_probe.tx_msg1 = tx_msg1;
++	mutex_unlock(&t->lock);
++out_free:
++	kfree(text);
++	return err;
++}
++
++static const struct file_operations airoha_npu_ppe_probe_fops = {
++	.owner = THIS_MODULE,
++	.open = airoha_npu_ppe_probe_open,
++	.read = seq_read,
++	.write = airoha_npu_ppe_probe_write,
++	.llseek = seq_lseek,
++	.release = single_release,
++};
++
+ static int airoha_npu_tunnel_table_show(struct seq_file *s, void *unused)
+ {
+ 	struct airoha_npu_tunnel *t = s->private;
+@@ -2364,6 +2458,8 @@ static int __init airoha_npu_tunnel_init(void)
+ 	if (!IS_ERR_OR_NULL(t->debugfs_dir)) {
+ 		debugfs_create_file("status", 0400, t->debugfs_dir, t,
+ 				    &airoha_npu_tunnel_status_fops);
++		debugfs_create_file("ppe_probe", 0600, t->debugfs_dir, t,
++				    &airoha_npu_ppe_probe_fops);
+ 		debugfs_create_file("table", 0400, t->debugfs_dir, t,
+ 				    &airoha_npu_tunnel_table_fops);
+ 		debugfs_create_file("enable", 0600, t->debugfs_dir, t,
