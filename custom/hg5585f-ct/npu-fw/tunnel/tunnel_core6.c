@@ -361,8 +361,15 @@ static void reload_tables(struct local_tables *lt, volatile struct tun3_shm *shm
 				lt->decap_hosts[i].eth_hdr[k] = shm->decap_hosts[i].eth_hdr[k];
 		}
 
-		for (uint32_t i = 0; i < pc; i++)
-			lt->policies[i] = shm->policies[i];
+		for (uint32_t i = 0; i < pc; i++) {
+			volatile uint32_t *src = (volatile uint32_t *)&shm->policies[i];
+			uint32_t *dst = (uint32_t *)&lt->policies[i];
+
+			for (uint32_t word = 0;
+			     word < sizeof(struct tun3_policy_rule) / sizeof(uint32_t);
+			     word++)
+				dst[word] = src[word];
+		}
 
 		io_fence();
 		seq2 = shm->cfg_seq;
