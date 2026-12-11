@@ -10,13 +10,31 @@ static inline int tun3_prefix_match(tun_u32 address, tun_u32 network,
 	return (address & mask) == network;
 }
 
+static inline int tun3_prefix_list_match(const struct tun3_policy_prefix *prefixes,
+					 tun_u32 count, tun_u32 address,
+					 tun_u32 invert)
+{
+	tun_u32 i;
+
+	if (count > TUN3_MAX_POLICY_PREFIXES || (count && !prefixes))
+		return 0;
+
+	for (i = 0; i < count; i++) {
+		if (tun3_prefix_match(address, prefixes[i].network,
+				      prefixes[i].mask))
+			return invert ? 0 : 1;
+	}
+
+	return invert ? 1 : 0;
+}
+
 static inline int tun3_policy_matches(const struct tun3_policy_rule *rule,
+				      const struct tun3_policy_prefix *src_prefixes,
+				      const struct tun3_policy_prefix *dst_prefixes,
 				      tun_u32 src_ip, tun_u32 dst_ip,
 				      tun_u32 proto, tun_u32 dport,
 				      tun_u32 ingress_port)
 {
-	int match;
-
 	if (!(rule->flags & TUN3_POLICY_VALID))
 		return 0;
 
@@ -26,14 +44,16 @@ static inline int tun3_policy_matches(const struct tun3_policy_rule *rule,
 		return 0;
 
 	if (rule->flags & TUN3_POLICY_MATCH_SRC) {
-		match = tun3_prefix_match(src_ip, rule->src_net, rule->src_mask);
-		if (!!(rule->flags & TUN3_POLICY_SRC_INVERT) == match)
+		if (!tun3_prefix_list_match(src_prefixes, rule->src_prefix_count,
+					    src_ip,
+					    !!(rule->flags & TUN3_POLICY_SRC_INVERT)))
 			return 0;
 	}
 
 	if (rule->flags & TUN3_POLICY_MATCH_DST) {
-		match = tun3_prefix_match(dst_ip, rule->dst_net, rule->dst_mask);
-		if (!!(rule->flags & TUN3_POLICY_DST_INVERT) == match)
+		if (!tun3_prefix_list_match(dst_prefixes, rule->dst_prefix_count,
+					    dst_ip,
+					    !!(rule->flags & TUN3_POLICY_DST_INVERT)))
 			return 0;
 	}
 

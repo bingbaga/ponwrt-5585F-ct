@@ -94,6 +94,8 @@ struct local_tables {
 	struct tun3_encap_route encap_routes[TUN3_MAX_ENCAP_ROUTES];
 	struct tun3_decap_host  decap_hosts[TUN3_MAX_DECAP_HOSTS];
 	struct tun3_policy_rule policies[TUN3_MAX_POLICIES];
+	struct tun3_policy_prefix src_prefixes[TUN3_MAX_POLICY_PREFIXES];
+	struct tun3_policy_prefix dst_prefixes[TUN3_MAX_POLICY_PREFIXES];
 };
 
 static inline uint32_t npu_uncached(uint32_t phys)
@@ -371,6 +373,22 @@ static void reload_tables(struct local_tables *lt, volatile struct tun3_shm *shm
 				dst[word] = src[word];
 		}
 
+		uint32_t spc = shm->policies[0].src_prefix_count;
+		uint32_t dpc = shm->policies[0].dst_prefix_count;
+
+		if (spc > TUN3_MAX_POLICY_PREFIXES)
+			spc = TUN3_MAX_POLICY_PREFIXES;
+		if (dpc > TUN3_MAX_POLICY_PREFIXES)
+			dpc = TUN3_MAX_POLICY_PREFIXES;
+		for (uint32_t i = 0; i < spc; i++) {
+			lt->src_prefixes[i].network = shm->src_prefixes[i].network;
+			lt->src_prefixes[i].mask = shm->src_prefixes[i].mask;
+		}
+		for (uint32_t i = 0; i < dpc; i++) {
+			lt->dst_prefixes[i].network = shm->dst_prefixes[i].network;
+			lt->dst_prefixes[i].mask = shm->dst_prefixes[i].mask;
+		}
+
 		io_fence();
 		seq2 = shm->cfg_seq;
 	} while (seq1 != seq2);
@@ -558,7 +576,9 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 							struct tun3_policy_rule *pr = &lt.policies[i];
 
 							if (!tun3_policy_mark_matches(pr, pkt_mark) ||
-							    !tun3_policy_matches(pr, src_ip, dst_ip,
+								    !tun3_policy_matches(pr, lt.src_prefixes,
+											 lt.dst_prefixes,
+											 src_ip, dst_ip,
 											 ip_proto, dport,
 											 ingress_port))
 								continue;
