@@ -39,6 +39,7 @@ define Package/npu-policy/install
 	$(INSTALL_BIN) ./files/etc/init.d/npu-policy $(1)/etc/init.d/npu-policy
 	$(INSTALL_DIR) $(1)/etc/config
 	$(INSTALL_CONF) ./files/etc/config/npu_policy $(1)/etc/config/npu_policy
+	$(INSTALL_DIR) $(1)/etc/npu-policy/lists
 	$(INSTALL_DIR) $(1)/usr/libexec/rpcd
 	$(INSTALL_BIN) ./files/usr/libexec/rpcd/luci.npu_policy $(1)/usr/libexec/rpcd/luci.npu_policy
 endef

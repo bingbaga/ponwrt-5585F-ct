@@ -23,7 +23,7 @@ return view.extend({
 
 	render: function() {
 		var m = new form.Map('npu_policy', _('NPU Address Lists'),
-			_('Named IPv4 prefix sets used by mangle rules. Up to 64 entries per selected list can run in the fixed Core 6 matcher.'));
+			_('Named IPv4 prefix sets used by mangle rules. Large sets are merged into intervals and accelerated with /16 state and /8 bucket lookup.'));
 		var s = m.section(form.TypedSection, 'address_list', _('Address Lists'));
 		s.anonymous = false;
 		s.addremove = true;
@@ -35,7 +35,7 @@ return view.extend({
 		o = s.option(form.DynamicList, 'entry', _('IPv4 prefixes'));
 		o.datatype = 'cidr4';
 		o.placeholder = '192.168.1.0/24';
-		o.rmempty = false;
+		o.rmempty = true;
 		o.validate = function(section_id, value) {
 			var parts = (value || '').split('/');
 			var octets = parts[0].split('.');
@@ -45,6 +45,15 @@ return view.extend({
 				return _('Enter an IPv4 CIDR such as 192.168.1.0/24');
 			return true;
 		};
+
+		o = s.option(form.FileUpload, 'source_file', _('Import IPv4 CIDR file'),
+			_('Optional. One CIDR per line below /etc/npu-policy/lists. Blank, comment and IPv6 lines are ignored; malformed IPv4 rejects the reload.'));
+		o.root_directory = '/etc/npu-policy/lists';
+		o.browser = true;
+		o.enable_upload = true;
+		o.enable_remove = true;
+		o.enable_download = false;
+		o.rmempty = true;
 
 		reloadPolicy(m);
 		return m.render();

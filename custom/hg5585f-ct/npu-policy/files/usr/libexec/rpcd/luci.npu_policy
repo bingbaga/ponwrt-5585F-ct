@@ -5,7 +5,7 @@ status_value() {
 }
 
 get_status() {
-	local enabled rule_count npu_enabled mark rx tx fallback
+	local enabled rule_count npu_enabled mark rx tx fallback src_ranges dst_ranges
 
 	enabled=$(uci -q get npu_policy.settings.enabled 2>/dev/null || true)
 	[ -n "$enabled" ] || enabled=$(uci -q get npu_policy.main.enabled 2>/dev/null || echo 0)
@@ -16,10 +16,12 @@ get_status() {
 	mark=$(status_value mark)
 	rx=$(status_value rx_packets)
 	tx=$(status_value tx_packets)
+	src_ranges=$(status_value src_ranges)
+	dst_ranges=$(status_value dst_ranges)
 	fallback=$enabled
-	printf '{"enabled":%s,"fallback":%s,"npu_enabled":%s,"rule_count":%s,"mark":"%s","rx_packets":%s,"tx_packets":%s}\n' \
+	printf '{"enabled":%s,"fallback":%s,"npu_enabled":%s,"rule_count":%s,"mark":"%s","src_ranges":%s,"dst_ranges":%s,"rx_packets":%s,"tx_packets":%s}\n' \
 		"${enabled:-0}" "${fallback:-0}" "$npu_enabled" "${rule_count:-0}" \
-		"${mark:-}" "${rx:-0}" "${tx:-0}"
+		"${mark:-}" "${src_ranges:-0}" "${dst_ranges:-0}" "${rx:-0}" "${tx:-0}"
 }
 
 case "$1" in

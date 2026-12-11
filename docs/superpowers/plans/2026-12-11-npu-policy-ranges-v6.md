@@ -113,11 +113,11 @@
 - Consumes: `/etc/npu-policy/lists` file uploads and netlink range counts.
 - Produces: FileUpload in Address Lists, range-count status, and updated eligibility badges.
 
-- [ ] **Step 1: Add failing LuCI tests** for FileUpload root, ACL, list directory, and range-count RPC.
-- [ ] **Step 2: Run focused tests and confirm missing UI/ACL failures.**
-- [ ] **Step 3: Implement UI, RPM/ACL, status, and package directory changes.**
-- [ ] **Step 4: Run JavaScript syntax and LuCI tests; require pass.**
-- [ ] **Step 5: Commit.**
+- [x] **Step 1: Add failing LuCI tests** for FileUpload root, ACL, list directory, and range-count RPC.
+- [x] **Step 2: Run focused tests and confirm missing UI/ACL failures.**
+- [x] **Step 3: Implement UI, RPM/ACL, status, and package directory changes.**
+- [x] **Step 4: Run JavaScript syntax and LuCI tests; require pass.**
+- [x] **Step 5: Commit.**
 
 ### Task 6: Full CN fixture validation and image build
 

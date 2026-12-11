@@ -27,6 +27,9 @@ class LuCiPolicyContractTest(unittest.TestCase):
         self.assertIn("npu_policy", acl["read"]["uci"])
         self.assertIn("npu_policy", acl["write"]["uci"])
         self.assertIn("getStatus", acl["read"]["ubus"]["luci.npu_policy"])
+        files = acl["read"]["file"]
+        self.assertIn("read", files["/etc/npu-policy/lists/*"])
+        self.assertIn("write", acl["write"]["file"]["/etc/npu-policy/lists/*"])
 
     def test_views_use_expected_widgets(self):
         views = OVERLAY / "htdocs/luci-static/resources/view/airoha_npu"
@@ -36,6 +39,9 @@ class LuCiPolicyContractTest(unittest.TestCase):
             self.assertIn("form.TypedSection", text, name)
         address = (views / "address_lists.js").read_text()
         self.assertIn("form.DynamicList", address)
+        self.assertIn("form.FileUpload", address)
+        self.assertIn("source_file", address)
+        self.assertIn("root_directory", address)
         rules = (views / "mangle_rules.js").read_text()
         self.assertIn("sortable = true", rules)
         self.assertIn("not in", rules)
@@ -47,7 +53,14 @@ class LuCiPolicyContractTest(unittest.TestCase):
         rpc = ROOT / "npu-policy/files/usr/libexec/rpcd/luci.npu_policy"
         self.assertTrue(rpc.exists())
         self.assertTrue(rpc.stat().st_mode & 0o111)
-        self.assertIn("getStatus", rpc.read_text())
+        text = rpc.read_text()
+        self.assertIn("getStatus", text)
+        self.assertIn("src_ranges", text)
+        self.assertIn("dst_ranges", text)
+
+    def test_package_creates_list_import_directory(self):
+        makefile = (ROOT / "npu-policy/Makefile").read_text()
+        self.assertIn("/etc/npu-policy/lists", makefile)
 
 
 if __name__ == "__main__":

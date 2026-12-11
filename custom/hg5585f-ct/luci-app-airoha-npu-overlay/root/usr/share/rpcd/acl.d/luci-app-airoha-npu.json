@@ -6,14 +6,22 @@
 				"luci.airoha_npu": [ "getStatus", "getPpeEntries", "getTokenInfo", "getFrameEngine" ],
 				"luci.npu_policy": [ "getStatus" ]
 			},
-			"uci": [ "npu_policy" ]
+			"uci": [ "npu_policy" ],
+			"file": {
+				"/etc/npu-policy/lists": [ "read", "list" ],
+				"/etc/npu-policy/lists/*": [ "read", "list" ]
+			}
 		},
 		"write": {
 			"ubus": {
 				"luci.airoha_npu": [ "setGovernor", "setMaxFreq", "setOverclock" ],
 				"luci.npu_policy": [ "getStatus" ]
 			},
-			"uci": [ "npu_policy" ]
+			"uci": [ "npu_policy" ],
+			"file": {
+				"/etc/npu-policy/lists": [ "read", "list" ],
+				"/etc/npu-policy/lists/*": [ "write", "read", "list" ]
+			}
 		}
 	}
 }

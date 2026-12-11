@@ -29,11 +29,6 @@ function reloadPolicy(map) {
 	};
 }
 
-function listCount(section) {
-	var entries = uci.get('npu_policy', section, 'entry');
-	return Array.isArray(entries) ? entries.length : (entries ? 1 : 0);
-}
-
 return view.extend({
 	load: function() {
 		return Promise.all([ uci.load('npu_policy'), L.resolveDefault(callStatus(), {}) ]);
@@ -53,7 +48,8 @@ return view.extend({
 	o.rawhtml = false;
 	o.cfgvalue = function() {
 		if (!status.enabled) return _('Policy disabled');
-		if (status.npu_enabled) return _('NPU fast path active; %s packets').format(status.rx_packets || 0);
+		if (status.npu_enabled) return _('NPU fast path active; %s/%s intervals; %s packets')
+			.format(status.src_ranges || 0, status.dst_ranges || 0, status.rx_packets || 0);
 		return _('Linux fallback active; NPU not active');
 	};
 		var s = m.section(form.TypedSection, 'rule', _('Mangle Rules'));
@@ -150,12 +146,14 @@ return view.extend({
 				return _('Linux only: NPU acceleration requires a policy-route device');
 			var src = uci.get('npu_policy', sid, 'src_list');
 			var dst = uci.get('npu_policy', sid, 'dst_list');
-			if ((src && listCount(src) > 64) || (dst && listCount(dst) > 64))
-				return _('Linux only: NPU lists are limited to 64 prefixes');
+			var hasImported = (src && uci.get('npu_policy', src, 'source_file')) ||
+				(dst && uci.get('npu_policy', dst, 'source_file'));
 			var capture = uci.get('npu_policy', sid, 'npu_capture') || uci.get('npu_policy', 'settings', 'npu_capture');
 			if (!capture)
 				return _('Linux only: capture prefix is missing');
-			return _('NPU candidate: flattened lists are checked in Core 6');
+			if (hasImported)
+				return _('NPU candidate: imported CIDRs are normalized into the v6 range matcher');
+			return _('NPU candidate: CIDRs are normalized into /16 states and /8 intervals');
 		};
 
 		reloadPolicy(m);
