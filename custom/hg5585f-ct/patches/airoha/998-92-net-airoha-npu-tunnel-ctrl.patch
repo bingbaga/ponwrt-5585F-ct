@@ -327,7 +327,7 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
 +#endif /* AIROHA_NPU_TUNNEL_ABI_H */
 --- a/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
 +++ b/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
-@@ -0,0 +1,1665 @@
+@@ -0,0 +1,1675 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Automatic Linux kernel control plane for AN7581 NPU Core 6 tunnel offload.
@@ -379,7 +379,8 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
 +#define AIROHA_NPU_TUNNEL_FW		"airoha/tunnel_core6.bin"
 +#define AIROHA_NPU_TUNNEL_HART		6U
 +#define AIROHA_NPU_TUNNEL_IFC_BASE	50U
-+#define AIROHA_NPU_TUNNEL_IFC_MAX	30U /* rules 50..79 */
++#define AIROHA_NPU_POLICY_IFC_RESERVED	50U
++#define AIROHA_NPU_TUNNEL_IFC_MAX	29U /* 51..79; policy owns rule 50 */
 +#define AIROHA_NPU_TUNNEL_MAX_NEIGHS	64U
 +#define AIROHA_NPU_TUNNEL_MAX_EPORTS	8U
 +#define AIROHA_NPU_TUNNEL_MAX_MANUAL_DH	16U
@@ -516,6 +517,15 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
 +	}
 +}
 +
++static u32 airoha_npu_tunnel_ifc_rule(unsigned int slot)
++{
++	u32 rule = AIROHA_NPU_TUNNEL_IFC_BASE + slot;
++
++	if (rule >= AIROHA_NPU_POLICY_IFC_RESERVED)
++		rule++;
++	return rule;
++}
++
 +static void airoha_ifc_clear_rule(struct airoha_eth *eth, u32 rule)
 +{
 +	u32 page;
@@ -571,7 +581,7 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
 +		t->ifc_active = false;
 +	}
 +	for (i = 0; i < t->ifc_rules_used; i++)
-+		airoha_ifc_clear_rule(t->eth, AIROHA_NPU_TUNNEL_IFC_BASE + i);
++		airoha_ifc_clear_rule(t->eth, airoha_npu_tunnel_ifc_rule(i));
 +	t->ifc_rules_used = 0;
 +}
 +
@@ -607,19 +617,19 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
 +
 +	for (i = 0; i < n_vx && used < AIROHA_NPU_TUNNEL_IFC_MAX; i++) {
 +		airoha_ifc_set_rx17_rule(t->eth,
-+					 AIROHA_NPU_TUNNEL_IFC_BASE + used,
++					 airoha_npu_tunnel_ifc_rule(used),
 +					 IPPROTO_UDP, vx_ports[i], true);
 +		used++;
 +	}
 +	if (need_gre && used < AIROHA_NPU_TUNNEL_IFC_MAX) {
 +		airoha_ifc_set_rx17_rule(t->eth,
-+					 AIROHA_NPU_TUNNEL_IFC_BASE + used,
++					 airoha_npu_tunnel_ifc_rule(used),
 +					 IPPROTO_GRE, 0, false);
 +		used++;
 +	}
 +	if (need_ipip && used < AIROHA_NPU_TUNNEL_IFC_MAX) {
 +		airoha_ifc_set_rx17_rule(t->eth,
-+					 AIROHA_NPU_TUNNEL_IFC_BASE + used,
++					 airoha_npu_tunnel_ifc_rule(used),
 +					 IPPROTO_IPIP, 0, false);
 +		used++;
 +	}
@@ -631,7 +641,7 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
 +		if (!t->encap_ports[i].valid)
 +			continue;
 +		airoha_ifc_set_rx17_rule(t->eth,
-+					 AIROHA_NPU_TUNNEL_IFC_BASE + used,
++					 airoha_npu_tunnel_ifc_rule(used),
 +					 t->encap_ports[i].proto,
 +					 t->encap_ports[i].dport, true);
 +		used++;
@@ -640,7 +650,7 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
 +
 +	/* Clear any stale rules from previous sync */
 +	for (i = used; i < t->ifc_rules_used; i++)
-+		airoha_ifc_clear_rule(t->eth, AIROHA_NPU_TUNNEL_IFC_BASE + i);
++		airoha_ifc_clear_rule(t->eth, airoha_npu_tunnel_ifc_rule(i));
 +	t->ifc_rules_used = used;
 +
 +	if (used) {

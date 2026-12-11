@@ -84,14 +84,20 @@ install_fallback() {
 
 	nft delete table inet npu_policy >/dev/null 2>&1 || true
 	nft -f "$FALLBACK_FILE"
-	ip rule del priority "$RULE_PRIORITY" fwmark "$mark"/"$mark" table "$RULE_TABLE" >/dev/null 2>&1 || true
-	ip rule add priority "$RULE_PRIORITY" fwmark "$mark"/"$mark" table "$RULE_TABLE"
+	ip rule del priority "$RULE_PRIORITY" fwmark "$mark"/0xffffffff table "$RULE_TABLE" >/dev/null 2>&1 || true
+	ip rule add priority "$RULE_PRIORITY" fwmark "$mark"/0xffffffff table "$RULE_TABLE"
 	ip route replace default via "$next_hop" dev "$egress" table "$RULE_TABLE"
+}
+
+remove_fallback_rule() {
+	mark=$1
+	[ -n "$mark" ] || return 0
+	ip rule del priority "$RULE_PRIORITY" fwmark "$mark"/0xffffffff table "$RULE_TABLE" >/dev/null 2>&1 || true
 }
 
 clear_fallback() {
 	mark=$1
-	ip rule del priority "$RULE_PRIORITY" fwmark "$mark"/"$mark" table "$RULE_TABLE" >/dev/null 2>&1 || true
+	remove_fallback_rule "$mark"
 	ip route flush table "$RULE_TABLE" >/dev/null 2>&1 || true
 	nft delete table inet npu_policy >/dev/null 2>&1 || true
 }
@@ -119,7 +125,7 @@ apply_policy() {
 	mark=$(uci_get mark || true)
 	egress=$(uci_get egress || true)
 	next_hop=$(uci_get next_hop || true)
-	dee_tll=$(uci_get dec_ttl || echo 1)
+	dec_ttl=$(uci_get dec_ttl || echo 1)
 
 	for value in "$ingress" "$egress" "$next_hop"; do
 		[ -n "$value" ] || {
@@ -127,6 +133,16 @@ apply_policy() {
 			return 1
 		}
 	done
+	[ "${#ingress}" -le 15 ] && [ "${#egress}" -le 15 ] || {
+		echo "npu-policy: interface name exceeds IFNAMSIZ" >&2
+		return 1
+	}
+	case "$ingress:$egress" in
+		*[!A-Za-z0-9_.:-]*)
+			echo "npu-policy: invalid interface name" >&2
+			return 1
+			;;
+	esac
 	src=$(split_cidr "$source") || {
 		echo "npu-policy: invalid source CIDR: $source" >&2
 		return 1
@@ -156,24 +172,32 @@ apply_policy() {
 		echo "npu-policy: invalid destination port range" >&2
 		return 1
 	}
+	if [ "$proto" = 0 ] &&
+	   { [ "$dport_min" -ne 0 ] || [ "$dport_max" -ne 65535 ]; }; then
+		echo "npu-policy: destination ports require tcp or udp" >&2
+		return 1
+	fi
 	mark_num=$((mark))
 	[ "$mark_num" -gt 0 ] || {
 		echo "npu-policy: mark must be non-zero" >&2
 		return 1
 	}
+	old_mark=$(cat "$STATE_DIR/last_mark" 2>/dev/null || true)
 	printf '%s\n' "$mark_num" > "$STATE_DIR/last_mark"
 	NPU_POLICY_LAST_MARK=$mark
 
 	write_fallback "$mark" "$ingress" "$source" "$destination" "$proto_name" "$dport_min" "$dport_max"
 	install_fallback "$egress" "$next_hop" "$mark"
+	[ "$old_mark" = "$mark_num" ] || remove_fallback_rule "$old_mark"
 
 	args="set --ingress $ingress --egress $egress --src-ip $src_ip --src-plen $src_plen --dst-ip $dst_ip --dst-plen $dst_plen --next-hop $next_hop --mark $mark_num --dport-min $dport_min --dport-max $dport_max"
 	[ "$proto" = 0 ] || args="$args --protocol $proto"
-	[ "$dee_tll" = 1 ] || args="$args --no-dec-ttl"
+	[ "$dec_ttl" = 1 ] || args="$args --no-dec-ttl"
 
-	if "$NETLINK" $args; then
-		nft delete table inet npu_policy >/dev/null 2>&1 || true
-	else
+	# Keep the equivalent nftables mark and policy route active.  Core 6
+	# reinjects unmatched candidate traffic through CDM1, and Wi-Fi/fragment
+	# traffic may bypass RX17; both paths still need the same Linux policy.
+	if ! "$NETLINK" $args; then
 		echo "npu-policy: NPU install failed; nftables fallback remains active" >&2
 		return 1
 	fi
@@ -197,7 +221,9 @@ case "${1:-}" in
 		[ -n "$source" ] && [ -n "$destination" ] || exit 1
 		split_cidr "$source" >/dev/null
 		split_cidr "$destination" >/dev/null
-		write_fallback "$(uci_get mark)" "$(uci_get ingress)" "$source" +			"$destination" "$(uci_get protocol || echo any)" +			"$(uci_get dst_port_min || echo 0)" "$(uci_get dst_port_max || echo 65535)"
+		write_fallback "$(uci_get mark)" "$(uci_get ingress)" "$source" \
+			"$destination" "$(uci_get protocol || echo any)" \
+			"$(uci_get dst_port_min || echo 0)" "$(uci_get dst_port_max || echo 65535)"
 		cat "$FALLBACK_FILE"
 		;;
 	*)

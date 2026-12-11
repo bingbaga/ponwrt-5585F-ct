@@ -127,11 +127,13 @@ struct tun3_decap_host {
 #define TUN3_POLICY_REDIRECT       (1U << 10)
 #define TUN3_POLICY_REWRITE_L2     (1U << 11)
 #define TUN3_POLICY_DEC_TTL        (1U << 12)
+#define TUN3_POLICY_MATCH_INGRESS_PORT (1U << 13)
 
 struct tun3_policy_rule {
 	tun_u32 flags;
 	tun_u32 priority;
 	tun_u32 ingress_ifindex;
+	tun_u32 ingress_port_mask; /* Bits indexed by QDMA RX msg1.SPORT/FE port */
 	tun_u32 src_net;
 	tun_u32 src_mask;
 	tun_u32 dst_net;
@@ -139,8 +141,6 @@ struct tun3_policy_rule {
 	tun_u32 proto;            /* 0 = any, otherwise IANA protocol number */
 	tun_u16 dport_min;
 	tun_u16 dport_max;
-	tun_u16 ingress_sport;    /* QDMA msg1.SPORT when MATCH_SPORT is used */
-	tun_u16 reserved0;
 	tun_u32 match_mark;
 	tun_u32 match_mark_mask;
 	tun_u32 set_mark;

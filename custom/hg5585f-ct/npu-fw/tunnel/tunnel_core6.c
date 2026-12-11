@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * AN7581 NPU Core 6 Multi-Tunnel Zero-Copy Pipelined Data-Plane Firmware (TUN3 ABI v3)
+ * AN7581 NPU Core 6 Multi-Tunnel Zero-Copy Pipelined Data-Plane Firmware (TUN3 ABI v4)
  *
  * Driven by Linux kernel control plane (airoha_npu_tunnel.c):
  *   - Up to 16 simultaneous tunnels: VXLAN (any custom UDP port + VNI),
@@ -542,14 +542,15 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 					 * No conntrack state is required, so asymmetric
 					 * side-router return traffic cannot invalidate it.
 					 */
-					if (lt.policy_rule_count) {
+					if (lt.policy_rule_count && !(pkt[0] & 1U) &&
+					    (get_be16(pkt + 20U) & 0x3FFFU) == 0U) {
 						uint32_t src_ip = get_be32(pkt + 26U);
 						uint32_t dst_ip = get_be32(pkt + 30U);
 						uint32_t dport = 0U;
 						uint32_t ihl = (uint32_t)(pkt[14] & 0x0FU) * 4U;
+						uint32_t ingress_port = (rd->msg1 >> 21U) & 0x1FU;
 
 						if (ihl >= 20U && len >= 14U + ihl + 4U &&
-						    (get_be16(pkt + 20U) & 0x3FFFU) == 0U &&
 						    (ip_proto == 6U || ip_proto == 17U))
 							dport = get_be16(pkt + 14U + ihl + 2U);
 
@@ -558,7 +559,8 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 
 							if (!tun3_policy_mark_matches(pr, pkt_mark) ||
 							    !tun3_policy_matches(pr, src_ip, dst_ip,
-										 ip_proto, dport))
+											 ip_proto, dport,
+											 ingress_port))
 								continue;
 							if (pr->flags & TUN3_POLICY_SET_MARK)
 								pkt_mark = (pkt_mark & ~pr->set_mark_mask) |

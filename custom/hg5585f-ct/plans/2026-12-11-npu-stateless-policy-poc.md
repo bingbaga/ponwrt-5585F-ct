@@ -41,7 +41,7 @@
 - [x] Step 1: Run a positive test for `192.168.199.0/24`; RX17 advanced and the first descriptor had `ctrl=0x8000004e`, `msg1=0x2b1e0000` (`CRSN=0x1e`).
 - [x] Step 2: Run a negative test for `192.168.198.0/24` against the same destination; RX17 did not advance.
 - [ ] Step 3: Commit the probe and evidence without live-test secrets.
-- [ ] Step 4: Re-run the probe after firmware integration and require restored `IFC_CFG`, RX16 unchanged, and RX17 CPU index caught up to DMA index.
+- [ ] Step 4: Re-run the probe after firmware integration and require restored `IFC_CFG`, RX16 unchanged, and RX17 CPU index caught up to DMA index. (Pre-integration baseline restored successfully.)
 
 ### Task 2: Policy specification and fallback compiler
 
@@ -54,11 +54,11 @@
 - Produces: `load_policy(path) -> Policy`, `compile_ifc_prefix(policy) -> IfcRule`, and `compile_nft_fallback(policy) -> str`.
 - `Policy` exposes `ingress`, `source_cidr`, `destination_cidr`, `protocols`, `destination_ports`, `mark`, `egress`, `next_hop`, and `dec_ttl`.
 
-- [ ] Step 1: Write tests asserting `192.168.199.0/24` compiles to page-2 key/mask `0xc0a8c700/0xffffff00` and page-8 key/mask `0x42/0xc2`.
-- [ ] Step 2: Run tests and confirm missing implementation failures.
-- [ ] Step 3: Implement validation for IPv4 CIDRs, protocol/port constraints, and first-match ordering.
-- [ ] Step 4: Implement deterministic nftables output containing `meta mark set`, exclusion return rules, and no conntrack dependency.
-- [ ] Step 5: Run tests and confirm boundary/adjacent-prefix cases pass.
+- [x] Step 1: Write tests asserting `192.168.199.0/24` compiles to page-2 key/mask `0xc0a8c700/0xffffff00` and page-8 key/mask `0x42/0xc2`.
+- [x] Step 2: Run tests and confirm missing implementation failures.
+- [x] Step 3: Implement validation for IPv4 CIDRs, protocol/port constraints, and first-match ordering.
+- [x] Step 4: Implement deterministic nftables output containing `meta mark set`, exclusion return rules, and no conntrack dependency.
+- [x] Step 5: Run tests and confirm boundary/adjacent-prefix cases pass.
 
 ### Task 3: Generic-netlink policy control plane
 
@@ -72,10 +72,10 @@
 - Commands: `POLICY_CMD_SET`, `POLICY_CMD_GET`, `POLICY_CMD_CLEAR`.
 - Attributes: enabled, mode, rule count, source/destination network and mask, ingress/egress ifindex, protocol range, destination-port range, internal mark, dec-ttl, flags.
 
-- [ ] Step 1: Add a kernel compile smoke target and a deliberately invalid `SET` test command.
-- [ ] Step 2: Implement versioned, bounded message parsing and reject unsupported inversion/multiple actions.
-- [ ] Step 3: Resolve egress device, ARP neighbor, QDMA port/DSA tag, and publish one seqlock snapshot.
-- [ ] Step 4: Program IFC page-2/page-8 positive destination-prefix steering and restore the previous rule on clear/error.
+- [ ] Step 1: Add a kernel compile smoke target and a deliberately invalid `SET` test command. (Full kernel build is the compile gate; invalid userspace inputs are unit-tested.)
+- [x] Step 2: Implement versioned, bounded message parsing and reject unsupported inversion/multiple actions.
+- [x] Step 3: Resolve ingress and egress devices, ARP neighbor, QDMA port/DSA tag, and publish one seqlock snapshot.
+- [x] Step 4: Program IFC page-2/page-8 positive destination-prefix steering and restore the previous rule on clear/error.
 - [ ] Step 5: Verify compile, netlink validation, idempotent replace, clear, and fail-open behavior.
 
 ### Task 4: Core 6 stateless policy data path
@@ -89,11 +89,11 @@
 - ABI v4 adds up to eight policy rules with cached source/destination masks, ingress/egress metadata, internal mark, and counters.
 - Core action order: decap, encap, policy, CDM1 fallback.
 
-- [ ] Step 1: Write a test for matching `192.168.199.0/24` and rejecting `192.168.198.0/24`.
-- [ ] Step 2: Run the test and confirm the current ABI lacks policy fields.
-- [ ] Step 3: Add policy fields and first-match lookup using cached tables.
-- [ ] Step 4: Implement TTL decrement, IP checksum update, source/destination MAC rewrite, and TX31 egress.
-- [ ] Step 5: Preserve CDM1 fallback for no-match, fragment, local, BUM, Wi-Fi, and malformed traffic.
+- [x] Step 1: Write a test for matching `192.168.199.0/24` and rejecting `192.168.198.0/24`.
+- [x] Step 2: Run the test and confirm the current ABI lacks policy fields.
+- [x] Step 3: Add policy fields and first-match lookup using cached tables.
+- [x] Step 4: Implement TTL decrement, IP checksum update, source/destination MAC rewrite, and TX31 egress.
+- [x] Step 5: Preserve CDM1 fallback for no-match, fragment, local, BUM, Wi-Fi, and malformed traffic.
 - [ ] Step 6: Build the RV32 image with zero data/bss and run structural tests.
 
 ### Task 5: Declarative OpenWrt service and nftables fallback
@@ -112,10 +112,10 @@
 - `npu-policyctl status`
 - `npu-policyctl clear`
 
-- [ ] Step 1: Write tests for required arguments and malformed CIDRs/ports.
-- [ ] Step 2: Run tests and confirm the CLI is absent.
-- [ ] Step 3: Implement raw generic-netlink request/response encoding without non-base dependencies.
-- [ ] Step 4: Add the procd service that applies NPU policy, generates nftables fallback, and removes fallback duplicates on success.
+- [x] Step 1: Write tests for required arguments and malformed CIDRs/ports.
+- [x] Step 2: Run tests and confirm the CLI is absent.
+- [x] Step 3: Implement raw generic-netlink request/response encoding without non-base dependencies.
+- [x] Step 4: Add the procd service that applies NPU policy and keeps the equivalent nftables fallback for CDM1/Wi-Fi/fragment paths.
 - [ ] Step 5: Verify package build and service lifecycle in the image.
 
 ### Task 6: Live integration and fail-open verification

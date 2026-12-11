@@ -311,4 +311,20 @@ PASS: Core 5 dual-firmware PoC verified!
 - 2.5G 物理口（非发卡双独立口）上的 Core 6 满速极限吞吐与 64B 小包极限 PPS；
 - OAF 流量审计在 Core 4/5 与 Core 6 隧道卸载同时满载运行时的延迟与告警准确率；
 - 隧道拆包目标为 MT7916 Wi-Fi 终端（自动经 `CDM1` 慢路径回注 ARM64 `mt7915e`）时的实际吞吐上限；
-- `FE IFC` 硬件 TCAM 按目标 IPv4 前缀（DIP）引流（目前自动引流覆盖全部隧道拆包协议与自定义 VXLAN UDP 端口；封包侧按 L4 端口 `encap_port` 硬件引流，未命中的流量自动走 Linux 原生隧道发包无丢包）。
+- 多前缀并发时的 IFC 规则优先级和 2.5G 持续 PPS 上限。
+
+---
+
+## 14. 证据十三：FE IFC 目标 IPv4 前缀精准引流实机验证
+
+- 测试设备仍为 `PonWrt SNAPSHOT r43453-df2af79f3e`，未重刷、未重启。规则使用空闲 IFC rule 50，动作是 `forceCPU nbq=17`，只观察独占的 `QDMA0 RX17`。
+- 规则字段由原厂 TCAM 布局确认：DIPv4 位于 page 2，IPv4-valid 位于 page 8，二者分别使用两字 key/mask：
+  - `DIPv4`：host-order key `0xc0a8c700`，mask `0xffffff00`，表示 `192.168.199.0/24`；
+  - IPv4-valid：key/mask `0x42/0xc2`。
+- **正例**：将上述前缀与 forceCPU 规则启用后，从外部发送目标为 `192.168.199.100:29988` 的 IPv4 UDP 包。RX17 DMA index 从 `0x77` 前进到 `0x7c`；首个捕获描述符为 `ctrl=0x8000004e`、长度 `78`、`msg1=0x2b1e0000`，即 `CRSN=0x1e`、`SPORT=24`（GDM4/lan1）。
+- **反例**：仅把 DIPv4 前缀改为相邻的 `192.168.198.0/24`，向同一目标发送大小相同的 UDP 包，RX17 DMA index 保持 `0x7c`，增量为 0。
+- **恢复**：两次试验均恢复 rule 50 的 TCAM/action、`FE_IFC_CFG=0x00ffbb1e`；RX16 未被访问，RX17 CPU index 已追平 DMA index。试验没有修改 Linux 管理环、Core 0..3/7、MT7916 或 PON。
+
+随后只读扫描 rule 0..255 的生效位和 action 后确认，rule 40 已被原厂规则占用；当时 rule 50..56 为空闲槽。PoC 因此保留已验证的 rule 50，Core 6 隧道规则从 51 开始并跳过 50，统一使用 51..79。
+
+用户态和 Core 6 共用同一个有状态安全边界：`br-lan` 入口会被解析为具体 GDM RX `SPORT` 位图，DIP 前缀只负责把候选包送入 RX17；Core 6 还必须通过 ingress/source/destination/protocol/dport，才执行 mark 和 TX31 直发。未命中、分片、Wi-Fi、非 IPv4 或畸形包回注 `CDM1`。nftables 的 `notrack + meta mark set` 与 table 100 策略路由始终保留，确保这些回注路径和 FE IFC 未覆盖的流量仍按同一策略走旁路由。

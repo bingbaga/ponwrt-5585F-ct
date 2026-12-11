@@ -72,13 +72,12 @@ static int parse_cidr(const char *text, struct cidr *cidr)
 static struct nlattr *put_attr(struct request *request, uint16_t type,
 			       const void *data, size_t length)
 {
-	size_t offset = NLMSG_HDRLEN + GENL_HDRLEN;
+	size_t offset = NLMSG_ALIGN(request->nlh.nlmsg_len);
 	size_t attr_length = NLA_HDRLEN + length;
 	struct nlattr *attr;
 
-	if (NLMSG_ALIGN(request->nlh.nlmsg_len) != offset)
-		return NULL;
-	if (offset + NLA_ALIGN(attr_length) > sizeof(*request))
+	if (offset < NLMSG_HDRLEN + GENL_HDRLEN ||
+	    offset + NLA_ALIGN(attr_length) > sizeof(*request))
 		return NULL;
 	attr = (struct nlattr *)((char *)request + offset);
 	attr->nla_type = type;
@@ -246,13 +245,14 @@ static int send_policy(int fd, int family, struct request *request)
 static int set_policy(int fd, int family, int argc, char **argv)
 {
 	const char *ingress = NULL, *egress = NULL, *source = NULL;
+	const char *src_plen = NULL, *dst_plen = NULL;
 	const char *destination = NULL, *next_hop = NULL, *mark_text = NULL;
 	uint16_t dport_min = 0, dport_max = 65535;
 	uint8_t protocol = 0;
 	int dec_ttl = 1;
 	struct cidr src, dst;
 	struct request request;
-	unsigned long mark;
+	unsigned long mark, tmp;
 	char *end;
 	int option;
 	int err;
@@ -281,27 +281,40 @@ static int set_policy(int fd, int family, int argc, char **argv)
 		case 'i': ingress = optarg; break;
 		case 'e': egress = optarg; break;
 		case 's': source = optarg; break;
-		case 'S':
-			snprintf(source_cidr, sizeof(source_cidr), "%s/%s",
-				 source ? source : "", optarg);
-			break;
+		case 'S': src_plen = optarg; break;
 		case 'd': destination = optarg; break;
-		case 'D':
-			snprintf(destination_cidr, sizeof(destination_cidr), "%s/%s",
-				 destination ? destination : "", optarg);
-			break;
+		case 'D': dst_plen = optarg; break;
 		case 'n': next_hop = optarg; break;
-		case 'p': protocol = strtoul(optarg, &end, 0); break;
-		case 'l': dport_min = strtoul(optarg, &end, 0); break;
-		case 'u': dport_max = strtoul(optarg, &end, 0); break;
+		case 'p':
+			tmp = strtoul(optarg, &end, 0);
+			if (*end || tmp > 255)
+				return -EINVAL;
+			protocol = (uint8_t)tmp;
+			break;
+		case 'l':
+			tmp = strtoul(optarg, &end, 0);
+			if (*end || tmp > 65535)
+				return -EINVAL;
+			dport_min = (uint16_t)tmp;
+			break;
+		case 'u':
+			tmp = strtoul(optarg, &end, 0);
+			if (*end || tmp > 65535)
+				return -EINVAL;
+			dport_max = (uint16_t)tmp;
+			break;
 		case 'm': mark_text = optarg; break;
 		case 'T': dec_ttl = 0; break;
 		default: return -EINVAL;
 		}
 	}
-	if (!ingress || !egress || !source_cidr[0] || !destination_cidr[0] ||
+	if (!ingress || !egress || !source || !src_plen ||
+	    !destination || !dst_plen ||
 	    !next_hop || !mark_text || dport_min > dport_max)
 		return -EINVAL;
+	snprintf(source_cidr, sizeof(source_cidr), "%s/%s", source, src_plen);
+	snprintf(destination_cidr, sizeof(destination_cidr), "%s/%s",
+		 destination, dst_plen);
 	mark = strtoul(mark_text, &end, 0);
 	if (*end || !mark || mark > UINT32_MAX)
 		return -EINVAL;
@@ -401,6 +414,10 @@ static int status(int fd, int family)
 static int self_test(void)
 {
 	struct cidr cidr;
+	struct request req;
+	struct nlattr *attr;
+	int remaining, count = 0;
+	uint32_t seen_mark = 0;
 
 	if (parse_cidr("192.168.199.1/24", &cidr) ||
 	    strcmp(cidr.address, "192.168.199.1") || cidr.prefix != 24)
@@ -408,6 +425,26 @@ static int self_test(void)
 	if (!parse_cidr("192.168.199.1/33", &cidr))
 		return 1;
 	if (!parse_cidr("fd00::1/64", &cidr))
+		return 1;
+
+	/* Verify multi-attribute packing appends sequentially with NLA alignment */
+	request_init(&req, AIROHA_NPU_POLICY_CMD_SET);
+	if (put_string(&req, AIROHA_NPU_POLICY_A_INGRESS, "br-lan") ||
+	    put_string(&req, AIROHA_NPU_POLICY_A_EGRESS, "lan4") ||
+	    put_u8(&req, AIROHA_NPU_POLICY_A_SRC_PLEN, 24) ||
+	    put_u16(&req, AIROHA_NPU_POLICY_A_DPORT_MIN, 20000) ||
+	    put_u32(&req, AIROHA_NPU_POLICY_A_MARK, 0x100U))
+		return 1;
+
+	remaining = req.nlh.nlmsg_len - NLMSG_LENGTH(GENL_HDRLEN);
+	attr = (struct nlattr *)((char *)&req + NLMSG_LENGTH(GENL_HDRLEN));
+	while (NLA_OK(attr, remaining)) {
+		if ((attr->nla_type & NLA_TYPE_MASK) == AIROHA_NPU_POLICY_A_MARK)
+			memcpy(&seen_mark, (char *)attr + NLA_HDRLEN, sizeof(seen_mark));
+		count++;
+		attr = NLA_NEXT(attr, remaining);
+	}
+	if (count != 5 || remaining != 0 || seen_mark != 0x100U)
 		return 1;
 	return 0;
 }

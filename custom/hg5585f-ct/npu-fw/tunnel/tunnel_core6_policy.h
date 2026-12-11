@@ -12,11 +12,17 @@ static inline int tun3_prefix_match(tun_u32 address, tun_u32 network,
 
 static inline int tun3_policy_matches(const struct tun3_policy_rule *rule,
 				      tun_u32 src_ip, tun_u32 dst_ip,
-				      tun_u32 proto, tun_u32 dport)
+				      tun_u32 proto, tun_u32 dport,
+				      tun_u32 ingress_port)
 {
 	int match;
 
 	if (!(rule->flags & TUN3_POLICY_VALID))
+		return 0;
+
+	if ((rule->flags & TUN3_POLICY_MATCH_INGRESS_PORT) &&
+	    (ingress_port > 31U ||
+	     !(rule->ingress_port_mask & (1U << ingress_port))))
 		return 0;
 
 	if (rule->flags & TUN3_POLICY_MATCH_SRC) {

@@ -4,7 +4,13 @@ START=95
 STOP=10
 
 start() {
-	/usr/sbin/npu-policyctl apply || logger -t npu-policy "NPU policy failed; nftables fallback active"
+	retry=0
+	while ! /usr/sbin/npu-policyctl apply; do
+		retry=$((retry + 1))
+		[ "$retry" -lt 5 ] || break
+		sleep 2
+	done
+	[ "$retry" -lt 5 ] || logger -t npu-policy "NPU policy failed; nftables fallback active"
 }
 
 reload() {

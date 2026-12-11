@@ -11,7 +11,7 @@ define Package/npu-policy
   SECTION:=net
   CATEGORY:=Network
   TITLE:=AN7581 stateless NPU policy PoC
-  DEPENDS:=+nftables-nojson +ip-tiny
+  DEPENDS:=+nftables-json +ip-full
   DEFAULT:=y
 endef
 

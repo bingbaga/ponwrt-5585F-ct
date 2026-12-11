@@ -36,29 +36,24 @@ class CliContractTest(unittest.TestCase):
                 option next_hop '192.168.99.254'
                 option dec_ttl '1'
         """))
-        self._write_stub("uci", """
+        self._write_stub("uci", r"""
             #!/bin/sh
             for key do :; done
-            case "$key" in
-                *.enabled) echo 1 ;;
-                *.ingress) echo br-lan ;;
-                *.source)
-                    if grep -q '192.168.99.0/99' "$NPU_POLICY_CONFIG"; then
-                        echo 192.168.99.0/99
-                    else
-                        echo 192.168.99.0/24
-                    fi
-                    ;;
-                *.destination) echo 192.168.199.0/24 ;;
-                *.protocol) echo udp ;;
-                *.dst_port_min) echo 20000 ;;
-                *.dst_port_max) echo 30000 ;;
-                *.mark) echo 0x100 ;;
-                *.egress) echo lan4 ;;
-                *.next_hop) echo 192.168.99.254 ;;
-                *.dec_ttl) echo 1 ;;
-                *) exit 1 ;;
-            esac
+            name=${key##*.}
+            value=$(awk -v name="$name" '
+                $1 == "option" {
+                    option_name=$2
+                    gsub(/^\x27|\x27$/, "", option_name)
+                    if (option_name != name)
+                        next
+                    value=$3
+                    gsub(/^\x27|\x27$/, "", value)
+                    print value
+                    exit
+                }
+            ' "$NPU_POLICY_CONFIG")
+            [ -n "$value" ] || exit 1
+            echo "$value"
         """)
         self._write_stub("nft", """
             #!/bin/sh
@@ -110,14 +105,17 @@ class CliContractTest(unittest.TestCase):
         self.assertIn("--protocol 17", calls)
         self.assertIn("--dport-min 20000 --dport-max 30000", calls)
         self.assertIn("nft -f", calls)
-        self.assertIn("nft delete table inet npu_policy", calls)
+        # The Linux policy stays active for CDM1 reinjection and traffic that
+        # never reaches the FE IFC rule (for example Wi-Fi or fragments).
+        self.assertEqual(calls.count("nft delete table inet npu_policy"), 1)
+        self.assertIn("ip rule add priority 100 fwmark 0x100/0xffffffff table 100", calls)
 
     def test_netlink_failure_keeps_nftables_and_policy_route(self):
         result = self._run("apply", {"NPU_NETLINK_EXIT": "1"})
         self.assertNotEqual(result.returncode, 0)
         calls = self.log.read_text()
         self.assertIn("nft -f", calls)
-        self.assertIn("ip rule add priority 100 fwmark 0x100/0x100 table 100", calls)
+        self.assertIn("ip rule add priority 100 fwmark 0x100/0xffffffff table 100", calls)
         self.assertIn("ip route replace default via 192.168.99.254 dev lan4 table 100", calls)
         self.assertEqual(calls.count("nft delete table inet npu_policy"), 1)
 
@@ -127,6 +125,26 @@ class CliContractTest(unittest.TestCase):
         ))
         result = self._run("apply")
         self.assertNotEqual(result.returncode, 0)
+        calls = self.log.read_text() if self.log.exists() else ""
+        self.assertNotIn("netlink set", calls)
+
+    def test_any_protocol_rejects_destination_port_filter(self):
+        self.config.write_text(self.config.read_text().replace(
+            "option protocol 'udp'", "option protocol 'any'"
+        ))
+        result = self._run("apply")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("destination ports require tcp or udp", result.stderr)
+        calls = self.log.read_text() if self.log.exists() else ""
+        self.assertNotIn("netlink set", calls)
+
+    def test_overlong_interface_never_calls_backend(self):
+        self.config.write_text(self.config.read_text().replace(
+            "option egress 'lan4'", "option egress 'this-name-is-too-long'"
+        ))
+        result = self._run("apply")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("interface name exceeds IFNAMSIZ", result.stderr)
         calls = self.log.read_text() if self.log.exists() else ""
         self.assertNotIn("netlink set", calls)
 
