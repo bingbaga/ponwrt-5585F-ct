@@ -26,11 +26,32 @@ PPE_PROBE_PATCH = (
     ROOT.parent
     / "patches"
     / "airoha"
-    / "998-94-net-airoha-npu-ppe-probe.patch"
+    / "998-96-net-airoha-npu-ppe-probe.patch"
+)
+PPE_CAPS_PATCH = (
+    ROOT.parent
+    / "patches"
+    / "airoha"
+    / "998-95-net-airoha-npu-ppe-direct-caps.patch"
 )
 
 
 class NetlinkCliTest(unittest.TestCase):
+    def test_kernel_publishes_verified_caps_and_validates_direct_mode(self):
+        patch = PPE_CAPS_PATCH.read_text()
+        self.assertIn("TUN3_SHM_ABI_VER        8U", patch)
+        self.assertIn("AIROHA_NPU_POLICY_FAMILY_VERSION 5", patch)
+        self.assertIn('0x4e503850U /* "NP8P" */', patch)
+        self.assertIn("tun_u32 direct_mode;", patch)
+        self.assertIn("AIROHA_NPU_PPE_INJECT_VERIFIED\t0U", patch)
+        self.assertIn("AIROHA_NPU_PPE_FOE_FIRST_VERIFIED\t0U", patch)
+        self.assertIn("airoha_ppe_npu_policy_caps(struct airoha_eth *eth)", patch)
+        self.assertIn("TUN3_F_PPE_RUNTIME_READY", patch)
+        self.assertIn("&shm->ctrl_flags", patch)
+        self.assertIn("AIROHA_NPU_PPE_DEFAULT_CPU_PORT", patch)
+        self.assertIn("rule->direct_mode = source->direct_mode", patch)
+        self.assertIn("source->action_id && source->direct_mode", patch)
+
     def test_ppe_probe_is_debugfs_gated_and_disabled_by_default(self):
         patch = PPE_PROBE_PATCH.read_text()
         self.assertIn('debugfs_create_file("ppe_probe", 0600', patch)
@@ -132,7 +153,7 @@ class NetlinkCliTest(unittest.TestCase):
         hunk_header = re.compile(
             r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@"
         )
-        for patch in (TUNNEL_PATCH, KERNEL_PATCH, PPE_PROBE_PATCH):
+        for patch in (TUNNEL_PATCH, KERNEL_PATCH, PPE_PROBE_PATCH, PPE_CAPS_PATCH):
             lines = patch.read_text().splitlines()
             index = 0
             delta = 0

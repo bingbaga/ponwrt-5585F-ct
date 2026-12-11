@@ -1,0 +1,148 @@
+From: HG5585F-CT Maintainer <hg5585f-ct@local>
+Subject: [PATCH] net: airoha: publish AN7581 PPe direct capabilities
+
+Upgrade the Core 6 policy ABI to v8 and publish runtime PPe readiness only
+after the Linux PPe engine is initialized.  Hardware injection and FOE-first
+capabilities remain disabled until their isolated probes pass.  A mismatched
+handoff CPU tuple removes all verified bits before Core can consume them.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
++++ b/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
+@@ -53,12 +53,17 @@
+ #define AIROHA_NPU_TUNNEL_FW		"airoha/tunnel_core6.bin"
+ #define AIROHA_NPU_TUNNEL_HART		6U
+ #define AIROHA_NPU_TUNNEL_IFC_BASE	50U
+ #define AIROHA_NPU_POLICY_IFC_RESERVED	50U
+ #define AIROHA_NPU_TUNNEL_IFC_MAX	29U /* 51..79; policy owns rule 50 */
+ #define AIROHA_NPU_POLICY_IFC_BASE	AIROHA_NPU_POLICY_IFC_RESERVED
+ #define AIROHA_NPU_TUNNEL_MAX_NEIGHS	64U
+ #define AIROHA_NPU_TUNNEL_MAX_EPORTS	8U
+ #define AIROHA_NPU_TUNNEL_MAX_MANUAL_DH	16U
++#define AIROHA_NPU_PPE_INJECT_VERIFIED	0U
++#define AIROHA_NPU_PPE_FOE_FIRST_VERIFIED	0U
++#define AIROHA_NPU_PPE_HANDOFF_FPORT	4U
++#define AIROHA_NPU_PPE_DEFAULT_CPU_PORT	5U
++#define AIROHA_NPU_PPE_DEFAULT_CPU_NBQ	0U
+ 
+ #define REG_FE_IFC_CMD			(CSR_IFC_BASE + 0x04)
+ #define REG_FE_IFC_DATA0		(CSR_IFC_BASE + 0x10)
+@@ -520,3 +525,27 @@
++static u32 airoha_ppe_npu_policy_caps(struct airoha_eth *eth)
++{
++	u32 caps = 0, cport, i;
++
++	if (!eth || !eth->ppe || !READ_ONCE(eth->ppe->hw_initialized))
++		return 0;
++	caps = TUN3_F_PPE_RUNTIME_READY;
++	if (AIROHA_NPU_PPE_INJECT_VERIFIED)
++		caps |= TUN3_F_PPE_INJECT_VERIFIED;
++	if (AIROHA_NPU_PPE_FOE_FIRST_VERIFIED)
++		caps |= TUN3_F_PPE_FOE_FIRST_VERIFIED;
++
++	for (i = 0; i < eth->soc->num_ppe; i++) {
++		cport = airoha_fe_rr(eth,
++				     REG_PPE_DFT_CPORT(i, AIROHA_GDM2_IDX));
++		if (FIELD_GET(DFT_CPORT_MASK(AIROHA_GDM2_IDX), cport) !=
++		    AIROHA_NPU_PPE_DEFAULT_CPU_PORT) {
++			caps &= TUN3_F_PPE_RUNTIME_READY;
++			break;
++		}
++	}
++	return caps;
++}
++
+ /* ---------- Core 6 Firmware Lifecycle & Seqlock SHM Publish ---------- */
+ 
+ static void airoha_npu_tunnel_publish_shm(struct airoha_npu_tunnel *t,
+@@ -538,3 +567,3 @@ static void airoha_npu_tunnel_publish_shm(struct airoha_npu_tunnel *t,
+-	writel(TUN3_F_OWN_RX17 | TUN3_F_CDM_FALLBACK | TUN3_F_TX31_IRQ1,
+-	       &shm->ctrl_flags);
++	writel(TUN3_F_OWN_RX17 | TUN3_F_CDM_FALLBACK | TUN3_F_TX31_IRQ1 |
++	       airoha_ppe_npu_policy_caps(t->eth), &shm->ctrl_flags);
+ 	writel(tun_cnt, &shm->tunnel_count);
+@@ -1711,7 +1740,8 @@ static int airoha_policy_set(struct sk_buff *skb, struct genl_info *info)
+ 		if (!(source->flags & TUN3_POLICY_VALID) ||
+ 		    source->action_id >= next->action_count ||
+ 		    source->proto > 255U || source->src_invert > 1U ||
+ 		    source->dst_invert > 1U || source->dec_ttl > 1U ||
++		    (source->action_id && source->direct_mode) ||
+ 		    source->dport_min > source->dport_max) {
+ 			err = -EINVAL;
+ 			goto out_unlock;
+@@ -1733,6 +1763,7 @@ static int airoha_policy_set(struct sk_buff *skb, struct genl_info *info)
+ 		rule->flags = TUN3_POLICY_VALID | TUN3_POLICY_MATCH_INGRESS_PORT;
+ 		rule->priority = i;
+ 		rule->action_id = source->action_id;
++		rule->direct_mode = source->direct_mode;
+ 		rule->src_list_idx = src_idx < 0 ? U32_MAX : (u32)src_idx;
+ 		rule->dst_list_idx = dst_idx < 0 ? U32_MAX : (u32)dst_idx;
+ 		if (src_idx >= 0) {
+--- a/drivers/net/ethernet/airoha/airoha_npu_tunnel_abi.h
++++ b/drivers/net/ethernet/airoha/airoha_npu_tunnel_abi.h
+@@ -24,7 +24,7 @@
+ #endif
+ 
+ #define TUN3_SHM_MAGIC          0x54554E33U /* "TUN3" */
+-#define TUN3_SHM_ABI_VER        7U
++#define TUN3_SHM_ABI_VER        8U
+ #define TUN3_POOL_MAGIC         0x504F4F4CU /* "POOL" */
+ 
+ /* Physical / NPU-uncached layout inside npu-binary@84000000 (10 MiB) */
+@@ -65,6 +65,9 @@
+ #define TUN3_F_OWN_RX17         (1U << 0)
+ #define TUN3_F_CDM_FALLBACK     (1U << 1)
+ #define TUN3_F_TX31_IRQ1        (1U << 2)
++#define TUN3_F_PPE_RUNTIME_READY      (1U << 3)
++#define TUN3_F_PPE_INJECT_VERIFIED    (1U << 4)
++#define TUN3_F_PPE_FOE_FIRST_VERIFIED (1U << 5)
+ 
+ /* Tunnel protocols */
+ #define TUN3_PROTO_VXLAN        1U
+@@ -147,9 +150,12 @@
+ #define TUN3_POLICY_MATCH_INGRESS_PORT (1U << 13)
+ #define TUN3_POLICY_ACTION_DIRECT      0U
++#define TUN3_POLICY_DIRECT_AUTO_PPE  0U
++#define TUN3_POLICY_DIRECT_LINUX     1U
+ 
+ #define TUN3_POLICY_ACTION_VALID       (1U << 0)
+ #define TUN3_POLICY_ACTION_SET_MARK    (1U << 1)
+ #define TUN3_POLICY_ACTION_REDIRECT    (1U << 2)
+ #define TUN3_POLICY_ACTION_REWRITE_L2  (1U << 3)
++#define TUN3_POLICY_ACTION_PPE_LOOKUP  (1U << 4)
+ 
+ struct tun3_policy_range {
+@@ -182,4 +188,5 @@ struct tun3_policy_rule {
+ 	tun_u16 dport_min;
+ 	tun_u16 dport_max;
+-	tun_u32 reserved[4];
++	tun_u32 direct_mode;
++	tun_u32 reserved[3];
+ 	tun_u32 rx_pkts;
+--- a/drivers/net/ethernet/airoha/airoha_npu_policy_abi.h
++++ b/drivers/net/ethernet/airoha/airoha_npu_policy_abi.h
+@@ -5,7 +5,7 @@
+ #define AIROHA_NPU_POLICY_ABI_H
+ 
+ #define AIROHA_NPU_POLICY_FAMILY_NAME "airoha_policy"
+-#define AIROHA_NPU_POLICY_FAMILY_VERSION 4
++#define AIROHA_NPU_POLICY_FAMILY_VERSION 5
+ #define AIROHA_NPU_POLICY_MAX_RANGES 6144
+ #define AIROHA_NPU_POLICY_MAX_RANGES_PER_SET 4096
+ #define AIROHA_NPU_POLICY_CIDR_TEXT_MAX 20
+@@ -12,6 +12,6 @@
+ #define AIROHA_NPU_POLICY_MAX_RULES 8
+ #define AIROHA_NPU_POLICY_MAX_ACTIONS 8
+ #define AIROHA_NPU_POLICY_MAX_LISTS 10
+-#define AIROHA_NPU_POLICY_SNAPSHOT_MAGIC 0x4e503756U /* "NP7V" */
++#define AIROHA_NPU_POLICY_SNAPSHOT_MAGIC 0x4e503850U /* "NP8P" */
+ #define AIROHA_NPU_POLICY_WIRE_VALID          (1U << 0)
+ #define AIROHA_NPU_POLICY_WIRE_MATCH_DST      (1U << 1)
+@@ -116,6 +116,6 @@ struct airoha_npu_policy_wire_rule {
+ 	uint8_t src_invert;
+ 	uint8_t dst_invert;
+ 	uint8_t dec_ttl;
+-	uint8_t reserved;
++	uint8_t direct_mode;
+ 	char ingress[16];
+ };
