@@ -167,7 +167,7 @@ counters for the one-way acceptance test.
  	state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1);
  	if (state == AIROHA_FOE_STATE_BIND)
  		goto unlock;
-@@ -1262,12 +1321,27 @@
+@@ -1262,15 +1321,30 @@
  			continue;
  		}
  
@@ -182,6 +182,9 @@ counters for the one-way acceptance test.
  			continue;
 +		}
  
+ 		e->data.ib1 &= ~AIROHA_FOE_IB1_BIND_STATE;
+ 		e->data.ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE,
+ 					 AIROHA_FOE_STATE_BIND);
  		airoha_ppe_foe_commit_entry(ppe, &e->data, hash, rx_wlan);
  		commit_done = true;
  		e->hash = hash;
