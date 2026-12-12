@@ -210,7 +210,7 @@ policy entries deterministically and always fail open to Linux.
  		if (!airoha_ppe_foe_compare_entry(e, hwe)) {
  			if (e == probe_candidate) {
  				spin_lock(&ppe->policy_probe.lock);
-@@ -1697,6 +1755,741 @@
+@@ -1697,6 +1755,761 @@
  	status->foe_packets = stats.packets;
  }
  
@@ -729,20 +729,23 @@ policy entries deterministically and always fail open to Linux.
 +	return scheduled;
 +}
 +
-+static void airoha_ppe_policy_register_wlan_return(struct airoha_eth *eth,
-+						   struct net_device *egress,
-+						   const struct airoha_flow_data *fwd_data,
-+						   const u8 *gw_mac, u8 l4proto,
-+						   u8 tos, u32 mark, u32 gen)
++static void airoha_ppe_policy_register_bridge_return(struct airoha_eth *eth,
++						     struct net_device *egress,
++						     struct net_device *conduit,
++						     const struct airoha_flow_data *fwd_data,
++						     const u8 *gw_mac,
++						     u8 l4proto, u8 tos,
++						     u32 mark, u32 gen)
 +{
 +	struct airoha_gdm_dev *rev_egress_dev = NULL;
-+	struct net_device *br_dev = NULL, *wlan_dev = NULL;
++	struct net_device *br_dev = NULL, *client_dev = NULL, *client_gdm_dev;
 +	struct airoha_flow_data rev_data = {};
 +	struct airoha_foe_entry rev_foe;
 +	struct airoha_wdma_info wdma_info = {};
 +	struct neighbour *neigh;
 +	u8 client_mac[ALIGN(MAX_ADDR_LEN, sizeof(unsigned long))];
-+	bool found_client = false;
++	bool found_client = false, is_wdma;
++	int conduit_ifindex;
 +	int err;
 +
 +	rcu_read_lock();
@@ -772,21 +775,37 @@ policy entries deterministically and always fail open to Linux.
 +	rev_data.src_port = fwd_data->dst_port;
 +	rev_data.dst_port = fwd_data->src_port;
 +
-+	wlan_dev = airoha_ppe_resolve_bridge_port(br_dev, &rev_data);
-+	if (!wlan_dev || wlan_dev == egress)
++	client_dev = airoha_ppe_resolve_bridge_port(br_dev, &rev_data);
++	if (!client_dev || client_dev == egress)
 +		goto out_put;
 +
-+	if (airoha_ppe_get_wdma_info(wlan_dev, client_mac, &wdma_info))
-+		goto out_put;
++	is_wdma = !airoha_ppe_get_wdma_info(client_dev, client_mac, &wdma_info);
++	if (is_wdma) {
++		conduit_ifindex = br_dev->ifindex;
++	} else {
++		struct airoha_gdm_dev *client_gdm;
++
++		client_gdm_dev = client_dev;
++		airoha_get_dsa_port(&client_gdm_dev);
++		/* Same-conduit DSA ports (e.g. lan4 <-> lan2/3) switch in MT7530 HW. */
++		if (client_gdm_dev == conduit)
++			goto out_put;
++		client_gdm = netdev_priv(client_gdm_dev);
++		if (!airoha_is_valid_gdm_dev(eth, client_gdm) ||
++		    test_bit(AIROHA_DEV_F_PON, &client_gdm->flags) ||
++		    !airoha_is_lan_gdm_dev(client_gdm))
++			goto out_put;
++		conduit_ifindex = client_gdm_dev->ifindex;
++	}
 +
 +	memset(&rev_foe, 0, sizeof(rev_foe));
-+	err = airoha_ppe_foe_entry_prepare(eth, &rev_foe, wlan_dev,
++	err = airoha_ppe_foe_entry_prepare(eth, &rev_foe, client_dev,
 +					   PPE_PKT_TYPE_IPV4_HNAPT, &rev_data,
 +					   l4proto, tos, &rev_egress_dev, true);
-+	if (err)
++	if (err || (!is_wdma && !rev_egress_dev))
 +		goto out_put;
 +
-+	/* L2 bridge return hop from side router to Wi-Fi client keeps TTL unchanged. */
++	/* L2 bridge return hop from side router to Wi-Fi/cross-GDM client keeps TTL unchanged. */
 +	rev_foe.ib1 &= ~AIROHA_FOE_IB1_BIND_TTL;
 +
 +	if (airoha_ppe_foe_entry_set_ipv4_tuple(&rev_foe, &rev_data, false) ||
@@ -796,14 +815,14 @@ policy entries deterministically and always fail open to Linux.
 +		   sizeof(rev_foe.ipv4.orig_tuple)))
 +		goto out_put;
 +
-+	airoha_ppe_policy_register_slot(eth->ppe, &rev_foe, NULL, mark,
-+					fwd_data->v4.src_addr, client_mac,
-+					wlan_dev->ifindex, br_dev->ifindex,
-+					gen);
++	airoha_ppe_policy_register_slot(eth->ppe, &rev_foe, rev_egress_dev,
++					mark, fwd_data->v4.src_addr,
++					client_mac, client_dev->ifindex,
++					conduit_ifindex, gen);
 +
 +out_put:
-+	if (wlan_dev)
-+		dev_put(wlan_dev);
++	if (client_dev)
++		dev_put(client_dev);
 +	dev_put(br_dev);
 +}
 +
@@ -918,10 +937,11 @@ policy entries deterministically and always fail open to Linux.
 +					    skb->mark, gw_ip, eth_hdr->h_dest,
 +					    egress->ifindex, conduit->ifindex,
 +					    gen))
-+		airoha_ppe_policy_register_wlan_return(eth, egress, &data,
-+						       eth_hdr->h_dest,
-+						       iph->protocol, iph->tos,
-+						       skb->mark, gen);
++		airoha_ppe_policy_register_bridge_return(eth, egress, conduit,
++							 &data, eth_hdr->h_dest,
++							 iph->protocol,
++							 iph->tos, skb->mark,
++							 gen);
 +	return 0;
 +
 +fallback:
