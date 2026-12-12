@@ -68,7 +68,7 @@ flow cache。命中时只需计算完整 flow hash、校验 key、规则 `prefix
 - 64 B 小包：预计 state-heavy 为 300–380 Kpps，mixed-heavy 为 240–330 Kpps；这仍需上板压力测试确认。
 - 每次配置重载仍会执行一次 112 B 复制，但不再进入逐包固定成本。
 
-实际值会受 payload SHM 延迟、QDMA 环占用、TTL/L2 rewrite、traffic 的 mixed 占比以及旁路由回程影响。当前路由器仍不可达，因此不应把上表当作 SLA。
+实际值会受 payload SHM 延迟、QDMA 环占用、TTL/L2 rewrite、traffic 的 mixed 占比以及旁路由回程影响。上表是旧 Core 6 研究路径的静态工程估算，不是当前 PPe-first 生产路径的实测值，也不应作为 SLA。
 
 ## `not in CN` 的取反设计
 
@@ -121,31 +121,34 @@ ABI v7 flow cache 修复后的第二轮 Cursor 复审逐项确认：跨 clear ep
 - ABI v8 镜像仍需重新刷入后完成 Probe 1；在探针通过前，生产 capability 保持关闭，当前构建通过不等于 PPe 注入数据面通过。
 - NPU hit 直接从 Core 6 经 TX31 发往旁路由，因而跳过命中包的后续 Linux netfilter、NAT、QoS 和转发统计；需要这些能力的流量应保持 nftables/Linux 回退，或明确接受快路径语义。
 - `not in CN + 0.0.0.0/0` 当前不会自动把私有、回环、链路本地、组播和保留 IPv4 并入排除集合。纯 CN geoip 会把私网目标也判成“非 CN”，因此使用前必须把这些保留网段并入同一地址列表；下一版应增加显式 UI 开关，并把同一个有效集合同时用于 nftables 和 NPU。
-- CN 级 fallback 当前把 4,137 个 CIDR 生成匿名 nft set 并写入 batch 文件。规模可通过 `nft -f`，但实机 reload 时间尚未测得；后续可改用 named/interval set，与 NPU range 文件共用一次解析。
+- CN 级 fallback 当前把 4,137 个 CIDR 生成匿名 nft set 并写入 batch 文件。实机已验证可在约 4 秒内加载；后续仍可改用共享的 named/interval set，减少重复解析。
 
 ## 功能完成度
 
-| 能力 | 状态 |
+| 能力 | 当前状态 |
 | --- | --- |
-| FE IFC 按目标 IPv4 前缀精准引流 | 实机正反例已验证 |
-| 入口 GDM sport / 源/目标前缀 / TCP/UDP dport 匹配 | 已实现并有单测 |
-| TTL、IPv4 checksum、L2 重写、TX31 直发 | 已实现，待当前镜像实机验证 |
-| Core 6 内部逻辑 mark | 已实现，但只用于规则内部，等价于本 PoC 的选择结果 |
-| Linux `skb->mark` 快速路径传播 | 未实现；NPU 直发时 Linux 看不到该 packet/mark |
-| nftables 任意表达式、否定、ct mark、NAT、QoS | 未实现 |
-| 多规则 first-match、拖拽排序 | ABI v7 已实现；最多前置 8 条等价规则，首条不支持规则起回退 Linux |
-| 运行时两路 flow cache | ABI v7 已实现；512 项、256 set、32-bit LRU、选择性 epoch 失效 |
-| PPe 直接 handoff | ABI v8 已实现并默认 capability-gated；Probe 1 待新镜像实机验证 |
-| 成熟 FOE 优先于 IFC | 实机 Probe 2 失败；`PPE_FOE_FIRST_VERIFIED=0` |
-| 大规模地址列表 `in`/`not in` | ABI v7 已实现；10 个共享列表，每个最多 4,096 个规范区间、共享池总计 6,144 个 |
-| LuCI IPv4 CIDR 文件导入 | 已实现；文件位于 `/etc/npu-policy/lists`，IPv6 行忽略，畸形 IPv4 拒绝 reload |
-| 完全失败开放 | 已保留 nft route；Core/IFC 启动失败有回滚 |
-| 动态 ARP/egress 刷新 | 未完成，需要策略重载 |
-| 真实旁路由不对称转发压测 | 被设备不可达阻塞，尚未完成 |
+| PPe-first 生产控制面（`engine=ppe`） | **实机 PASS**：Linux 完成 CN 判断与首包 mark，Core 6/IFC 不参与 |
+| 大规模 CN `in`/`not in` | **实机 PASS**：4,137 个 IPv4 CIDR 在 Linux interval set 中约 4 秒加载；IPv6 忽略 |
+| 多规则、拖拽排序、最多 8 条 NPU 等价前缀 | 已实现并通过主机与 LuCI 契约测试 |
+| 精确 mark、最多 8 条策略路由、网关 IP 绑定 | **实机 PASS**：双 mark 并发注册和清理正常 |
+| 首包后软件候选与 PPe miss 仲裁 | **实机 PASS**：10 个多客户端流 10/10 绑定，0 collision、0 commit error |
+| PPe 单向 FOE、TTL 递减、IPv4 checksum、L2 重写 | **实机 PASS**：同 LAN 非对称旁路由路径由独立 wire sink 验证 |
+| 非 CN UDP/TCP 多流转发 | **实机 PASS**：UDP 10,302/10,302、TCP 5,300/5,300，零丢包/重复 |
+| CN 直连保持 Linux/conntrack 路径 | **实机 PASS**：CN 侧路由泄露 0/10，raw/mangle 均不 `notrack` |
+| FOE 生命周期、短流 GC、硬件老化、MAC 精确失效 | **实机 PASS** |
+| 动态 ARP/egress 刷新 | 部分完成：同 MAC 刷新不误清，网关 MAC 变化会清理 FOE；变化后的自动重新解析仍需 `npu-policyctl apply` |
+| 1G `lan4` 持续转发性能 | **实机 PASS**：1500B 997.9 Mbps / 82.1 kpps / 0 丢包 / ARM64 CPU 0.31% |
+| 2.5G 物理链路性能 | 未实测；当前 2.5G 数据不宣称 |
+| LuCI 地址列表、import、mangle 规则、策略路由三页 | 已实现并通过契约测试 |
+| 失败开放与干净恢复 | **实机 PASS**：stop/clear 后无 nft 表、无 policy `ip rule`、marks/bound/pending 归零 |
+| 旧 Core 6 FE IFC 精准引流 | 研究路径正反例已验证；因 PPe-first 不依赖 Core 6，未用于当前生产路径 |
+| 旧 ABI v8 Core 6 TX31 `Direct (PPe preferred)` | 代码和能力门禁已完成，仍为研究路径；`PPE_FOE_FIRST_VERIFIED=0`，生产关闭 |
+| 通用 nftables 表达式、ct mark、NAT、QoS、任意 Linux `skb->mark` 下沉 | 未实现；PPe-first 只下沉已声明规则的首包分类结果 |
+| `not in CN + 0.0.0.0/0` 保留网段排除 | 需在列表中显式加入私网、回环、链路本地、组播和保留地址；尚无自动 UI 开关 |
 
-总体看，面向单一旁路由场景的 **定向无状态分流 PoC 已开发完成并可构建**。
-PPe direct 代码路径完成，但因 Probe 1 尚未在新镜像上执行、Probe 2 已失败，
-生产能力仍按 fail-open 关闭；面向通用 nftables mangle/mark 下沉的能力仍不完整。
+面向单一旁路由、CN 直连的 **PPe-first 生产策略路径已经完成实机验收**，可用 `engine='ppe'` 启用；仓库默认仍保持关闭，清理后的实机状态为无 mark、无 bound/pending、无 nft policy 表或 policy `ip rule`，`ifc_enabled=0`、`rx17_dma=2`。
+
+剩余重点是 2.5G 物理链路实测、网关 MAC/egress 变化后的自动重新解析，以及通用 nftables 语义扩展。旧 ABI v8 Core 6 direct/IFC 路径仍作为研究能力保留，不代表当前生产数据面。
 
 ## 用户态配置
 
@@ -224,7 +227,7 @@ uci commit npu_policy
 
 ## 当前构建验证
 
-- `python3 -m unittest discover -v custom/hg5585f-ct/npu-policy/tests`：55/55 通过；在 LibreSSL/OpenWrt 容器内同样 55/55 通过。覆盖 8 条顺序规则、action 0、`not in`、跨 `/8` 区间、两路 LRU、选择性 epoch、跨 clear 单调 epoch、零共享列表、稳定 `cfg_seq` 插入、10 列表上限、无终止 netlink 字符串和大对象分配器契约。
+- `python3 -m unittest discover -v custom/hg5585f-ct/npu-policy/tests`：当前 **109/109 通过**。覆盖 PPe-first 单流/多流生命周期、mark 注册、MAC/FDB 精确失效、DSA tag/user-port 解析、8 条顺序规则、action 0、`not in`、跨 `/8` 区间、两路 LRU、选择性 epoch、跨 clear 单调 epoch、零共享列表、稳定 `cfg_seq` 插入、10 列表上限、无终止 netlink 字符串和大对象分配器契约。
 - CN fixture：5,424 行、4,137 个 IPv4 CIDR、1,287 个忽略的 IPv6 项；规范化为 2,807 个 `/8` 区间。`/16` 状态为 60,484 `none`、4,158 `all`、894 `mixed`，98.64% 的 `/16` 查询无需二分。
 - 本地 LuCI JavaScript `node --check`、shell `sh -n` 和 `git diff --check` 通过。
 - CCS 删除目标 Linux build dir 后，从全新 Linux 6.18.60 解包开始成功应用 998-92 与 998-93；最终 `vmlinux` 和 `airoha_npu_tunnel.o` 都包含 `airoha_policy_set/get/clear` 与隧道 init/deinit 符号。
