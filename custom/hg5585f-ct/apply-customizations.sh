@@ -145,6 +145,12 @@ mkdir -p package/luci-app-airoha-npu
 cp -a "$npu_clone"/. package/luci-app-airoha-npu/
 cp -a "$NPU_LUCI_OVERLAY"/. package/luci-app-airoha-npu/
 sed -i '/^LUCI_DEPENDS:=/s/$/ +npu-policy/' package/luci-app-airoha-npu/Makefile
+npu_luci_base_release=$(sed -n 's/^PKG_RELEASE:=//p' package/luci-app-airoha-npu/Makefile)
+case "$npu_luci_base_release" in
+    ''|*[!0-9]*) die "invalid luci-app-airoha-npu PKG_RELEASE: $npu_luci_base_release" ;;
+esac
+npu_luci_release=$((npu_luci_base_release + 1))
+sed -i "s/^PKG_RELEASE:=.*/PKG_RELEASE:=$npu_luci_release/" package/luci-app-airoha-npu/Makefile
 rm -rf -- "$npu_clone"
 printf "%s\n" "$NPU_COMMIT" > package/luci-app-airoha-npu/.hg5585f-source-commit
 log "installed Enceka luci-app-airoha-npu at $NPU_COMMIT"
@@ -464,6 +470,7 @@ for pkg in tailscale luci-app-tailscale-community luci-theme-vantage luci-app-va
 done
 grep -q 'LUCI_URL:=https://github.com/Enceka/luci-app-airoha-npu' package/luci-app-airoha-npu/Makefile || die "plugin replacement failed"
 grep -q '+npu-policy' package/luci-app-airoha-npu/Makefile || die 'npu-policy LuCI dependency missing'
+grep -qx "PKG_RELEASE:=$npu_luci_release" package/luci-app-airoha-npu/Makefile || die 'luci-app-airoha-npu PKG_RELEASE bump missing'
 [ -f package/luci-app-airoha-npu/htdocs/luci-static/resources/view/airoha_npu/mangle_rules.js ] || die 'NPU mangle LuCI view missing'
 [ -f "$FULLCONE_DIR/patches/011-honour-port-range-and-flags.patch" ] || die "fullconenat-nft 011 patch missing"
 [ -f "$FULLCONE_DIR/patches/012-avoid-quadratic-tuple-scans-and-lock-stalls.patch" ] || die "fullconenat-nft 012 patch missing"

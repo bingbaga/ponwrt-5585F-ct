@@ -11,7 +11,7 @@
 		}
 	},
 	"admin/network/npu_policy": {
-		"title": "NPU Policy",
+		"title": "NPU 策略",
 		"order": 55,
 		"action": {
 			"type": "firstchild"
@@ -21,7 +21,7 @@
 		}
 	},
 	"admin/network/npu_policy/address-lists": {
-		"title": "Address Lists",
+		"title": "地址列表",
 		"order": 10,
 		"action": {
 			"type": "view",
@@ -29,7 +29,7 @@
 		}
 	},
 	"admin/network/npu_policy/mangle-rules": {
-		"title": "Mangle Rules",
+		"title": "策略标记规则",
 		"order": 20,
 		"action": {
 			"type": "view",
@@ -37,7 +37,7 @@
 		}
 	},
 	"admin/network/npu_policy/policy-routes": {
-		"title": "Policy Routes",
+		"title": "策略路由",
 		"order": 30,
 		"action": {
 			"type": "view",

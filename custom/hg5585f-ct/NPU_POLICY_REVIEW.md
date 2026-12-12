@@ -227,7 +227,7 @@ uci commit npu_policy
 
 ## 当前构建验证
 
-- `python3 -m unittest discover -v custom/hg5585f-ct/npu-policy/tests`：当前 **109/109 通过**。覆盖 PPe-first 单流/多流生命周期、mark 注册、MAC/FDB 精确失效、DSA tag/user-port 解析、8 条顺序规则、action 0、`not in`、跨 `/8` 区间、两路 LRU、选择性 epoch、跨 clear 单调 epoch、零共享列表、稳定 `cfg_seq` 插入、10 列表上限、无终止 netlink 字符串和大对象分配器契约。
+- `python3 -m unittest discover -v custom/hg5585f-ct/npu-policy/tests`：当前 **112/112 通过**。覆盖 PPe-first 单流/多流生命周期、mark 注册、MAC/FDB 精确失效、DSA tag/user-port 解析、中文 LuCI 摘要/详情弹窗契约、8 条顺序规则、action 0、`not in`、跨 `/8` 区间、两路 LRU、选择性 epoch、跨 clear 单调 epoch、零共享列表、稳定 `cfg_seq` 插入、10 列表上限、无终止 netlink 字符串和大对象分配器契约。
 - CN fixture：5,424 行、4,137 个 IPv4 CIDR、1,287 个忽略的 IPv6 项；规范化为 2,807 个 `/8` 区间。`/16` 状态为 60,484 `none`、4,158 `all`、894 `mixed`，98.64% 的 `/16` 查询无需二分。
 - 本地 LuCI JavaScript `node --check`、shell `sh -n` 和 `git diff --check` 通过。
 - CCS 删除目标 Linux build dir 后，从全新 Linux 6.18.60 解包开始成功应用 998-92 与 998-93；最终 `vmlinux` 和 `airoha_npu_tunnel.o` 都包含 `airoha_policy_set/get/clear` 与隧道 init/deinit 符号。
