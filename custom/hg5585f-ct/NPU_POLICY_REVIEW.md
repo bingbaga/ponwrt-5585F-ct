@@ -1,6 +1,19 @@
-# NPU mangle-mark / stateless policy PoC review
+# NPU / PPe Policy Review
 
-## 结论
+## 生产架构结论（2026-12-12 实机验收通过）
+
+- **PPe-first 单向 FOE（`option engine 'ppe'`，补丁 `999-02-net-airoha-ppe-policy-flow.patch`）已成为生产策略分流路径**：
+  - **零 CN 列表灌入 NPU Core 6**：4,137 条 CN IPv4 CIDR 完全留在 Linux `nftables`（`flags interval; auto-merge` 命名集合，ARM64 加载 4 秒），`FE_IFC_EN=0`、`rx17_dma` 全程不动。
+  - **CN 直连零干扰**：`action='direct'` 在 `raw` 与 `mangle` 链均仅执行 `return`（不加 `notrack`），成熟直连流保持 conntrack 并享受双向 PPE flowtable 硬件卸载。
+  - **不对称同 LAN 旁路由硬件单向卸载**：仅 `action='route'` 的精确 32-bit mark（最多 8 条策略路由，注册至 `/sys/kernel/debug/ppe/policy_marks` 并绑定网关 IP）在发包路径登记预分配软件候选（上限 512 并发槽位），经 PPE1 正常 miss 仲裁绑定同五元组无 NAT 单向 `IPV4_HNAPT` FOE（支持 DSA `lan2..4` 与直连 `lan1`）。
+  - **实机数据面验收（详见 `custom/hg5585f-ct/npu-policy/evidence/ppe-first-acceptance.md`）**：10 客户端双 mark（5 UDP `0x100` + 5 TCP `0x101`）10/10 并发绑定、10,302/10,302 UDP + 5,300/5,300 TCP 零丢包转发、CN 直连 0/10 泄露；1G `lan4` 物理链路 1500B 实测 **997.9 Mbps（82.1 kpps，0 丢包，整机 ARM64 CPU 0.31%）**、64B 实测 **179.6 kpps（router 零丢包，整机 CPU 0.88%）**；日常同 MAC ARP 刷新零误清，网关 MAC 变更秒级精准清硬件表项。
+- **旧版 ABI v8 FE IFC / NPU Core 6 策略路径（`option engine 'npu'`）转为研究路径**：因 Probe 2 已证伪 `FE IFC` 先于 PPE 查表（`PPE_FOE_FIRST_VERIFIED=0`），`engine='ppe'` 激活时会强制校验 `ifc_active=0` 并拒绝与重叠 NPU 隧道 IFC 共存。
+
+---
+
+## 历史研究记录：NPU Core 6 mangle-mark / stateless policy PoC review
+
+### 旧版 Core 6 路径结论
 
 FE IFC 已通过 `192.168.199.0/24` 正例和相邻 `192.168.198.0/24` 反例验证目标 IPv4 前缀可以精准引流到独占 `QDMA0 RX17`。在这个边界成立的前提下，Core 6 可以对一个受限的无状态 IPv4 子集完成 ingress/source/destination/protocol/dport 判断、TTL 递减、L2 重写、逻辑 mark 和 TX31 直发。
 
