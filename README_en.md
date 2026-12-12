@@ -56,7 +56,7 @@ Each CI run builds **12 AN7581 PON device profiles** (`CONFIG_TARGET_MULTI_PROFI
 5. **LuCI Themes & Telemetry**:
    - Bundles MaoFan (`maofan-data`, `luci-theme-maofan`, `luci-app-maofan`) as default theme with `0755` `maofan-collector` auto-start fix, plus Vantage and Footstrap themes, `luci-app-airoha-npu`, `luci-app-hqos`, `luci-app-cpufreq`, `luci-app-diskman`, `luci-app-ttyd` (`lws 5.1` fix), HTTPS uHTTPd, `rpcd` async scan, and `patches/04` upgrade reconnect wait fix.
 6. **CI/CD**:
-   - `.github/workflows/build-zn504.yml` combines `.ccache`, `staging_dir/host*`, and `staging_dir/tool*` caching with cache-generation rollover and collects all 12 AN7581 PON profiles per build.
+   - `.github/workflows/build-zn504.yml` combines `.ccache`, `staging_dir/host*`, and `tool*` caching with cache-generation rollover and collects all 12 AN7581 PON profiles per build.
 
 ---
 
@@ -92,4 +92,4 @@ Images are generated in `bin/targets/airoha/an7581/`.
 
 ## 4. Acknowledgements
 
-- **[pbs05/ponwrt](https://github.com/pbs05/ponwrt)** · **[huladabang/luci-theme-maofan](https://github.com/huladabang/luci-theme-maofan)** · **[1018ji/build-ponwrt-daily](https://github.com/1018ji/build-ponwrt-daily)** · **[legna05](https://github.com/legna05)** · **[LeoooChen/PonWRT-TYFZA1](https://github.com/LeoooChen/PonWRT-TYFZA1)** · **[Kahen/PonWrt-CI-UBI](https://github.com/Kahen/PonWrt-CI-UBI)** · **[NNdroid](https://github.com/NNdroid)** · **[oenhu](https://github.com/oenhu)** · **[daeuniverse/honk](https://github.com/daeuniverse/honk)** · **[stackia/rtp2httpd](https://github.com/stackia/rtp2httpd)** · **[rchen14b/luci-app-airoha-npu](https://github.com/rchen14b/luci-app-airoha-npu)** · **[VizzleTF/luci-theme-footstrap](https://github.com/VizzleTF/luci-theme-footstrap)** · **[ImmortalWrt](https://github.com/immortalwrt/immortalwrt)** · **[OpenWrt](https://github.com/openwrt/openwrt)**
+- **[pbs05/ponwrt](https://github.com/pbs05/ponwrt)** · **[Enceka/ponwrt](https://github.com/Enceka/ponwrt)** ([PR #140](https://github.com/pbs05/ponwrt/pull/140)) · **[huladabang/luci-theme-maofan](https://github.com/huladabang/luci-theme-maofan)** · **[1018ji/build-ponwrt-daily](https://github.com/1018ji/build-ponwrt-daily)** · **[legna05](https://github.com/legna05)** · **[LeoooChen/PonWRT-TYFZA1](https://github.com/LeoooChen/PonWRT-TYFZA1)** · **[Kahen/PonWrt-CI-UBI](https://github.com/Kahen/PonWrt-CI-UBI)** · **[NNdroid](https://github.com/NNdroid)** · **[oenhu](https://github.com/oenhu)** · **[daeuniverse/honk](https://github.com/daeuniverse/honk)** · **[stackia/rtp2httpd](https://github.com/stackia/rtp2httpd)** · **[rchen14b/luci-app-airoha-npu](https://github.com/rchen14b/luci-app-airoha-npu)** · **[VizzleTF/luci-theme-footstrap](https://github.com/VizzleTF/luci-theme-footstrap)** · **[ImmortalWrt](https://github.com/immortalwrt/immortalwrt)** · **[OpenWrt](https://github.com/openwrt/openwrt)**
