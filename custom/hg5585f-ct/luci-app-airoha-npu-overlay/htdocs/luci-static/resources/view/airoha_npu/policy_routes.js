@@ -2,10 +2,37 @@
 'require view';
 'require form';
 'require uci';
+'require network';
 'require fs';
 'require rpc';
 
 var callStatus = rpc.declare({ object: 'luci.npu_policy', method: 'getStatus' });
+
+function deviceChoices(devices, configured_devices) {
+	var choices = { '': _('自动 / Linux 回退') };
+	var i;
+
+	for (i = 0; i < devices.length; i++) {
+		var device = devices[i];
+		var name = device && device.getName();
+
+		if (!name || choices.hasOwnProperty(name))
+			continue;
+
+		choices[name] = '%s（%s）'.format(name,
+			device.isUp() ? _('已启用') : _('未启用'));
+	}
+
+	for (i = 0; i < configured_devices.length; i++) {
+		var configured = configured_devices[i];
+
+		if (configured && !choices.hasOwnProperty(configured))
+			choices[configured] = '%s（%s）'.format(configured,
+				_('已配置，当前未检测到'));
+	}
+
+	return choices;
+}
 
 function reloadPolicy(map) {
 	var save = map.save.bind(map);
@@ -21,11 +48,26 @@ function reloadPolicy(map) {
 
 return view.extend({
 	load: function() {
-		return Promise.all([ uci.load('npu_policy'), L.resolveDefault(callStatus(), {}) ]);
+		return Promise.all([
+			uci.load('npu_policy'),
+			L.resolveDefault(callStatus(), {}),
+			L.resolveDefault(network.getDevices(), [])
+		]);
 	},
 
 	render: function(data) {
 		var status = data[1] || {};
+		var configured_devices = [];
+		var routes = uci.sections('npu_policy', 'policy_route');
+		var i;
+
+		for (i = 0; i < routes.length; i++) {
+			var configured = routes[i].device;
+
+			if (configured && configured_devices.indexOf(configured) < 0)
+				configured_devices.push(configured);
+		}
+
 		var marksInfo = status.ppe_status_available
 			? _('当前 PPe-first mark：%s（FE IFC %s；已绑定=%s，候选=%s，冲突=%s，回退=%s）')
 				.format(status.policy_active_marks || _('无'),
@@ -54,10 +96,13 @@ return view.extend({
 		o.placeholder = '192.168.99.254';
 		o.rmempty = false;
 
-		o = s.option(form.Value, 'device', _('出口设备'), _('可选：例如 br-lan。留空时只走 nftables/Linux 回退。'));
+		o = s.option(form.ListValue, 'device', _('出口设备'), _('选择报文发送到的实际网络接口；自动表示只走 Linux 回退。'));
 		o.modalonly = true;
-		o.datatype = 'network';
-		o.placeholder = 'br-lan';
+		o.rmempty = true;
+		var choices = deviceChoices(data[2], configured_devices);
+		Object.keys(choices).forEach(function(name) {
+			o.value(name, choices[name]);
+		});
 
 		o = s.option(form.Value, 'mark', _('防火墙 mark'), _('非零的 32 位十六进制 mark；每条策略路由必须唯一。'));
 		o.modalonly = true;

@@ -126,11 +126,35 @@ class LuCiPolicyContractTest(unittest.TestCase):
                 rf"form\.\w+, '{option_name}'[\s\S]{{0,700}}modalonly = true",
             )
 
-        for option_name in ("gateway", "device", "mark", "table"):
+        for option_name in ("gateway", "mark", "table"):
             self.assertRegex(
                 routes,
                 rf"form\.Value, '{option_name}'[\s\S]{{0,500}}modalonly = true",
             )
+
+    def test_policy_device_is_selected_from_detected_network_devices(self):
+        routes = (
+            OVERLAY
+            / "htdocs/luci-static/resources/view/airoha_npu/policy_routes.js"
+        ).read_text()
+        self.assertIn("'require network'", routes)
+        self.assertIn(
+            "L.resolveDefault(network.getDevices(), [])", routes
+        )
+        self.assertIn("function deviceChoices(devices, configured_devices)", routes)
+        self.assertIn("form.ListValue, 'device'", routes)
+        self.assertNotIn("form.Value, 'device'", routes)
+        self.assertIn("device.getName()", routes)
+        self.assertIn("device.isUp()", routes)
+        self.assertIn("_('已启用')", routes)
+        self.assertIn("_('未启用')", routes)
+        self.assertIn("_('已配置，当前未检测到')", routes)
+        self.assertIn("var choices = deviceChoices(data[2], configured_devices)", routes)
+        self.assertNotIn("Object.assign(o.value", routes)
+        self.assertRegex(
+            routes,
+            r"Object\.keys\(choices\)\.forEach[\s\S]{0,180}o\.value\(name, choices\[name\]\)",
+        )
 
     def test_chinese_engine_and_ttl_guidance(self):
         views = OVERLAY / "htdocs/luci-static/resources/view/airoha_npu"
@@ -197,10 +221,10 @@ class LuCiPolicyContractTest(unittest.TestCase):
     def test_custom_luci_changes_bump_package_release(self):
         script = (ROOT / "apply-customizations.sh").read_text()
         self.assertIn(
-            "sed -i 's/^PKG_VERSION:=.*/PKG_VERSION:=1.5.2/'",
+            "sed -i 's/^PKG_VERSION:=.*/PKG_VERSION:=1.5.3/'",
             script,
         )
-        self.assertIn("grep -qx 'PKG_VERSION:=1.5.2'", script)
+        self.assertIn("grep -qx 'PKG_VERSION:=1.5.3'", script)
         self.assertIn(
             "npu_luci_base_release=$(sed -n 's/^PKG_RELEASE:=//p'",
             script,
