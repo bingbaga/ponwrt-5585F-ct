@@ -175,6 +175,11 @@ class LuCiPolicyContractTest(unittest.TestCase):
     def test_custom_luci_changes_bump_package_release(self):
         script = (ROOT / "apply-customizations.sh").read_text()
         self.assertIn(
+            "sed -i 's/^PKG_VERSION:=.*/PKG_VERSION:=1.5.0/'",
+            script,
+        )
+        self.assertIn("grep -qx 'PKG_VERSION:=1.5.0'", script)
+        self.assertIn(
             "npu_luci_base_release=$(sed -n 's/^PKG_RELEASE:=//p'",
             script,
         )
