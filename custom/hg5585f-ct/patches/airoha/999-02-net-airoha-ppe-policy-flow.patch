@@ -23,7 +23,7 @@ policy entries deterministically and always fail open to Linux.
  	FLOW_TYPE_L2,
  	FLOW_TYPE_L2_SUBFLOW,
  };
-@@ -779,6 +780,70 @@
+@@ -779,6 +780,74 @@
  	u64 foe_packets;
  };
  
@@ -40,8 +40,12 @@ policy entries deterministically and always fail open to Linux.
 +	struct list_head pool_node;
 +	u32 generation;
 +	u32 mark;
++	__be32 gw_ip;
++	int egress_ifindex;
++	int conduit_ifindex;
 +	unsigned long created;
 +	unsigned long last_seen;
++	u8 gw_mac[ETH_ALEN];
 +	u8 state;
 +	/* Must be last: embeds airoha_flow_table_entry with trailing flex array. */
 +	struct airoha_flow_table_entry entry;
@@ -94,7 +98,7 @@ policy entries deterministically and always fail open to Linux.
  struct airoha_ppe {
  	struct airoha_ppe_dev dev;
  	struct airoha_eth *eth;
-@@ -797,6 +862,7 @@
+@@ -797,6 +866,7 @@
  
  	struct dentry *debugfs_dir;
  	struct airoha_ppe_policy_probe policy_probe;
@@ -102,7 +106,7 @@ policy entries deterministically and always fail open to Linux.
  	bool hw_initialized;
  };
  
-@@ -922,6 +988,16 @@
+@@ -922,6 +992,16 @@
  				 struct net_device *conduit, unsigned int dsa_tag);
  void airoha_ppe_policy_probe_status(struct airoha_ppe *ppe,
  				   struct airoha_ppe_policy_probe_status *status);
@@ -199,7 +203,7 @@ policy entries deterministically and always fail open to Linux.
  		if (!airoha_ppe_foe_compare_entry(e, hwe)) {
  			if (e == probe_candidate) {
  				spin_lock(&ppe->policy_probe.lock);
-@@ -1697,6 +1754,546 @@
+@@ -1697,6 +1754,624 @@
  	status->foe_packets = stats.packets;
  }
  
@@ -432,6 +436,12 @@ policy entries deterministically and always fail open to Linux.
 +{
 +	struct airoha_ppe *ppe = container_of(nb, struct airoha_ppe,
 +					      policy_flow.netdev_nb);
++	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
++	struct airoha_ppe_policy_slot *slot;
++	bool invalidate = false;
++
++	if (!dev || !READ_ONCE(ppe->policy_flow.active_count))
++		return NOTIFY_DONE;
 +
 +	switch (event) {
 +	case NETDEV_DOWN:
@@ -439,11 +449,23 @@ policy entries deterministically and always fail open to Linux.
 +	case NETDEV_UNREGISTER:
 +	case NETDEV_CHANGEADDR:
 +	case NETDEV_CHANGEUPPER:
-+		airoha_ppe_policy_schedule_flush(ppe);
++		spin_lock_bh(&ppe->policy_flow.lock);
++		list_for_each_entry(slot, &ppe->policy_flow.active_list,
++				    pool_node) {
++			if (dev->ifindex == slot->egress_ifindex ||
++			    dev->ifindex == slot->conduit_ifindex ||
++			    netif_is_bridge_master(dev)) {
++				invalidate = true;
++				break;
++			}
++		}
++		spin_unlock_bh(&ppe->policy_flow.lock);
 +		break;
 +	default:
 +		break;
 +	}
++	if (invalidate)
++		airoha_ppe_policy_schedule_flush(ppe);
 +	return NOTIFY_DONE;
 +}
 +
@@ -452,10 +474,32 @@ policy entries deterministically and always fail open to Linux.
 +{
 +	struct airoha_ppe *ppe = container_of(nb, struct airoha_ppe,
 +					      policy_flow.netevent_nb);
++	struct airoha_ppe_policy_slot *slot;
 +	struct neighbour *n = ptr;
++	u8 ha[ALIGN(MAX_ADDR_LEN, sizeof(unsigned long))];
++	bool invalidate = false;
++	__be32 ip;
 +
-+	if (event == NETEVENT_NEIGH_UPDATE && n && n->tbl &&
-+	    n->tbl->family == AF_INET)
++	if (event != NETEVENT_NEIGH_UPDATE || !n || !n->tbl ||
++	    n->tbl->family != AF_INET ||
++	    !READ_ONCE(ppe->policy_flow.active_count))
++		return NOTIFY_DONE;
++
++	ip = *(__be32 *)n->primary_key;
++	neigh_ha_snapshot(ha, n, n->dev);
++
++	spin_lock_bh(&ppe->policy_flow.lock);
++	list_for_each_entry(slot, &ppe->policy_flow.active_list, pool_node) {
++		if (slot->gw_ip && slot->gw_ip != ip)
++			continue;
++		if (!(n->nud_state & NUD_VALID) ||
++		    !ether_addr_equal(slot->gw_mac, ha)) {
++			invalidate = true;
++			break;
++		}
++	}
++	spin_unlock_bh(&ppe->policy_flow.lock);
++	if (invalidate)
 +		airoha_ppe_policy_schedule_flush(ppe);
 +
 +	return NOTIFY_DONE;
@@ -467,17 +511,47 @@ policy entries deterministically and always fail open to Linux.
 +{
 +	struct airoha_ppe *ppe = container_of(nb, struct airoha_ppe,
 +					      policy_flow.switchdev_nb);
++	struct switchdev_notifier_fdb_info *fdb_info = ptr;
++	struct net_device *dev = switchdev_notifier_info_to_dev(ptr);
++	struct airoha_ppe_policy_slot *slot;
++	bool invalidate = false;
++
++	if (!READ_ONCE(ppe->policy_flow.active_count) || !fdb_info ||
++	    !fdb_info->addr)
++		return NOTIFY_DONE;
 +
 +	switch (event) {
-+	case SWITCHDEV_FDB_ADD_TO_DEVICE:
 +	case SWITCHDEV_FDB_DEL_TO_DEVICE:
-+	case SWITCHDEV_FDB_ADD_TO_BRIDGE:
 +	case SWITCHDEV_FDB_DEL_TO_BRIDGE:
-+		airoha_ppe_policy_schedule_flush(ppe);
++		spin_lock_bh(&ppe->policy_flow.lock);
++		list_for_each_entry(slot, &ppe->policy_flow.active_list,
++				    pool_node) {
++			if (ether_addr_equal(slot->gw_mac, fdb_info->addr)) {
++				invalidate = true;
++				break;
++			}
++		}
++		spin_unlock_bh(&ppe->policy_flow.lock);
++		break;
++	case SWITCHDEV_FDB_ADD_TO_DEVICE:
++	case SWITCHDEV_FDB_ADD_TO_BRIDGE:
++		spin_lock_bh(&ppe->policy_flow.lock);
++		list_for_each_entry(slot, &ppe->policy_flow.active_list,
++				    pool_node) {
++			if (ether_addr_equal(slot->gw_mac, fdb_info->addr) &&
++			    dev && dev->ifindex != slot->egress_ifindex) {
++				invalidate = true;
++				break;
++			}
++		}
++		spin_unlock_bh(&ppe->policy_flow.lock);
 +		break;
 +	default:
 +		break;
 +	}
++	if (invalidate)
++		airoha_ppe_policy_schedule_flush(ppe);
++
 +	return NOTIFY_DONE;
 +}
 +#endif
@@ -577,6 +651,8 @@ policy entries deterministically and always fail open to Linux.
 +		struct udphdr udp;
 +	} transport_buf, *transport;
 +	u32 l4_off, l4_len, sw_hash, gen;
++	struct rtable *rt;
++	__be32 gw_ip;
 +	unsigned int dsa_port;
 +	bool allowed;
 +	int err;
@@ -645,6 +721,8 @@ policy entries deterministically and always fail open to Linux.
 +	}
 +	data.v4.src_addr = iph->saddr;
 +	data.v4.dst_addr = iph->daddr;
++	rt = skb_rtable(skb);
++	gw_ip = rt ? rt_nexthop(rt, iph->daddr) : 0;
 +
 +	memset(&foe_data, 0, sizeof(foe_data));
 +	err = airoha_ppe_foe_entry_prepare(eth, &foe_data, egress,
@@ -698,6 +776,10 @@ policy entries deterministically and always fail open to Linux.
 +	memcpy(&slot->entry.data, &foe_data, sizeof(foe_data));
 +	slot->generation = gen;
 +	slot->mark = skb->mark;
++	slot->gw_ip = gw_ip;
++	slot->egress_ifindex = egress->ifindex;
++	slot->conduit_ifindex = conduit->ifindex;
++	memcpy(slot->gw_mac, eth_hdr->h_dest, ETH_ALEN);
 +	slot->created = jiffies;
 +	slot->last_seen = jiffies;
 +	slot->state = AIROHA_PPE_POLICY_PENDING;
@@ -746,7 +828,7 @@ policy entries deterministically and always fail open to Linux.
  static int airoha_ppe_get_entry_idle_time(struct airoha_ppe *ppe, u32 ib1)
  {
  	u32 state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, ib1);
-@@ -2716,6 +3313,7 @@
+@@ -2716,6 +3391,7 @@
  	if (err)
  		goto error_flow_table_destroy;
  
@@ -754,7 +836,7 @@ policy entries deterministically and always fail open to Linux.
  	err = airoha_ppe_debugfs_init(ppe);
  	if (err)
  		goto error_l2_flow_table_destroy;
-@@ -2723,6 +3321,7 @@
+@@ -2723,6 +3399,7 @@
  	return 0;
  
  error_l2_flow_table_destroy:
@@ -762,7 +844,7 @@ policy entries deterministically and always fail open to Linux.
  	rhashtable_destroy(&ppe->l2_flows);
  error_flow_table_destroy:
  	rhashtable_destroy(&eth->flow_table);
-@@ -2737,6 +3336,7 @@
+@@ -2737,6 +3414,7 @@
  	bool was_initialized;
  
  	airoha_ppe_policy_probe_clear(ppe);
