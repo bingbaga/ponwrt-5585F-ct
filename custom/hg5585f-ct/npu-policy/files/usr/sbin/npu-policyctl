@@ -655,7 +655,7 @@ register_ppe_policy_marks() {
 	while read -r priority mark table gateway device rest; do
 		[ -n "$mark" ] || continue
 		hex_mark=$(printf '%x' "$mark")
-		if ! printf 'add %s\n' "$hex_mark" > "$PPE_MARKS_FILE"; then
+		if ! printf 'add %s %s\n' "$hex_mark" "$gateway" > "$PPE_MARKS_FILE"; then
 			echo "npu-policy: failed to register PPe policy mark 0x$hex_mark; nftables policy remains active" >&2
 			ppe_flush >/dev/null 2>&1 || true
 			return 1

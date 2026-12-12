@@ -23,7 +23,7 @@ policy entries deterministically and always fail open to Linux.
  	FLOW_TYPE_L2,
  	FLOW_TYPE_L2_SUBFLOW,
  };
-@@ -779,6 +780,74 @@
+@@ -779,6 +780,79 @@
  	u64 foe_packets;
  };
  
@@ -51,10 +51,15 @@ policy entries deterministically and always fail open to Linux.
 +	struct airoha_flow_table_entry entry;
 +};
 +
++struct airoha_ppe_policy_mark_entry {
++	u32 mark;
++	__be32 gw_ip;
++};
++
 +struct airoha_ppe_policy_flow {
 +	spinlock_t lock;
 +	atomic_t generation;
-+	u32 marks[AIROHA_PPE_POLICY_MAX_MARKS];
++	struct airoha_ppe_policy_mark_entry marks[AIROHA_PPE_POLICY_MAX_MARKS];
 +	unsigned int mark_count;
 +	struct airoha_ppe_policy_slot *slots;
 +	struct list_head free_list;
@@ -98,7 +103,7 @@ policy entries deterministically and always fail open to Linux.
  struct airoha_ppe {
  	struct airoha_ppe_dev dev;
  	struct airoha_eth *eth;
-@@ -797,6 +866,7 @@
+@@ -797,6 +871,7 @@
  
  	struct dentry *debugfs_dir;
  	struct airoha_ppe_policy_probe policy_probe;
@@ -106,12 +111,13 @@ policy entries deterministically and always fail open to Linux.
  	bool hw_initialized;
  };
  
-@@ -922,6 +992,16 @@
+@@ -922,6 +997,17 @@
  				 struct net_device *conduit, unsigned int dsa_tag);
  void airoha_ppe_policy_probe_status(struct airoha_ppe *ppe,
  				   struct airoha_ppe_policy_probe_status *status);
 +bool airoha_ppe_policy_mark_allowed(struct airoha_ppe *ppe, u32 mark);
-+int airoha_ppe_policy_flow_add_mark(struct airoha_ppe *ppe, u32 mark);
++int airoha_ppe_policy_flow_add_mark(struct airoha_ppe *ppe, u32 mark,
++				    __be32 gw_ip);
 +void airoha_ppe_policy_flow_flush(struct airoha_ppe *ppe);
 +void airoha_ppe_policy_flow_clear(struct airoha_ppe *ppe);
 +int airoha_ppe_policy_candidate_xmit(struct airoha_eth *eth,
@@ -203,24 +209,27 @@ policy entries deterministically and always fail open to Linux.
  		if (!airoha_ppe_foe_compare_entry(e, hwe)) {
  			if (e == probe_candidate) {
  				spin_lock(&ppe->policy_probe.lock);
-@@ -1697,6 +1754,624 @@
+@@ -1697,6 +1754,639 @@
  	status->foe_packets = stats.packets;
  }
  
 +#define AIROHA_PPE_POLICY_GC_INTERVAL		(5 * HZ)
 +#define AIROHA_PPE_POLICY_CANDIDATE_TIMEOUT	(10 * HZ)
 +
-+static bool airoha_ppe_policy_mark_allowed_locked(struct airoha_ppe *ppe,
-+						  u32 mark)
++static bool airoha_ppe_policy_mark_lookup_locked(struct airoha_ppe *ppe,
++						 u32 mark, __be32 *gw_ip)
 +{
 +	unsigned int i;
 +
 +	if (!mark)
 +		return false;
 +	for (i = 0; i < ppe->policy_flow.mark_count; i++) {
-+		if (ppe->policy_flow.marks[i] == mark)
++		if (ppe->policy_flow.marks[i].mark == mark) {
++			if (gw_ip)
++				*gw_ip = ppe->policy_flow.marks[i].gw_ip;
 +			return true;
-+		if (ppe->policy_flow.marks[i] > mark)
++		}
++		if (ppe->policy_flow.marks[i].mark > mark)
 +			break;
 +	}
 +	return false;
@@ -234,7 +243,7 @@ policy entries deterministically and always fail open to Linux.
 +		return false;
 +
 +	spin_lock_bh(&ppe->policy_flow.lock);
-+	allowed = airoha_ppe_policy_mark_allowed_locked(ppe, mark);
++	allowed = airoha_ppe_policy_mark_lookup_locked(ppe, mark, NULL);
 +	spin_unlock_bh(&ppe->policy_flow.lock);
 +
 +	return allowed;
@@ -325,7 +334,8 @@ policy entries deterministically and always fail open to Linux.
 +	cancel_delayed_work(&ppe->policy_flow.gc_work);
 +}
 +
-+int airoha_ppe_policy_flow_add_mark(struct airoha_ppe *ppe, u32 mark)
++int airoha_ppe_policy_flow_add_mark(struct airoha_ppe *ppe, u32 mark,
++				    __be32 gw_ip)
 +{
 +	unsigned int i, pos;
 +	int err = 0;
@@ -344,7 +354,7 @@ policy entries deterministically and always fail open to Linux.
 +
 +	spin_lock_bh(&ppe->policy_flow.lock);
 +	for (i = 0; i < ppe->policy_flow.mark_count; i++) {
-+		if (ppe->policy_flow.marks[i] == mark) {
++		if (ppe->policy_flow.marks[i].mark == mark) {
 +			spin_unlock_bh(&ppe->policy_flow.lock);
 +			return -EEXIST;
 +		}
@@ -354,11 +364,12 @@ policy entries deterministically and always fail open to Linux.
 +		return -ENOSPC;
 +	}
 +	pos = ppe->policy_flow.mark_count;
-+	while (pos > 0 && ppe->policy_flow.marks[pos - 1] > mark) {
++	while (pos > 0 && ppe->policy_flow.marks[pos - 1].mark > mark) {
 +		ppe->policy_flow.marks[pos] = ppe->policy_flow.marks[pos - 1];
 +		pos--;
 +	}
-+	ppe->policy_flow.marks[pos] = mark;
++	ppe->policy_flow.marks[pos].mark = mark;
++	ppe->policy_flow.marks[pos].gw_ip = gw_ip;
 +	ppe->policy_flow.mark_count++;
 +	spin_unlock_bh(&ppe->policy_flow.lock);
 +
@@ -490,12 +501,20 @@ policy entries deterministically and always fail open to Linux.
 +
 +	spin_lock_bh(&ppe->policy_flow.lock);
 +	list_for_each_entry(slot, &ppe->policy_flow.active_list, pool_node) {
-+		if (slot->gw_ip && slot->gw_ip != ip)
-+			continue;
-+		if (!(n->nud_state & NUD_VALID) ||
-+		    !ether_addr_equal(slot->gw_mac, ha)) {
-+			invalidate = true;
-+			break;
++		if (slot->gw_ip) {
++			if (slot->gw_ip != ip)
++				continue;
++			if (!(n->nud_state & NUD_VALID) ||
++			    !ether_addr_equal(slot->gw_mac, ha)) {
++				invalidate = true;
++				break;
++			}
++		} else {
++			if (!(n->nud_state & NUD_VALID) &&
++			    ether_addr_equal(slot->gw_mac, ha)) {
++				invalidate = true;
++				break;
++			}
 +		}
 +	}
 +	spin_unlock_bh(&ppe->policy_flow.lock);
@@ -539,7 +558,8 @@ policy entries deterministically and always fail open to Linux.
 +		list_for_each_entry(slot, &ppe->policy_flow.active_list,
 +				    pool_node) {
 +			if (ether_addr_equal(slot->gw_mac, fdb_info->addr) &&
-+			    dev && dev->ifindex != slot->egress_ifindex) {
++			    dev && !netif_is_bridge_master(dev) &&
++			    dev->ifindex != slot->egress_ifindex) {
 +				invalidate = true;
 +				break;
 +			}
@@ -652,7 +672,7 @@ policy entries deterministically and always fail open to Linux.
 +	} transport_buf, *transport;
 +	u32 l4_off, l4_len, sw_hash, gen;
 +	struct rtable *rt;
-+	__be32 gw_ip;
++	__be32 gw_ip = 0, mark_gw_ip = 0;
 +	unsigned int dsa_port;
 +	bool allowed;
 +	int err;
@@ -664,7 +684,8 @@ policy entries deterministically and always fail open to Linux.
 +		return 0;
 +
 +	spin_lock_bh(&ppe->policy_flow.lock);
-+	allowed = airoha_ppe_policy_mark_allowed_locked(ppe, skb->mark);
++	allowed = airoha_ppe_policy_mark_lookup_locked(ppe, skb->mark,
++						       &mark_gw_ip);
 +	gen = (u32)atomic_read(&ppe->policy_flow.generation);
 +	spin_unlock_bh(&ppe->policy_flow.lock);
 +	if (!allowed)
@@ -722,7 +743,7 @@ policy entries deterministically and always fail open to Linux.
 +	data.v4.src_addr = iph->saddr;
 +	data.v4.dst_addr = iph->daddr;
 +	rt = skb_rtable(skb);
-+	gw_ip = rt ? rt_nexthop(rt, iph->daddr) : 0;
++	gw_ip = mark_gw_ip ? mark_gw_ip : (rt ? rt_nexthop(rt, iph->daddr) : 0);
 +
 +	memset(&foe_data, 0, sizeof(foe_data));
 +	err = airoha_ppe_foe_entry_prepare(eth, &foe_data, egress,
@@ -744,7 +765,7 @@ policy entries deterministically and always fail open to Linux.
 +	spin_lock_bh(&ppe_lock);
 +	spin_lock(&ppe->policy_flow.lock);
 +	if ((u32)atomic_read(&ppe->policy_flow.generation) != gen ||
-+	    !airoha_ppe_policy_mark_allowed_locked(ppe, skb->mark)) {
++	    !airoha_ppe_policy_mark_lookup_locked(ppe, skb->mark, NULL)) {
 +		ppe->policy_flow.stale++;
 +		goto unlock_out;
 +	}
@@ -828,7 +849,7 @@ policy entries deterministically and always fail open to Linux.
  static int airoha_ppe_get_entry_idle_time(struct airoha_ppe *ppe, u32 ib1)
  {
  	u32 state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, ib1);
-@@ -2716,6 +3391,7 @@
+@@ -2716,6 +3406,7 @@
  	if (err)
  		goto error_flow_table_destroy;
  
@@ -836,7 +857,7 @@ policy entries deterministically and always fail open to Linux.
  	err = airoha_ppe_debugfs_init(ppe);
  	if (err)
  		goto error_l2_flow_table_destroy;
-@@ -2723,6 +3399,7 @@
+@@ -2723,6 +3414,7 @@
  	return 0;
  
  error_l2_flow_table_destroy:
@@ -844,7 +865,7 @@ policy entries deterministically and always fail open to Linux.
  	rhashtable_destroy(&ppe->l2_flows);
  error_flow_table_destroy:
  	rhashtable_destroy(&eth->flow_table);
-@@ -2737,6 +3414,7 @@
+@@ -2737,6 +3429,7 @@
  	bool was_initialized;
  
  	airoha_ppe_policy_probe_clear(ppe);
@@ -870,14 +891,14 @@ policy entries deterministically and always fail open to Linux.
  		       FIELD_PREP(QDMA_ETH_TXMSG_QUEUE_MASK,
 --- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
-@@ -375,6 +375,112 @@
+@@ -375,6 +375,120 @@
  	.write = airoha_ppe_policy_probe_write,
  };
  
 +static int airoha_ppe_policy_marks_show(struct seq_file *m, void *private)
 +{
 +	struct airoha_ppe *ppe = m->private;
-+	u32 marks[AIROHA_PPE_POLICY_MAX_MARKS];
++	struct airoha_ppe_policy_mark_entry marks[AIROHA_PPE_POLICY_MAX_MARKS];
 +	unsigned int i, count;
 +	u32 gen;
 +
@@ -889,7 +910,7 @@ policy entries deterministically and always fail open to Linux.
 +
 +	seq_printf(m, "generation=%u marks=%u", gen, count);
 +	for (i = 0; i < count; i++)
-+		seq_printf(m, " 0x%x", marks[i]);
++		seq_printf(m, " 0x%x", marks[i].mark);
 +	seq_putc(m, '\n');
 +	return 0;
 +}
@@ -906,8 +927,10 @@ policy entries deterministically and always fail open to Linux.
 +	struct seq_file *m = file->private_data;
 +	struct airoha_ppe *ppe = m->private;
 +	char text[64];
++	unsigned int a, b, c, d;
++	__be32 gw_ip = 0;
 +	u32 mark;
-+	int err;
++	int n, err;
 +
 +	if (!count || count >= sizeof(text))
 +		return -EINVAL;
@@ -926,9 +949,15 @@ policy entries deterministically and always fail open to Linux.
 +	}
 +	if (!strcmp(text, "show"))
 +		return count;
-+	if (sscanf(text, "add %x", &mark) != 1)
++	n = sscanf(text, "add %x %u.%u.%u.%u", &mark, &a, &b, &c, &d);
++	if (n == 5) {
++		if (a > 255 || b > 255 || c > 255 || d > 255)
++			return -EINVAL;
++		gw_ip = htonl((a << 24) | (b << 16) | (c << 8) | d);
++	} else if (n != 1) {
 +		return -EINVAL;
-+	err = airoha_ppe_policy_flow_add_mark(ppe, mark);
++	}
++	err = airoha_ppe_policy_flow_add_mark(ppe, mark, gw_ip);
 +	return err ? err : count;
 +}
 +
@@ -983,7 +1012,7 @@ policy entries deterministically and always fail open to Linux.
  int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
  {
  	ppe->debugfs_dir = debugfs_create_dir("ppe", NULL);
-@@ -388,6 +494,10 @@
+@@ -388,6 +502,10 @@
  			    &airoha_ppe_debugfs_foe_bind_fops);
  	debugfs_create_file("policy_probe", 0600, ppe->debugfs_dir, ppe,
  			    &airoha_ppe_policy_probe_fops);

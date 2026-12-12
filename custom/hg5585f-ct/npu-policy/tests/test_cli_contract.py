@@ -474,7 +474,7 @@ class OrderedPolicyCliTest(CliContractTest):
         self.assertNotIn("meta mark set", first_mangle)
         second_mangle = mangle_section.split("# Second rule")[1]
         self.assertIn("meta mark set 0x100 return", second_mangle)
-        self.assertEqual(self.ppe_marks.read_text().strip(), "add 100")
+        self.assertEqual(self.ppe_marks.read_text().strip(), "add 100 192.168.99.254")
 
     def test_default_engine_is_ppe_with_large_cn_named_set(self):
         self._set_ordered_config(first_action="direct", engine=None)
