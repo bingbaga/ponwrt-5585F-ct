@@ -20,8 +20,8 @@ or the egress action for a side-router on the same bridge as the client.
 - A kprobe on `airoha_ppe_policy_probe_xmit` reported the egress as `eth0`,
   the internal GDM1/switch conduit.
 - A kprobe on `airoha_dev_xmit` distinguished CPU transmission from PPe hits.
-- `devmem` was used only on the selected PPE1 SRAM entry and, in one later
-  experiment, on GDM2 loopback registers.
+- `devmem` was used on the selected PPE1 SRAM entry and, during an unsafe later
+  experiment, on the wrong FE global register described below.
 
 The armed HNAPT entry was:
 
@@ -91,8 +91,24 @@ restore timer:
 
 ## Recovery note
 
-During an early loopback experiment, an unsafe ad-hoc write targeted
-`REG_FE_DMA_GLO_CFG` (`0x1fb50000`) instead of the intended isolated GDM2
-registers. Management connectivity was lost. The change was not written to
-UCI or flash; a power cycle is required to rerun hardware initialization. Do
-not retry these register writes without a pre-saved backup and timed restore.
+During an early loopback experiment, the intended port-enable registers were:
+
+```text
+REG_FE_VIP_PORT_EN = 0x1fb50000 + 0x01f0 = 0x1fb501f0
+REG_FE_IFC_PORT_EN = 0x1fb50000 + 0x01f4 = 0x1fb501f4
+```
+
+The executed command instead wrote `0xFFFFFF0A` to
+`REG_FE_DMA_GLO_CFG = 0x1fb50000`. The old value was not captured, the address
+was not derived through the symbolic register macro, and the command was not
+run in a transaction with automatic GDM/FE-state restoration. The remaining
+ad-hoc expression `0x1fb50000+0x24` was invalid, but the earlier global-FE write
+had already removed management connectivity. The MMIO write was volatile and
+did not change UCI or flash, but that did not make it recoverable because the
+normal restore path depended on the network it had broken.
+
+This incident is the reason for the mandatory
+`custom/hg5585f-ct/LIVE_DEVICE_SAFETY.md` gate: no live absolute-address
+register write is allowed, one hardware variable changes per test, recovery
+must be independent of the damaged path, and an operation whose only recovery
+is manual power removal is prohibited.
