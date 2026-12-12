@@ -4,6 +4,10 @@ kv_from_text() {
 	printf '%s\n' "$1" | tr ' \t' '\n\n' | sed -n "s/^$2=//p" | head -n 1
 }
 
+json_escape() {
+	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\r//g' | tr '\n' ' '
+}
+
 status_value() {
 	kv_from_text "$NPU_STATUS_TEXT" "$1"
 }
@@ -17,7 +21,7 @@ ppe_value() {
 }
 
 get_status() {
-	local enabled engine rule_count npu_rule_count action_count list_count npu_enabled
+	local enabled engine rule_count enabled_rule_count npu_rule_count action_count list_count npu_enabled
 	local rx tx fallback range_count flow_hits flow_misses flow_evictions flow_stale
 	local ppe_ready ppe_inject_verified ppe_foe_first_verified ppe_direct_ok
 	local ppe_direct_unavailable ppe_direct_tx_timeout linux_direct_fallback
@@ -25,17 +29,31 @@ get_status() {
 	local ppe_status_available ifc_enabled policy_generation policy_marks policy_active_marks
 	local policy_candidates policy_bound policy_pending policy_commit_errors
 	local policy_removed policy_collisions policy_stale policy_fallback policy_flushes
-	local ppe_policy_active ppe_status_file ppe_marks_file tunnel_status_file
+	local ppe_policy_active nft_active last_error
+	local ppe_status_file ppe_marks_file tunnel_status_file state_dir
 
 	ppe_status_file=${NPU_PPE_STATUS_FILE:-/sys/kernel/debug/ppe/policy_status}
 	ppe_marks_file=${NPU_PPE_MARKS_FILE:-/sys/kernel/debug/ppe/policy_marks}
 	tunnel_status_file=${NPU_TUNNEL_STATUS_FILE:-/sys/kernel/debug/airoha_npu_tunnel/status}
+	state_dir=${NPU_POLICY_STATE:-/var/run/npu-policy}
 
 	enabled=$(uci -q get npu_policy.settings.enabled 2>/dev/null || true)
 	[ -n "$enabled" ] || enabled=$(uci -q get npu_policy.main.enabled 2>/dev/null || echo 0)
 	engine=$(uci -q get npu_policy.settings.engine 2>/dev/null || true)
 	[ -n "$engine" ] || engine=ppe
 	rule_count=$(uci -q show npu_policy 2>/dev/null | awk -F= '$2 == "rule" { count++ } END { print count + 0 }')
+	enabled_rule_count=$(uci -q show npu_policy 2>/dev/null | awk -F= '
+		$2 == "rule" { sid = $1; sub(/^npu_policy\./, "", sid); rules[sid] = 1 }
+		index($1, ".enabled") && $1 ~ /^npu_policy\.[^.]+\.enabled$/ {
+			sid = $1; sub(/^npu_policy\./, "", sid); sub(/\.enabled$/, "", sid)
+			v = $2; gsub(/'"'"'/, "", v); en[sid] = v
+		}
+		END {
+			for (sid in rules) {
+				if (!(sid in en) || en[sid] != "0") count++
+			}
+			print count + 0
+		}')
 
 	NPU_STATUS_TEXT=$(/usr/sbin/npu-policyctl status 2>/dev/null || true)
 	NPU_DEBUG_TEXT=$(cat "$tunnel_status_file" 2>/dev/null || true)
@@ -48,6 +66,16 @@ get_status() {
 	policy_active_marks=''
 	if [ -r "$ppe_marks_file" ]; then
 		policy_active_marks=$(awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^0x[0-9a-fA-F]+$/) { if (out != "") out = out " "; out = out $i } } END { print out }' "$ppe_marks_file" 2>/dev/null || true)
+	fi
+
+	nft_active=0
+	if command -v nft >/dev/null 2>&1 && nft list table inet npu_policy >/dev/null 2>&1; then
+		nft_active=1
+	fi
+
+	last_error=''
+	if [ -r "$state_dir/last_error" ]; then
+		last_error=$(json_escape "$(cat "$state_dir/last_error" 2>/dev/null || true)")
 	fi
 
 	npu_enabled=0
@@ -102,15 +130,15 @@ get_status() {
 		index($1, ".action=") { sid = $1; sub(/^npu_policy\./, "", sid); sub(/\.action$/, "", sid); action[sid] = $2 }
 		END { for (sid in rules) { gsub(/'"'"'/, "", action[sid]); if (action[sid] == "linux") count++ } print count + 0 }')
 	fallback=$enabled
-	printf '{"enabled":%s,"engine":"%s","fallback":%s,"ppe_status_available":%s,"ppe_policy_active":%s,"ifc_enabled":%s,"policy_generation":%s,"policy_marks":%s,"policy_active_marks":"%s","policy_candidates":%s,"policy_bound":%s,"policy_pending":%s,"policy_commit_errors":%s,"policy_removed":%s,"policy_collisions":%s,"policy_stale":%s,"policy_fallback":%s,"policy_flushes":%s,"npu_enabled":%s,"rule_count":%s,"npu_rule_count":%s,"action_count":%s,"list_count":%s,"ranges":%s,"flow_hits":%s,"flow_misses":%s,"flow_evictions":%s,"flow_stale":%s,"ppe_ready":%s,"ppe_inject_verified":%s,"ppe_foe_first_verified":%s,"ppe_direct_ok":%s,"ppe_direct_unavailable":%s,"ppe_direct_tx_timeout":%s,"linux_direct_fallback":%s,"direct_ppe_rule_count":%s,"direct_linux_rule_count":%s,"mark":"%s","rx_packets":%s,"tx_packets":%s}\n' \
-		"${enabled:-0}" "$engine" "${fallback:-0}" \
+	printf '{"enabled":%s,"engine":"%s","fallback":%s,"nft_active":%s,"last_error":"%s","ppe_status_available":%s,"ppe_policy_active":%s,"ifc_enabled":%s,"policy_generation":%s,"policy_marks":%s,"policy_active_marks":"%s","policy_candidates":%s,"policy_bound":%s,"policy_pending":%s,"policy_commit_errors":%s,"policy_removed":%s,"policy_collisions":%s,"policy_stale":%s,"policy_fallback":%s,"policy_flushes":%s,"npu_enabled":%s,"rule_count":%s,"enabled_rule_count":%s,"npu_rule_count":%s,"action_count":%s,"list_count":%s,"ranges":%s,"flow_hits":%s,"flow_misses":%s,"flow_evictions":%s,"flow_stale":%s,"ppe_ready":%s,"ppe_inject_verified":%s,"ppe_foe_first_verified":%s,"ppe_direct_ok":%s,"ppe_direct_unavailable":%s,"ppe_direct_tx_timeout":%s,"linux_direct_fallback":%s,"direct_ppe_rule_count":%s,"direct_linux_rule_count":%s,"mark":"%s","rx_packets":%s,"tx_packets":%s}\n' \
+		"${enabled:-0}" "$engine" "${fallback:-0}" "${nft_active:-0}" "$last_error" \
 		"${ppe_status_available:-0}" "${ppe_policy_active:-0}" "${ifc_enabled:-0}" \
 		"${policy_generation:-0}" "${policy_marks:-0}" "${policy_active_marks:-}" \
 		"${policy_candidates:-0}" "${policy_bound:-0}" "${policy_pending:-0}" \
 		"${policy_commit_errors:-0}" "${policy_removed:-0}" \
 		"${policy_collisions:-0}" "${policy_stale:-0}" \
 		"${policy_fallback:-0}" "${policy_flushes:-0}" \
-		"$npu_enabled" "${rule_count:-0}" \
+		"$npu_enabled" "${rule_count:-0}" "${enabled_rule_count:-0}" \
 		"${npu_rule_count:-0}" "${action_count:-0}" "${list_count:-0}" \
 		"${range_count:-0}" "${flow_hits:-0}" "${flow_misses:-0}" \
 		"${flow_evictions:-0}" "${flow_stale:-0}" \
@@ -121,13 +149,37 @@ get_status() {
 		"${direct_linux_rule_count:-0}" "${mark:-}" "${rx:-0}" "${tx:-0}"
 }
 
+do_reload() {
+	local err rc
+	err=$(/usr/sbin/npu-policyctl apply 2>&1)
+	rc=$?
+	if [ "$rc" -eq 0 ]; then
+		printf '{"ok":true,"code":0,"message":""}\n'
+	else
+		printf '{"ok":false,"code":%d,"message":"%s"}\n' "$rc" "$(json_escape "$err")"
+	fi
+}
+
+do_flush() {
+	local err rc
+	err=$(/usr/sbin/npu-policyctl ppe-flush 2>&1)
+	rc=$?
+	if [ "$rc" -eq 0 ]; then
+		printf '{"ok":true,"code":0,"message":""}\n'
+	else
+		printf '{"ok":false,"code":%d,"message":"%s"}\n' "$rc" "$(json_escape "$err")"
+	fi
+}
+
 case "$1" in
 	list)
-		echo '{"getStatus":{}}'
+		echo '{"getStatus":{},"reload":{},"flush":{}}'
 		;;
 	call)
 		case "$2" in
 			getStatus) get_status ;;
+			reload) do_reload ;;
+			flush) do_flush ;;
 			*) echo '{"error":"Invalid method"}' ;;
 		esac
 		;;

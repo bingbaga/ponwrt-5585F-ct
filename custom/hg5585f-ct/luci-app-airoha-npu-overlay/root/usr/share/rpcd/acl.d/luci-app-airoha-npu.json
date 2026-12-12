@@ -1,6 +1,6 @@
 {
 	"luci-app-airoha-npu": {
-		"description": "Airoha SoC status and NPU mangle policy management",
+		"description": "Airoha SoC status and PPe-first NPU policy management",
 		"read": {
 			"ubus": {
 				"luci.airoha_npu": [ "getStatus", "getPpeEntries", "getTokenInfo", "getFrameEngine" ],
@@ -15,12 +15,13 @@
 		"write": {
 			"ubus": {
 				"luci.airoha_npu": [ "setGovernor", "setMaxFreq", "setOverclock" ],
-				"luci.npu_policy": [ "getStatus" ]
+				"luci.npu_policy": [ "getStatus", "reload", "flush" ]
 			},
 			"uci": [ "npu_policy" ],
 			"file": {
 				"/etc/npu-policy/lists": [ "read", "list" ],
-				"/etc/npu-policy/lists/*": [ "write", "read", "list" ]
+				"/etc/npu-policy/lists/*": [ "write", "read", "list", "remove" ],
+				"/etc/init.d/npu-policy": [ "exec" ]
 			}
 		}
 	}

@@ -2,23 +2,24 @@
 
 START=95
 STOP=10
+USE_PROCD=1
 
-start() {
-	retry=0
-	while ! /usr/sbin/npu-policyctl apply; do
-		retry=$((retry + 1))
-		[ "$retry" -lt 5 ] || break
-		sleep 2
-	done
-	[ "$retry" -lt 5 ] || logger -t npu-policy "NPU policy failed; nftables fallback active"
+start_service() {
+	if ! /usr/sbin/npu-policyctl apply; then
+		logger -t npu-policy "policy apply failed; see /var/run/npu-policy/last_error"
+	fi
 }
 
-reload() {
+reload_service() {
 	/usr/sbin/npu-policyctl ppe-flush >/dev/null 2>&1 || true
-	start
+	start_service
 }
 
-stop() {
+stop_service() {
 	/usr/sbin/npu-policyctl ppe-flush >/dev/null 2>&1 || true
 	/usr/sbin/npu-policyctl clear
+}
+
+service_triggers() {
+	procd_add_reload_trigger "npu_policy"
 }

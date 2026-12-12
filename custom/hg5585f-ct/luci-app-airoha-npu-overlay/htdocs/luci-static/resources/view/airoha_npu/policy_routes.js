@@ -2,26 +2,68 @@
 'require view';
 'require form';
 'require uci';
+'require ui';
 'require network';
-'require fs';
 'require rpc';
 
 var callStatus = rpc.declare({ object: 'luci.npu_policy', method: 'getStatus' });
+var callReload = rpc.declare({ object: 'luci.npu_policy', method: 'reload' });
+
+var IGNORED_DEVICES = {
+	lo: true,
+	tunl0: true,
+	gre0: true,
+	gretap0: true,
+	erspan0: true,
+	dummy0: true,
+	sit0: true,
+	ip6tnl0: true,
+	omci0: true,
+	oam0: true
+};
+
+function parseMarkValue(raw) {
+	var text = (raw || '').trim();
+	var num;
+	if (/^0[xX][0-9a-fA-F]{1,8}$/.test(text))
+		num = parseInt(text, 16);
+	else if (/^\d+$/.test(text))
+		num = parseInt(text, 10);
+	else
+		return NaN;
+	if (isNaN(num) || num < 1 || num > 0xffffffff)
+		return NaN;
+	return num;
+}
 
 function deviceChoices(devices, configured_devices) {
-	var choices = { '': _('自动 / Linux 回退') };
+	var choices = { '': _('自动（内核选路，PPe-first 同样支持卸载）') };
+	var upNames = [];
+	var downNames = [];
 	var i;
 
-	for (i = 0; i < devices.length; i++) {
+	for (i = 0; i < (devices || []).length; i++) {
 		var device = devices[i];
 		var name = device && device.getName();
 
 		if (!name || choices.hasOwnProperty(name))
 			continue;
+		if (IGNORED_DEVICES[name] && configured_devices.indexOf(name) < 0)
+			continue;
 
-		choices[name] = '%s（%s）'.format(name,
+		var label = '%s（%s）'.format(name,
 			device.isUp() ? _('已启用') : _('未启用'));
+		if (name == 'br-lan')
+			choices[name] = label;
+		else if (device.isUp())
+			upNames.push([ name, label ]);
+		else
+			downNames.push([ name, label ]);
 	}
+
+	upNames.concat(downNames).forEach(function(item) {
+		choices[item[0]] = item[1];
+	});
 
 	for (i = 0; i < configured_devices.length; i++) {
 		var configured = configured_devices[i];
@@ -34,16 +76,12 @@ function deviceChoices(devices, configured_devices) {
 	return choices;
 }
 
-function reloadPolicy(map) {
-	var save = map.save.bind(map);
-	map.save = function(cb, silent) {
-		return save(cb, silent).then(function() {
-			return fs.exec('/etc/init.d/npu-policy', [ 'reload' ]);
-		}).then(function(res) {
-			if (res && res.code)
-			throw new Error((res.stderr || res.stdout || _('策略重载失败')).trim());
-		});
-	};
+function findReferencingRules(routeId) {
+	return uci.sections('npu_policy', 'rule').filter(function(sec) {
+		return sec.action == 'route' && sec.route == routeId;
+	}).map(function(sec) {
+		return sec.name || sec['.name'];
+	});
 }
 
 return view.extend({
@@ -76,9 +114,9 @@ return view.extend({
 					status.policy_collisions || 0, status.policy_fallback || 0)
 			: _('PPe-first 内核状态不可用，当前使用 Linux ip-rule 回退。');
 		var m = new form.Map('npu_policy', _('策略路由'),
-			_('由精确的 32 位防火墙 mark 选择路由表；PPe-first 模式最多支持 8 条。') + ' ' + marksInfo);
+			_('由精确的 32 位防火墙 mark 选择路由表；PPe-first 模式最多支持 8 条，网关自身出网流量会自动防环放行。') + ' ' + marksInfo);
 		var s = m.section(form.GridSection, 'policy_route', _('策略路由'),
-			_('列表只展示名称；网关、出口设备、mark 和路由表位于详情弹窗。'));
+			_('点击“详情”编辑网关、出口设备、mark 与路由表编号。'));
 		s.anonymous = false;
 		s.addremove = true;
 		s.addbtntitle = _('添加策略路由');
@@ -86,17 +124,51 @@ return view.extend({
 		s.renderRowActions = function(section_id) {
 			return this.super('renderRowActions', [ section_id, _('详情') ]);
 		};
+		s.handleRemove = function(section_id, ev) {
+			var refs = findReferencingRules(section_id);
+			if (refs.length) {
+				ui.addNotification(null, E('p',
+					_('无法删除策略路由：仍被规则 %s 引用，请先在“路由标记规则”中修改或删除相关规则。').format(refs.join('、'))),
+					'warning');
+				return Promise.resolve();
+			}
+			return this.super('handleRemove', [ section_id, ev ]);
+		};
 
 		var o = s.option(form.Value, 'name', _('名称'));
 		o.rmempty = false;
+		o.placeholder = _('例如：旁路由');
+
+		o = s.option(form.DummyValue, '_endpoint', _('网关 / 出口'));
+		o.modalonly = false;
+		o.cfgvalue = function(sid) {
+			var gw = uci.get('npu_policy', sid, 'gateway') || '-';
+			var dev = uci.get('npu_policy', sid, 'device') || _('自动');
+			return '%s (%s)'.format(gw, dev);
+		};
+		o.render = function(option_index, section_id, in_table) {
+			return in_table ? this.super('render', [ option_index, section_id, in_table ]) : E([]);
+		};
+
+		o = s.option(form.DummyValue, '_mark_table', _('Mark / 路由表'));
+		o.modalonly = false;
+		o.cfgvalue = function(sid) {
+			var mk = uci.get('npu_policy', sid, 'mark') || '-';
+			var tb = uci.get('npu_policy', sid, 'table') || '-';
+			return '%s / 表 %s'.format(mk, tb);
+		};
+		o.render = function(option_index, section_id, in_table) {
+			return in_table ? this.super('render', [ option_index, section_id, in_table ]) : E([]);
+		};
 
 		o = s.option(form.Value, 'gateway', _('网关地址'));
 		o.modalonly = true;
-		o.datatype = 'ip4addr';
+		o.datatype = 'ip4addr(true)';
 		o.placeholder = '192.168.99.254';
 		o.rmempty = false;
 
-		o = s.option(form.ListValue, 'device', _('出口设备'), _('选择报文发送到的实际网络接口；自动表示只走 Linux 回退。'));
+		o = s.option(form.ListValue, 'device', _('出口设备'),
+			_('可选：指定转发出口（如 br-lan / lan1）；选择“自动”时由内核路由表解析出口，PPe-first 同样支持单向硬件卸载。'));
 		o.modalonly = true;
 		o.rmempty = true;
 		var choices = deviceChoices(data[2], configured_devices);
@@ -104,19 +176,61 @@ return view.extend({
 			o.value(name, choices[name]);
 		});
 
-		o = s.option(form.Value, 'mark', _('防火墙 mark'), _('非零的 32 位十六进制 mark；每条策略路由必须唯一。'));
+		o = s.option(form.Value, 'mark', _('防火墙 mark'),
+			_('非零的 32 位十六进制（如 0x100）或正整数；每条策略路由必须唯一。'));
 		o.modalonly = true;
-		o.datatype = 'hexint';
 		o.placeholder = '0x100';
 		o.rmempty = false;
+		o.validate = function(section_id, value) {
+			var parsed = parseMarkValue(value);
+			if (isNaN(parsed))
+				return _('请输入非零 32 位十六进制（如 0x100）或正整数');
+			var dup = uci.sections('npu_policy', 'policy_route').some(function(sec) {
+				if (sec['.name'] == section_id)
+					return false;
+				return parseMarkValue(sec.mark) == parsed;
+			});
+			if (dup)
+				return _('防火墙 mark 与其他策略路由重复');
+			return true;
+		};
 
-		o = s.option(form.Value, 'table', _('路由表编号'));
+		o = s.option(form.Value, 'table', _('路由表编号'),
+			_('1 ~ 2147483647 之间唯一编号，不可占用系统保留表 253/254/255。'));
 		o.modalonly = true;
 		o.datatype = 'range(1,2147483647)';
 		o.placeholder = '100';
 		o.rmempty = false;
+		o.validate = function(section_id, value) {
+			var num = Number(value);
+			if (!/^\d+$/.test(String(value || '').trim()) || isNaN(num) || num < 1 || num > 2147483647)
+				return _('请输入 1 到 2147483647 之间的整数');
+			if (num == 253 || num == 254 || num == 255)
+				return _('253 / 254 / 255 为 Linux 系统保留路由表，请换用其他编号（如 100）');
+			var dup = uci.sections('npu_policy', 'policy_route').some(function(sec) {
+				if (sec['.name'] == section_id)
+					return false;
+				return Number(sec.table) == num;
+			});
+			if (dup)
+				return _('路由表编号与其他策略路由重复');
+			return true;
+		};
 
-		reloadPolicy(m);
 		return m.render();
+	},
+
+	handleSaveApply: function(ev, mode) {
+		return this.handleSave(ev).then(function() {
+			document.addEventListener('uci-applied', function() {
+				L.resolveDefault(callReload(), { ok: true }).then(function(res) {
+					if (res && res.ok === false) {
+						ui.addNotification(null, E('p',
+							_('策略重载失败：%s').format(res.message || _('未知错误'))), 'warning');
+					}
+				});
+			}, { once: true });
+			ui.changes.apply(mode == '0');
+		});
 	}
 });

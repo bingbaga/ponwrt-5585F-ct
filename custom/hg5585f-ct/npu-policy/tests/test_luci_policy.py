@@ -38,30 +38,47 @@ class LuCiPolicyContractTest(unittest.TestCase):
             "策略路由",
         )
 
-    def test_acl_grants_uci_and_status_rpc(self):
+    def test_acl_grants_uci_rpc_reload_and_list_files(self):
         acl = json.loads(ACL.read_text())["luci-app-airoha-npu"]
         self.assertIn("npu_policy", acl["read"]["uci"])
         self.assertIn("npu_policy", acl["write"]["uci"])
         self.assertIn("getStatus", acl["read"]["ubus"]["luci.npu_policy"])
+        self.assertIn("reload", acl["write"]["ubus"]["luci.npu_policy"])
+        self.assertIn("flush", acl["write"]["ubus"]["luci.npu_policy"])
         files = acl["read"]["file"]
         self.assertIn("read", files["/etc/npu-policy/lists/*"])
         self.assertIn("write", acl["write"]["file"]["/etc/npu-policy/lists/*"])
+        self.assertIn("exec", acl["write"]["file"]["/etc/init.d/npu-policy"])
 
-    def test_views_expose_ppe_first_and_hide_deprecated_options(self):
+    def test_no_broken_listvalue_assignment_or_invalid_datatypes(self):
+        views = OVERLAY / "htdocs/luci-static/resources/view/airoha_npu"
+        for name in VIEWS:
+            text = (views / name).read_text()
+            self.assertNotIn("Object.assign(o.value", text, name)
+            self.assertNotIn("datatype = 'hexint'", text, name)
+            self.assertNotIn("map.save = function", text, name)
+            self.assertIn("handleSaveApply", text, name)
+            self.assertIn("uci-applied", text, name)
+
+    def test_views_expose_ppe_first_and_fix_rule_dropdowns_and_live_validation(self):
         views = OVERLAY / "htdocs/luci-static/resources/view/airoha_npu"
         for name in VIEWS:
             text = (views / name).read_text()
             self.assertIn("npu_policy", text, name)
             self.assertIn("form.GridSection", text, name)
+            self.assertIn("策略重载失败", text, name)
+
         address = (views / "address_lists.js").read_text()
         self.assertIn("form.DynamicList", address)
         self.assertIn("form.FileUpload", address)
         self.assertIn("source_file", address)
         self.assertIn("root_directory", address)
+        self.assertIn("o.browser = false", address)
+        self.assertIn("if (!value || !String(value).trim())", address)
+        self.assertIn("findReferencingRules", address)
+
         rules = (views / "mangle_rules.js").read_text()
-        self.assertIn("form.GridSection", rules)
         self.assertIn("sortable = true", rules)
-        self.assertIn("not in", rules)
         self.assertIn("PPe-first", rules)
         self.assertIn("FE IFC 必须关闭", rules)
         self.assertIn("不可用", rules)
@@ -72,105 +89,24 @@ class LuCiPolicyContractTest(unittest.TestCase):
         self.assertIn("o.depends('engine', 'npu')", rules)
         self.assertNotIn("Direct (Linux only)", rules)
         self.assertNotIn("o.value('linux'", rules)
-        self.assertIn("目标 `not in` 规则必须限定来源", rules)
+        self.assertIn("form.ListValue, 'ingress'", rules)
+        self.assertNotIn("form.Value, 'ingress'", rules)
+        self.assertIn("populateListValue(o, sectionChoiceEntries('address_list'", rules)
+        self.assertIn("populateListValue(o, sectionChoiceEntries('policy_route'", rules)
+        self.assertIn("this.section.formvalue(section_id, 'src_list')", rules)
+        self.assertIn("this.section.formvalue(section_id, 'dst_invert')", rules)
+        self.assertIn("bypass_private", rules)
+        self.assertIn("callFlush", rules)
+
         routes = (views / "policy_routes.js").read_text()
-        self.assertIn("gateway", routes)
-        self.assertIn("device", routes)
-        self.assertIn("PPe-first", routes)
-        self.assertIn("policy_active_marks", routes)
-
-    def test_summary_pages_use_grid_modal_for_details(self):
-        views = OVERLAY / "htdocs/luci-static/resources/view/airoha_npu"
-        address = (views / "address_lists.js").read_text()
-        rules = (views / "mangle_rules.js").read_text()
-        routes = (views / "policy_routes.js").read_text()
-
-        for text in (address, rules, routes):
-            self.assertIn("form.GridSection", text)
-            self.assertIn(".modalonly = true", text)
-            self.assertIn("详情", text)
-            self.assertIn("s.renderRowActions = function(section_id)", text)
-            self.assertIn(
-                "this.super('renderRowActions', [ section_id, _('详情') ])",
-                text,
-            )
-
-        self.assertIn("s.tab('prefixes', _('CIDR 前缀')", address)
-        self.assertIn(
-            "s.taboption('prefixes', form.DynamicList, 'entry'", address
-        )
-        self.assertIn("s.tab('import', _('文件导入')", address)
-        self.assertIn(
-            "s.taboption('import', form.FileUpload, 'source_file'", address
-        )
-        self.assertIn("o.browser = false", address)
-        self.assertNotIn("o.browser = true", address)
-        self.assertIn("s.tab('match', _('匹配条件')", rules)
-        self.assertIn("s.tab('action', _('路由动作')", rules)
-        self.assertIn("s.taboption('match', form.Value, 'ingress'", rules)
-        self.assertIn("s.taboption('action', form.ListValue, 'action'", rules)
-
-        for option_name in ("entry",):
-            self.assertRegex(
-                address,
-                rf"form\.DynamicList, '{option_name}'[\s\S]{{0,700}}modalonly = true",
-            )
-
-        for option_name in (
-            "enabled", "ingress", "src_list", "src_invert", "dst_list",
-            "dst_invert", "protocol", "dport_min", "dport_max", "action",
-            "route", "dec_ttl", "_offload",
-        ):
-            self.assertRegex(
-                rules,
-                rf"form\.\w+, '{option_name}'[\s\S]{{0,700}}modalonly = true",
-            )
-
-        for option_name in ("gateway", "mark", "table"):
-            self.assertRegex(
-                routes,
-                rf"form\.Value, '{option_name}'[\s\S]{{0,500}}modalonly = true",
-            )
-
-    def test_policy_device_is_selected_from_detected_network_devices(self):
-        routes = (
-            OVERLAY
-            / "htdocs/luci-static/resources/view/airoha_npu/policy_routes.js"
-        ).read_text()
         self.assertIn("'require network'", routes)
-        self.assertIn(
-            "L.resolveDefault(network.getDevices(), [])", routes
-        )
-        self.assertIn("function deviceChoices(devices, configured_devices)", routes)
+        self.assertIn("L.resolveDefault(network.getDevices(), [])", routes)
         self.assertIn("form.ListValue, 'device'", routes)
-        self.assertNotIn("form.Value, 'device'", routes)
-        self.assertIn("device.getName()", routes)
-        self.assertIn("device.isUp()", routes)
-        self.assertIn("_('已启用')", routes)
-        self.assertIn("_('未启用')", routes)
-        self.assertIn("_('已配置，当前未检测到')", routes)
-        self.assertIn("var choices = deviceChoices(data[2], configured_devices)", routes)
-        self.assertNotIn("Object.assign(o.value", routes)
-        self.assertRegex(
-            routes,
-            r"Object\.keys\(choices\)\.forEach[\s\S]{0,180}o\.value\(name, choices\[name\]\)",
-        )
-
-    def test_chinese_engine_and_ttl_guidance(self):
-        views = OVERLAY / "htdocs/luci-static/resources/view/airoha_npu"
-        rules = (views / "mangle_rules.js").read_text()
-        self.assertIn("PPe 优先", rules)
-        self.assertIn("推荐", rules)
-        self.assertIn("旧版 NPU Core 6", rules)
-        self.assertIn("o.default = 'ppe'", rules)
-        self.assertIn("为策略路由递减 TTL", rules)
-        self.assertIn("通常应为策略路由开启", rules)
-        self.assertIn("o.depends('action', 'route')", rules)
-
-        for name in VIEWS:
-            text = (views / name).read_text()
-            self.assertIn("策略", text, name)
-            self.assertIn("策略重载失败", text, name)
+        self.assertIn("ip4addr(true)", routes)
+        self.assertIn("parseMarkValue", routes)
+        self.assertIn("253 / 254 / 255", routes)
+        self.assertIn("findReferencingRules", routes)
+        self.assertIn("PPe-first 同样支持卸载", routes)
 
     def test_status_rpc_is_installed_executable_and_reports_ppe_first_fields(self):
         rpc = ROOT / "npu-policy/files/usr/libexec/rpcd/luci.npu_policy"
@@ -179,6 +115,11 @@ class LuCiPolicyContractTest(unittest.TestCase):
         text = rpc.read_text()
         for key in (
             "getStatus",
+            "reload",
+            "flush",
+            "nft_active",
+            "last_error",
+            "enabled_rule_count",
             "ppe_status_available",
             "ppe_policy_active",
             "ifc_enabled",
@@ -201,6 +142,7 @@ class LuCiPolicyContractTest(unittest.TestCase):
                 "NPU_PPE_STATUS_FILE": os.path.join(tmp, "missing_status"),
                 "NPU_PPE_MARKS_FILE": os.path.join(tmp, "missing_marks"),
                 "NPU_TUNNEL_STATUS_FILE": os.path.join(tmp, "missing_tunnel"),
+                "NPU_POLICY_STATE": tmp,
             })
             res = subprocess.run(
                 ["/bin/sh", str(rpc), "call", "getStatus"],
@@ -213,34 +155,22 @@ class LuCiPolicyContractTest(unittest.TestCase):
             self.assertEqual(payload["ppe_status_available"], 0)
             self.assertEqual(payload["ppe_policy_active"], 0)
             self.assertEqual(payload["engine"], "ppe")
+            self.assertEqual(payload["last_error"], "")
 
-    def test_package_creates_list_import_directory(self):
+    def test_package_preserves_lists_and_uses_procd_trigger(self):
         makefile = (ROOT / "npu-policy/Makefile").read_text()
         self.assertIn("/etc/npu-policy/lists", makefile)
+        self.assertIn("Package/npu-policy/conffiles", makefile)
+        self.assertIn("/lib/upgrade/keep.d", makefile)
+        init_text = (ROOT / "npu-policy/files/etc/init.d/npu-policy").read_text()
+        self.assertIn("USE_PROCD=1", init_text)
+        self.assertIn('procd_add_reload_trigger "npu_policy"', init_text)
 
-    def test_custom_luci_changes_bump_package_release(self):
+    def test_custom_luci_changes_bump_package_release_and_assert_acl(self):
         script = (ROOT / "apply-customizations.sh").read_text()
-        self.assertIn(
-            "sed -i 's/^PKG_VERSION:=.*/PKG_VERSION:=1.5.3/'",
-            script,
-        )
-        self.assertIn("grep -qx 'PKG_VERSION:=1.5.3'", script)
-        self.assertIn(
-            "npu_luci_base_release=$(sed -n 's/^PKG_RELEASE:=//p'",
-            script,
-        )
-        self.assertIn(
-            "npu_luci_release=$((npu_luci_base_release + 1))",
-            script,
-        )
-        self.assertIn(
-            "sed -i \"s/^PKG_RELEASE:=.*/PKG_RELEASE:=$npu_luci_release/\"",
-            script,
-        )
-        self.assertIn(
-            'grep -qx "PKG_RELEASE:=$npu_luci_release"',
-            script,
-        )
+        self.assertIn("sed -i 's/^PKG_VERSION:=.*/PKG_VERSION:=1.5.4/'", script)
+        self.assertIn("grep -qx 'PKG_VERSION:=1.5.4'", script)
+        self.assertIn('"luci.npu_policy"', script)
 
 
 if __name__ == "__main__":

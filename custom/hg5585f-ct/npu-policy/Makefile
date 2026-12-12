@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=npu-policy
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)
 
@@ -31,6 +31,11 @@ define Build/Compile
 		$(PKG_BUILD_DIR)/npu-policy-netlink.c -o $(PKG_BUILD_DIR)/npu-policy-netlink
 endef
 
+define Package/npu-policy/conffiles
+/etc/config/npu_policy
+/etc/npu-policy/lists/
+endef
+
 define Package/npu-policy/install
 	$(INSTALL_DIR) $(1)/usr/sbin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/npu-policy-netlink $(1)/usr/sbin/npu-policy-netlink
@@ -40,6 +45,8 @@ define Package/npu-policy/install
 	$(INSTALL_DIR) $(1)/etc/config
 	$(INSTALL_CONF) ./files/etc/config/npu_policy $(1)/etc/config/npu_policy
 	$(INSTALL_DIR) $(1)/etc/npu-policy/lists
+	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
+	printf '/etc/npu-policy/lists/\n' > $(1)/lib/upgrade/keep.d/npu-policy
 	$(INSTALL_DIR) $(1)/usr/libexec/rpcd
 	$(INSTALL_BIN) ./files/usr/libexec/rpcd/luci.npu_policy $(1)/usr/libexec/rpcd/luci.npu_policy
 	$(INSTALL_DIR) $(1)/usr/libexec/npu-policy

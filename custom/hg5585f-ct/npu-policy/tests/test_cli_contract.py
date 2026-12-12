@@ -539,6 +539,48 @@ class OrderedPolicyCliTest(CliContractTest):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.ppe_marks.read_text().strip(), "clear")
 
+    def test_ppe_engine_emits_local_and_gateway_antiloop_and_private_bypass(self):
+        self._set_ordered_config(first_action="route", engine="ppe")
+        result = self._run("apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        generated = self.nft_dump.read_text()
+        self.assertIn("fib daddr type { local, broadcast, multicast } return", generated)
+        self.assertIn("ip saddr 192.168.99.254 return", generated)
+        self.assertIn("set npu_reserved_v4", generated)
+        self.assertIn("ip daddr @npu_reserved_v4 return", generated)
+        calls = self.log.read_text()
+        self.assertIn("nft -c -f", calls)
+
+    def test_reserved_routing_table_and_bad_mark_are_rejected_cleanly(self):
+        self._set_ordered_config(first_action="route", engine="ppe")
+        self.uci_show.write_text(self.uci_show.read_text().replace(
+            "npu_policy.side_router.table='100'",
+            "npu_policy.side_router.table='254'",
+        ))
+        res = self._run("apply")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("reserved routing table", res.stderr)
+
+        self._set_ordered_config(first_action="route", engine="ppe")
+        self.uci_show.write_text(self.uci_show.read_text().replace(
+            "npu_policy.side_router.mark='0x100'",
+            "npu_policy.side_router.mark='0xZZ'",
+        ))
+        res = self._run("apply")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("invalid mark", res.stderr)
+
+    def test_bare_ipv4_entries_normalize_to_slash32(self):
+        self._set_ordered_config(first_action="route", engine="ppe")
+        self.uci_show.write_text(self.uci_show.read_text().replace(
+            "npu_policy.lan_clients.entry='192.168.100.0/24'",
+            "npu_policy.lan_clients.entry='192.168.99.50'",
+        ))
+        res = self._run("apply")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        generated = self.nft_dump.read_text()
+        self.assertIn("192.168.99.50/32", generated)
+
 
 if __name__ == "__main__":
     unittest.main()
