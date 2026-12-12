@@ -29,7 +29,7 @@
 		}
 	},
 	"admin/network/npu_policy/mangle-rules": {
-		"title": "策略标记规则",
+		"title": "路由标记规则",
 		"order": 20,
 		"action": {
 			"type": "view",

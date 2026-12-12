@@ -31,7 +31,7 @@ class LuCiPolicyContractTest(unittest.TestCase):
         )
         self.assertEqual(
             menu["admin/network/npu_policy/mangle-rules"]["title"],
-            "策略标记规则",
+            "路由标记规则",
         )
         self.assertEqual(
             menu["admin/network/npu_policy/policy-routes"]["title"],
@@ -52,18 +52,14 @@ class LuCiPolicyContractTest(unittest.TestCase):
         for name in VIEWS:
             text = (views / name).read_text()
             self.assertIn("npu_policy", text, name)
-            expected_section = (
-                "form.GridSection"
-                if name in ("address_lists.js", "policy_routes.js")
-                else "form.TypedSection"
-            )
-            self.assertIn(expected_section, text, name)
+            self.assertIn("form.GridSection", text, name)
         address = (views / "address_lists.js").read_text()
         self.assertIn("form.DynamicList", address)
-        self.assertIn("form.FileUpload", address)
-        self.assertIn("source_file", address)
-        self.assertIn("root_directory", address)
+        self.assertNotIn("form.FileUpload", address)
+        self.assertNotIn("source_file", address)
+        self.assertNotIn("root_directory", address)
         rules = (views / "mangle_rules.js").read_text()
+        self.assertIn("form.GridSection", rules)
         self.assertIn("sortable = true", rules)
         self.assertIn("not in", rules)
         self.assertIn("PPe-first", rules)
@@ -86,9 +82,10 @@ class LuCiPolicyContractTest(unittest.TestCase):
     def test_summary_pages_use_grid_modal_for_details(self):
         views = OVERLAY / "htdocs/luci-static/resources/view/airoha_npu"
         address = (views / "address_lists.js").read_text()
+        rules = (views / "mangle_rules.js").read_text()
         routes = (views / "policy_routes.js").read_text()
 
-        for text in (address, routes):
+        for text in (address, rules, routes):
             self.assertIn("form.GridSection", text)
             self.assertIn(".modalonly = true", text)
             self.assertIn("详情", text)
@@ -98,10 +95,29 @@ class LuCiPolicyContractTest(unittest.TestCase):
                 text,
             )
 
-        for option_name in ("entry", "source_file"):
+        self.assertIn("s.tab('prefixes', _('CIDR 前缀')", address)
+        self.assertIn(
+            "s.taboption('prefixes', form.DynamicList, 'entry'", address
+        )
+        self.assertIn("s.tab('match', _('匹配条件')", rules)
+        self.assertIn("s.tab('action', _('路由动作')", rules)
+        self.assertIn("s.taboption('match', form.Value, 'ingress'", rules)
+        self.assertIn("s.taboption('action', form.ListValue, 'action'", rules)
+
+        for option_name in ("entry",):
             self.assertRegex(
                 address,
-                rf"form\.(?:DynamicList|FileUpload), '{option_name}'[\s\S]{{0,700}}modalonly = true",
+                rf"form\.DynamicList, '{option_name}'[\s\S]{{0,700}}modalonly = true",
+            )
+
+        for option_name in (
+            "enabled", "ingress", "src_list", "src_invert", "dst_list",
+            "dst_invert", "protocol", "dport_min", "dport_max", "action",
+            "route", "dec_ttl", "_offload",
+        ):
+            self.assertRegex(
+                rules,
+                rf"form\.\w+, '{option_name}'[\s\S]{{0,700}}modalonly = true",
             )
 
         for option_name in ("gateway", "device", "mark", "table"):
@@ -175,10 +191,10 @@ class LuCiPolicyContractTest(unittest.TestCase):
     def test_custom_luci_changes_bump_package_release(self):
         script = (ROOT / "apply-customizations.sh").read_text()
         self.assertIn(
-            "sed -i 's/^PKG_VERSION:=.*/PKG_VERSION:=1.5.0/'",
+            "sed -i 's/^PKG_VERSION:=.*/PKG_VERSION:=1.5.1/'",
             script,
         )
-        self.assertIn("grep -qx 'PKG_VERSION:=1.5.0'", script)
+        self.assertIn("grep -qx 'PKG_VERSION:=1.5.1'", script)
         self.assertIn(
             "npu_luci_base_release=$(sed -n 's/^PKG_RELEASE:=//p'",
             script,

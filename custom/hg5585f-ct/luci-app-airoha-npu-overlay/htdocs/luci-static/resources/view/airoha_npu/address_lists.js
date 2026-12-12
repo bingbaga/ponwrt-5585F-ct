@@ -23,9 +23,9 @@ return view.extend({
 
 	render: function() {
 		var m = new form.Map('npu_policy', _('地址列表'),
-			_('用命名 IPv4 前缀组给策略规则做条件判断。列表页只显示名称，点击每行的编辑按钮可在详情弹窗中查看和修改前缀。'));
+			_('用命名 IPv4 前缀组给策略规则做条件判断。列表页只显示名称，点击“详情”查看和编辑 CIDR。'));
 		var s = m.section(form.GridSection, 'address_list', _('地址列表'),
-			_('列表只展示名称；CIDR 内容和文件导入位于详情弹窗。'));
+			_('列表只展示名称；IPv4 CIDR 位于详情弹窗。'));
 		s.anonymous = false;
 		s.addremove = true;
 		s.addbtntitle = _('添加地址列表');
@@ -38,7 +38,9 @@ return view.extend({
 		o.rmempty = false;
 		o.placeholder = _('例如：LAN 客户端');
 
-		o = s.option(form.DynamicList, 'entry', _('IPv4 前缀'));
+		s.tab('prefixes', _('CIDR 前缀'),
+			_('每行填写一个 IPv4 CIDR。保存后地址列表会用于路由标记规则的条件判断。'));
+		o = s.taboption('prefixes', form.DynamicList, 'entry', _('IPv4 前缀'));
 		o.modalonly = true;
 		o.datatype = 'cidr4';
 		o.placeholder = '192.168.1.0/24';
@@ -52,16 +54,6 @@ return view.extend({
 				return _('请输入 IPv4 CIDR，例如 192.168.1.0/24');
 			return true;
 		};
-
-		o = s.option(form.FileUpload, 'source_file', _('导入 IPv4 CIDR 文件'),
-			_('可选。文件位于 /etc/npu-policy/lists，每行一个 CIDR；空行、注释和 IPv6 行会忽略，非法 IPv4 会拒绝应用配置。'));
-		o.modalonly = true;
-		o.root_directory = '/etc/npu-policy/lists';
-		o.browser = true;
-		o.enable_upload = true;
-		o.enable_remove = true;
-		o.enable_download = false;
-		o.rmempty = true;
 
 		reloadPolicy(m);
 		return m.render();
