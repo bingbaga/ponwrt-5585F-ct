@@ -131,6 +131,18 @@ show_get() {
 		}' "$UCI_SHOW_FILE"
 }
 
+show_get_list() {
+	awk -v key="npu_policy.$1.$2" '
+		BEGIN { q = sprintf("%c", 39) }
+		index($0, key "=") == 1 {
+			v = substr($0, length(key) + 2)
+			if (substr(v, 1, 1) == q && substr(v, length(v), 1) == q)
+				v = substr(v, 2, length(v) - 2)
+			gsub(q "[[:space:]]+" q, "\n", v)
+			print v
+		}' "$UCI_SHOW_FILE"
+}
+
 show_sections() {
 	awk -v type="$1" '
 		BEGIN { q = sprintf("%c", 39); prefix = "npu_policy." }
@@ -227,7 +239,7 @@ list_entries() {
 	section=$1
 	work="$STATE_DIR/list.entries.$$"
 	: > "$work"
-	if ! show_get "$section" entry | awk -v section="$section" '
+	if ! show_get_list "$section" entry | awk -v section="$section" '
 		function valid_ip(ip, octets, i) {
 			if (split(ip, octets, ".") != 4)
 				return 0;
@@ -730,7 +742,13 @@ kv_from_file() {
 
 ppe_flush() {
 	if [ -w "$PPE_MARKS_FILE" ]; then
-		printf 'clear\n' > "$PPE_MARKS_FILE"
+		echo clear > "$PPE_MARKS_FILE"
+	fi
+}
+
+ppe_flush_flows() {
+	if [ -w "$PPE_MARKS_FILE" ]; then
+		echo flush > "$PPE_MARKS_FILE"
 	fi
 }
 
@@ -778,7 +796,7 @@ register_ppe_policy_marks() {
 			continue
 		fi
 		hex_mark=$(printf '%x' "$mark")
-		if ! printf 'add %s %s\n' "$hex_mark" "$gateway" > "$PPE_MARKS_FILE"; then
+		if ! echo "add $hex_mark $gateway" > "$PPE_MARKS_FILE"; then
 			fail_policy "failed to register PPe policy mark 0x$hex_mark; nftables policy remains active"
 			ppe_flush >/dev/null 2>&1 || true
 			return 1
@@ -997,6 +1015,9 @@ case "${1:-}" in
 		;;
 	ppe-flush)
 		ppe_flush
+		;;
+	ppe-flush-flows)
+		ppe_flush_flows
 		;;
 	status)
 		if [ -r "$PPE_STATUS_FILE" ]; then

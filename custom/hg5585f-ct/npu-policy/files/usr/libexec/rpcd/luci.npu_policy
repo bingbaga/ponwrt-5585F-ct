@@ -162,7 +162,7 @@ do_reload() {
 
 do_flush() {
 	local err rc
-	err=$(/usr/sbin/npu-policyctl ppe-flush 2>&1)
+	err=$(/usr/sbin/npu-policyctl ppe-flush-flows 2>&1)
 	rc=$?
 	if [ "$rc" -eq 0 ]; then
 		printf '{"ok":true,"code":0,"message":""}\n'

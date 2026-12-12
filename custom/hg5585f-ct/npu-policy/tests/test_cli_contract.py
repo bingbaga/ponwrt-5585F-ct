@@ -573,13 +573,15 @@ class OrderedPolicyCliTest(CliContractTest):
     def test_bare_ipv4_entries_normalize_to_slash32(self):
         self._set_ordered_config(first_action="route", engine="ppe")
         self.uci_show.write_text(self.uci_show.read_text().replace(
+            "npu_policy.lan_clients.entry='192.168.99.0/24'\n"
             "npu_policy.lan_clients.entry='192.168.100.0/24'",
-            "npu_policy.lan_clients.entry='192.168.99.50'",
+            "npu_policy.lan_clients.entry='192.168.99.50' '192.168.99.0/24'",
         ))
         res = self._run("apply")
-        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.returncode, 0, result.stderr if hasattr(self, "result") else res.stderr)
         generated = self.nft_dump.read_text()
         self.assertIn("192.168.99.50/32", generated)
+        self.assertIn("192.168.99.0/24", generated)
 
 
 if __name__ == "__main__":
