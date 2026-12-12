@@ -75,13 +75,16 @@ PPe has already claimed.
 
 ## Safe follow-up probe
 
-The next probe must change one output model at a time and include an automatic
-restore timer:
+The next probe must change one output model at a time through a reviewed kernel
+interface. A shell around ad-hoc `devmem` writes is not acceptable because a CPU
+or bus hang can prevent both the normal and timer-based cleanup from running.
 
-1. Save every touched GDM2/FE register before mutation.
-2. Run the mutation in a shell whose background timer restores the saved values
-   even if management traffic disappears.
-3. Enable the documented GDM2 loopback registers without touching
+1. Add the mutation behind a default-disarmed debugfs interface with a single
+   owner/generation, bounded polling, saved old state, readback assertions, and
+   an automatic clear path.
+2. Do not arm it on hardware until an independent OOB console or automatic
+   power/watchdog recovery path has been verified.
+3. Enable the documented GDM2 loopback state without touching
    `REG_FE_DMA_GLO_CFG`; route the candidate PPe entry to GDM2 and require exact
    external sink delivery plus CPU-transmit evidence.
 4. If loopback fails, build an L2B parent plus HNAPT subflow probe using the
