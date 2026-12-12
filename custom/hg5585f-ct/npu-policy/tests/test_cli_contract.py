@@ -583,6 +583,74 @@ class OrderedPolicyCliTest(CliContractTest):
         self.assertIn("192.168.99.50/32", generated)
         self.assertIn("192.168.99.0/24", generated)
 
+    def test_bridge_ingress_uses_bridge_raw_notrack_and_disables_send_redirects(self):
+        sys_net = self.root / "sys_net"
+        (sys_net / "br-lan" / "bridge").mkdir(parents=True)
+        proc_net = self.root / "proc_net"
+        (proc_net / "all").mkdir(parents=True)
+        (proc_net / "br-lan").mkdir(parents=True)
+        (proc_net / "all" / "send_redirects").write_text("1\n")
+        (proc_net / "br-lan" / "send_redirects").write_text("1\n")
+
+        self.uci_show.write_text(textwrap.dedent("""
+            npu_policy.settings=settings
+            npu_policy.settings.enabled='1'
+            npu_policy.settings.engine='ppe'
+            npu_policy.lan_clients=address_list
+            npu_policy.lan_clients.entry='192.168.99.0/24'
+            npu_policy.bypass=address_list
+            npu_policy.bypass.entry='192.168.0.0/16' '185.200.65.151/32'
+            npu_policy.cnip=address_list
+            npu_policy.cnip.entry='1.0.1.0/24'
+            npu_policy.side_router=policy_route
+            npu_policy.side_router.mark='0x100'
+            npu_policy.side_router.table='100'
+            npu_policy.side_router.gateway='192.168.99.99'
+            npu_policy.side_router.device='br-lan'
+            npu_policy.bypass1=rule
+            npu_policy.bypass1.ingress='br-lan'
+            npu_policy.bypass1.dst_list='bypass'
+            npu_policy.bypass1.action='direct'
+            npu_policy.bypass1.enabled='1'
+            npu_policy.proxy=rule
+            npu_policy.proxy.ingress='br-lan'
+            npu_policy.proxy.src_list='lan_clients'
+            npu_policy.proxy.dst_list='cnip'
+            npu_policy.proxy.dst_invert='1'
+            npu_policy.proxy.action='route'
+            npu_policy.proxy.route='side_router'
+            npu_policy.proxy.enabled='1'
+        """).lstrip())
+
+        env = {
+            "NPU_SYS_CLASS_NET": str(sys_net),
+            "NPU_PROC_SYS_NET": str(proc_net),
+        }
+        res = self._run("apply", env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        generated = self.nft_dump.read_text()
+        self.assertIn("table bridge npu_policy {", generated)
+        self.assertNotIn("table inet npu_policy {", generated)
+        self.assertIn("type filter hook prerouting priority -300; policy accept;", generated)
+        self.assertIn("ip saddr 192.168.99.99 return", generated)
+        ret_rule = 'meta ibrname "br-lan" ip saddr != @npu_reserved_v4 ip daddr 192.168.99.0/24 notrack return'
+        bypass_rule = 'meta ibrname "br-lan" ip daddr { 192.168.0.0/16, 185.200.65.151/32 } return'
+        route_rule = 'meta ibrname "br-lan" ip saddr 192.168.99.0/24 ip daddr != 1.0.1.0/24 notrack meta mark set 0x100 return'
+        self.assertIn(ret_rule, generated)
+        self.assertIn(bypass_rule, generated)
+        self.assertIn(route_rule, generated)
+        # Return-path notrack must run before user direct bypass rules (which often match 192.168.0.0/16).
+        self.assertLess(generated.index(ret_rule), generated.index(bypass_rule))
+        self.assertEqual((proc_net / "all" / "send_redirects").read_text().strip(), "0")
+        self.assertEqual((proc_net / "br-lan" / "send_redirects").read_text().strip(), "0")
+
+        res_clear = self._run("clear", env)
+        self.assertEqual(res_clear.returncode, 0, res_clear.stderr)
+        self.assertEqual((proc_net / "all" / "send_redirects").read_text().strip(), "1")
+        self.assertEqual((proc_net / "br-lan" / "send_redirects").read_text().strip(), "1")
+        calls = self.log.read_text()
+        self.assertIn("nft delete table bridge npu_policy", calls)
+
 
 if __name__ == "__main__":
     unittest.main()

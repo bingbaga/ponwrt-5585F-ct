@@ -69,7 +69,7 @@ get_status() {
 	fi
 
 	nft_active=0
-	if command -v nft >/dev/null 2>&1 && nft list table inet npu_policy >/dev/null 2>&1; then
+	if command -v nft >/dev/null 2>&1 && { nft list table inet npu_policy >/dev/null 2>&1 || nft list table bridge npu_policy >/dev/null 2>&1; }; then
 		nft_active=1
 	fi
 
