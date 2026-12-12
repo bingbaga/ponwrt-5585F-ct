@@ -55,6 +55,18 @@ return view.extend({
 			return true;
 		};
 
+		s.tab('import', _('文件导入'),
+			_('可选：上传一个 CIDR 文本文件。每行一个 IPv4 CIDR，空行、注释和 IPv6 行会忽略，非法 IPv4 会拒绝应用配置。'));
+		o = s.taboption('import', form.FileUpload, 'source_file', _('CIDR 文件'),
+			_('点击“选择文件”上传或选择 /etc/npu-policy/lists 中已有文件；这里不显示目录列表。'));
+		o.modalonly = true;
+		o.root_directory = '/etc/npu-policy/lists';
+		o.browser = false;
+		o.enable_upload = true;
+		o.enable_remove = true;
+		o.enable_download = false;
+		o.rmempty = true;
+
 		reloadPolicy(m);
 		return m.render();
 	}

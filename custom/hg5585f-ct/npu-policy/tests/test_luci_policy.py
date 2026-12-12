@@ -55,9 +55,9 @@ class LuCiPolicyContractTest(unittest.TestCase):
             self.assertIn("form.GridSection", text, name)
         address = (views / "address_lists.js").read_text()
         self.assertIn("form.DynamicList", address)
-        self.assertNotIn("form.FileUpload", address)
-        self.assertNotIn("source_file", address)
-        self.assertNotIn("root_directory", address)
+        self.assertIn("form.FileUpload", address)
+        self.assertIn("source_file", address)
+        self.assertIn("root_directory", address)
         rules = (views / "mangle_rules.js").read_text()
         self.assertIn("form.GridSection", rules)
         self.assertIn("sortable = true", rules)
@@ -99,6 +99,12 @@ class LuCiPolicyContractTest(unittest.TestCase):
         self.assertIn(
             "s.taboption('prefixes', form.DynamicList, 'entry'", address
         )
+        self.assertIn("s.tab('import', _('文件导入')", address)
+        self.assertIn(
+            "s.taboption('import', form.FileUpload, 'source_file'", address
+        )
+        self.assertIn("o.browser = false", address)
+        self.assertNotIn("o.browser = true", address)
         self.assertIn("s.tab('match', _('匹配条件')", rules)
         self.assertIn("s.tab('action', _('路由动作')", rules)
         self.assertIn("s.taboption('match', form.Value, 'ingress'", rules)
@@ -191,10 +197,10 @@ class LuCiPolicyContractTest(unittest.TestCase):
     def test_custom_luci_changes_bump_package_release(self):
         script = (ROOT / "apply-customizations.sh").read_text()
         self.assertIn(
-            "sed -i 's/^PKG_VERSION:=.*/PKG_VERSION:=1.5.1/'",
+            "sed -i 's/^PKG_VERSION:=.*/PKG_VERSION:=1.5.2/'",
             script,
         )
-        self.assertIn("grep -qx 'PKG_VERSION:=1.5.1'", script)
+        self.assertIn("grep -qx 'PKG_VERSION:=1.5.2'", script)
         self.assertIn(
             "npu_luci_base_release=$(sed -n 's/^PKG_RELEASE:=//p'",
             script,

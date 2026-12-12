@@ -139,7 +139,7 @@ ABI v7 flow cache 修复后的第二轮 Cursor 复审逐项确认：跨 clear ep
 | 动态 ARP/egress 刷新 | 部分完成：同 MAC 刷新不误清，网关 MAC 变化会清理 FOE；变化后的自动重新解析仍需 `npu-policyctl apply` |
 | 1G `lan4` 持续转发性能 | **实机 PASS**：1500B 997.9 Mbps / 82.1 kpps / 0 丢包 / ARM64 CPU 0.31% |
 | 2.5G 物理链路性能 | 未实测；当前 2.5G 数据不宣称 |
-| LuCI 地址 CIDR 编辑、路由标记规则、策略路由三页 | 已实现中文摘要与详情弹窗，并通过契约测试 |
+| LuCI 地址 CIDR 编辑/文件上传、路由标记规则、策略路由三页 | 已实现中文摘要与详情弹窗，并通过契约测试 |
 | 失败开放与干净恢复 | **实机 PASS**：stop/clear 后无 nft 表、无 policy `ip rule`、marks/bound/pending 归零 |
 | 旧 Core 6 FE IFC 精准引流 | 研究路径正反例已验证；因 PPe-first 不依赖 Core 6，未用于当前生产路径 |
 | 旧 ABI v8 Core 6 TX31 `Direct (PPe preferred)` | 代码和能力门禁已完成，仍为研究路径；`PPE_FOE_FIRST_VERIFIED=0`，生产关闭 |
