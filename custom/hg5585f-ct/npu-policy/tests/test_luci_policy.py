@@ -69,13 +69,14 @@ class LuCiPolicyContractTest(unittest.TestCase):
             self.assertIn("策略重载失败", text, name)
 
         address = (views / "address_lists.js").read_text()
-        self.assertIn("form.DynamicList", address)
-        self.assertIn("form.FileUpload", address)
+        self.assertIn("CBIAddressListEditor", address)
+        self.assertIn("preParseText", address)
+        self.assertIn("filterItems", address)
+        self.assertIn("cgi-upload", address)
         self.assertIn("source_file", address)
-        self.assertIn("root_directory", address)
-        self.assertIn("o.browser = false", address)
-        self.assertIn("if (!value || !String(value).trim())", address)
         self.assertIn("findReferencingRules", address)
+        self.assertIn("s.sectiontitle = function", address)
+        self.assertNotIn("form.Value, 'name', _('名称')", address)
 
         rules = (views / "mangle_rules.js").read_text()
         self.assertIn("sortable = true", rules)
@@ -168,9 +169,45 @@ class LuCiPolicyContractTest(unittest.TestCase):
 
     def test_custom_luci_changes_bump_package_release_and_assert_acl(self):
         script = (ROOT / "apply-customizations.sh").read_text()
-        self.assertIn("sed -i 's/^PKG_VERSION:=.*/PKG_VERSION:=1.5.4/'", script)
-        self.assertIn("grep -qx 'PKG_VERSION:=1.5.4'", script)
+        self.assertIn("sed -i 's/^PKG_VERSION:=.*/PKG_VERSION:=1.5.5/'", script)
+        self.assertIn("grep -qx 'PKG_VERSION:=1.5.5'", script)
         self.assertIn('"luci.npu_policy"', script)
+
+    def test_address_list_preparse_and_ip_segment_search_logic(self):
+        js_path = OVERLAY / "htdocs/luci-static/resources/view/airoha_npu/address_lists.js"
+        js_src = js_path.read_text()
+        # Extract pure helper functions up to sanitizeListFilename and test them in Node.
+        helpers = js_src.split("var CBIAddressListEditor")[0]
+        helpers = "\n".join(
+            line for line in helpers.splitlines()
+            if not line.startswith("'require ") and "rpc.declare" not in line
+        )
+        probe = helpers + """
+function _(s) { return s; }
+String.prototype.format = function() {
+    var args = Array.prototype.slice.call(arguments), idx = 0;
+    return this.replace(/%[sd]/g, function() { return String(args[idx++]); });
+};
+var parsed = preParseText('# comment\\n192.168.0.0/16\\n185.200.65.151\\n2001:db8::/32\\n192.168.0.5/16\\nbad-line\\n223.0.0.0/12\\n');
+if (parsed.items.length !== 3) throw new Error('expected 3 items, got ' + parsed.items.length);
+if (parsed.ipv6Count !== 1) throw new Error('expected 1 ipv6');
+if (parsed.dupCount !== 1) throw new Error('expected 1 dup');
+if (parsed.invalidCount !== 1) throw new Error('expected 1 invalid');
+var m1 = filterItems(parsed.items, '192.168.1.1');
+if (m1.length !== 1 || m1[0].item.cidr !== '192.168.0.0/16') throw new Error('192.168.1.1 failed: ' + JSON.stringify(m1));
+var m2 = filterItems(parsed.items, '192.168.1');
+if (m2.length !== 1 || m2[0].item.cidr !== '192.168.0.0/16') throw new Error('192.168.1 prefix failed: ' + JSON.stringify(m2));
+var m3 = filterItems(parsed.items, '223.5.5.5');
+if (m3.length !== 1 || m3[0].item.cidr !== '223.0.0.0/12') throw new Error('223.5.5.5 failed: ' + JSON.stringify(m3));
+var m4 = filterItems(parsed.items, '185.200.65.151');
+if (m4.length !== 1 || m4[0].item.cidr !== '185.200.65.151/32') throw new Error('exact /32 failed: ' + JSON.stringify(m4));
+var m5 = filterItems(parsed.items, '192.168.10.0/24');
+if (m5.length !== 1 || m5[0].item.cidr !== '192.168.0.0/16') throw new Error('cidr overlap failed: ' + JSON.stringify(m5));
+console.log('JS_LOGIC_OK');
+"""
+        res = subprocess.run(["node", "-e", probe], text=True, capture_output=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("JS_LOGIC_OK", res.stdout)
 
 
 if __name__ == "__main__":

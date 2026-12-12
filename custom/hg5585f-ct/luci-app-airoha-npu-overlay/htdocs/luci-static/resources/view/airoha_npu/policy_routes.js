@@ -121,6 +121,10 @@ return view.extend({
 		s.addremove = true;
 		s.addbtntitle = _('添加策略路由');
 		s.delbtntitle = _('删除策略路由');
+		s.sectiontitle = function(section_id) {
+			var display = uci.get('npu_policy', section_id, 'name');
+			return (display && display !== section_id) ? '%s (%s)'.format(display, section_id) : section_id;
+		};
 		s.renderRowActions = function(section_id) {
 			return this.super('renderRowActions', [ section_id, _('详情') ]);
 		};
@@ -135,9 +139,10 @@ return view.extend({
 			return this.super('handleRemove', [ section_id, ev ]);
 		};
 
-		var o = s.option(form.Value, 'name', _('名称'));
-		o.rmempty = false;
-		o.placeholder = _('例如：旁路由');
+		var o = s.option(form.Value, 'name', _('备注名称'));
+		o.modalonly = true;
+		o.rmempty = true;
+		o.placeholder = _('可选，例如：旁路由（留空直接显示标识名）');
 
 		o = s.option(form.DummyValue, '_endpoint', _('网关 / 出口'));
 		o.modalonly = false;

@@ -219,6 +219,10 @@ return view.extend({
 		s.sortable = true;
 		s.addbtntitle = _('添加规则');
 		s.delbtntitle = _('删除规则');
+		s.sectiontitle = function(section_id) {
+			var display = uci.get('npu_policy', section_id, 'name');
+			return (display && display !== section_id) ? '%s (%s)'.format(display, section_id) : section_id;
+		};
 		s.renderRowActions = function(section_id) {
 			return this.super('renderRowActions', [ section_id, _('详情') ]);
 		};
@@ -232,9 +236,10 @@ return view.extend({
 		o.default = '1';
 		o.rmempty = false;
 
-		o = s.option(form.Value, 'name', _('规则名称'));
-		o.placeholder = _('例如：非 CN 流量走旁路由');
-		o.rmempty = false;
+		o = s.taboption('match', form.Value, 'name', _('备注名称'));
+		o.modalonly = true;
+		o.placeholder = _('可选，例如：非 CN 流量走旁路由');
+		o.rmempty = true;
 
 		o = s.option(form.DummyValue, '_match_summary', _('匹配摘要'));
 		o.modalonly = false;
