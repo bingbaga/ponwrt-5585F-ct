@@ -17,6 +17,10 @@ KERNEL_PATCH = (
     / "airoha"
     / "999-01-net-airoha-ppe-policy-probe.patch"
 )
+DSA_HELPER = (
+    ROOT
+    / "airoha_policy_dsa.h"
+)
 MARK = "0x100"
 DST = "192.168.199.20"
 SPORT = "41000"
@@ -373,6 +377,53 @@ printf '%s\\n' "$*" > '{args_log}'
 
 
 class PpeOneWayKernelContractTest(unittest.TestCase):
+    def test_mtk_dsa_tag_resolves_port_three_to_lan4(self):
+        self.assertTrue(DSA_HELPER.is_file(), f"missing {DSA_HELPER}")
+        with tempfile.TemporaryDirectory(
+            dir=os.environ.get("TMPDIR", "/data/tmp")
+        ) as output:
+            output = pathlib.Path(output)
+            harness = output / "dsa-tag-test.c"
+            binary = output / "dsa-tag-test"
+            harness.write_text(
+                """#include <stdio.h>
+#include "airoha_policy_dsa.h"
+
+int main(void)
+{
+        static const char *const user_ports[] = {
+                "lan1", "lan2", "lan3", "lan4",
+        };
+        unsigned int port;
+
+        if (!airoha_policy_dsa_tag_parse(0x0008U, &port) || port != 3U)
+                return 1;
+        if (!airoha_policy_dsa_tag_parse(0x0108U, &port) || port != 3U)
+                return 2;
+        if (airoha_policy_dsa_tag_parse(0x0000U, &port))
+                return 3;
+        if (airoha_policy_dsa_tag_parse(0x000cU, &port))
+                return 4;
+        if (airoha_policy_dsa_tag_parse(0x0040U, &port))
+                return 5;
+
+        printf("ok %s\\n", user_ports[port]);
+        return 0;
+}
+"""
+            )
+            subprocess.run(
+                [
+                    "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-I" + str(DSA_HELPER.parent), str(harness), "-o", str(binary),
+                ],
+                check=True,
+            )
+            result = subprocess.run(
+                [str(binary)], text=True, capture_output=True, check=True
+            )
+            self.assertEqual(result.stdout.strip(), "ok lan4")
+
     def test_probe_gate_is_disarmed_and_allocates_before_arming(self):
         patch = KERNEL_PATCH.read_text()
         self.assertIn('debugfs_create_file("policy_probe", 0600', patch)
@@ -402,8 +453,19 @@ class PpeOneWayKernelContractTest(unittest.TestCase):
         normalized = re.sub(r"\s+", " ", added)
         self.assertIn(
             "airoha_ppe_policy_probe_xmit(struct airoha_eth *eth, "
-            "struct sk_buff *skb, struct net_device *egress)",
+            "struct sk_buff *skb, struct net_device *conduit, "
+            "unsigned int dsa_tag)",
             normalized,
+        )
+        self.assertIn("airoha_policy_dsa_tag_parse(dsa_tag, &dsa_port)", added)
+        self.assertIn(
+            "airoha_ppe_policy_probe_dsa_user(conduit, dsa_port)", added
+        )
+        self.assertIn(
+            "airoha_ppe_foe_entry_prepare(eth, &candidate->data, egress", added
+        )
+        self.assertNotIn(
+            "airoha_ppe_foe_entry_prepare(eth, &candidate->data, conduit", added
         )
         self.assertIn("if (!READ_ONCE(ppe->policy_probe.armed) ||", patch)
         self.assertIn("skb->mark != READ_ONCE(ppe->policy_probe.mark)", patch)
@@ -417,7 +479,10 @@ class PpeOneWayKernelContractTest(unittest.TestCase):
             patch.index("airoha_ppe_policy_probe_xmit(dev->eth", tag_index),
             tag_index,
         )
-        self.assertIn("airoha_ppe_policy_probe_xmit(dev->eth, skb, owner_netdev);", patch)
+        self.assertIn(
+            "airoha_ppe_policy_probe_xmit(dev->eth, skb, owner_netdev, tag);",
+            normalized,
+        )
         self.assertIn("ip_is_fragment(iph)", patch)
         self.assertIn("iph->protocol != IPPROTO_TCP", patch)
         self.assertIn("iph->protocol != IPPROTO_UDP", patch)
@@ -509,6 +574,13 @@ class PpeOneWayKernelContractTest(unittest.TestCase):
         package = (ROOT / "Makefile").read_text()
         self.assertIn("999-01-net-airoha-ppe-policy-probe.patch", apply_script)
         self.assertIn("NPU_PPE_POLICY_PROBE_PATCH_SRC", apply_script)
+        self.assertIn("NPU_PPE_POLICY_DSA_SRC", apply_script)
+        self.assertIn("NPU_PPE_POLICY_DSA_DST", apply_script)
+        self.assertIn(
+            'cp -f "$NPU_PPE_POLICY_DSA_SRC" "$NPU_PPE_POLICY_DSA_DST"',
+            apply_script,
+        )
+        self.assertIn('[ -f "$NPU_PPE_POLICY_DSA_DST" ]', apply_script)
         self.assertIn("./probes/ppe-one-way-probe.sh", package)
         self.assertIn("/usr/libexec/npu-policy/ppe-one-way-probe.sh", package)
 

@@ -10,7 +10,7 @@ counters for the one-way acceptance test.
 ---
 --- a/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-11 17:06:41.190367321 +0000
 +++ b/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-11 20:43:36.065669158 +0000
-@@ -737,6 +737,42 @@
+@@ -737,6 +737,48 @@
  #define AIROHA_RXD4_PPE_CPU_REASON	GENMASK(20, 16)
  #define AIROHA_RXD4_FOE_ENTRY		GENMASK(15, 0)
  
@@ -31,6 +31,9 @@ counters for the one-way acceptance test.
 +	unsigned int hash_invalid;
 +	unsigned int insert_calls;
 +	int commit_error;
++	u32 dsa_tag;
++	int dsa_port;
++	char dsa_egress[IFNAMSIZ];
 +};
 +
 +struct airoha_ppe_policy_probe_status {
@@ -47,13 +50,16 @@ counters for the one-way acceptance test.
 +	unsigned int hash_invalid;
 +	unsigned int insert_calls;
 +	int commit_error;
++	u32 dsa_tag;
++	int dsa_port;
++	char dsa_egress[IFNAMSIZ];
 +	u64 foe_packets;
 +};
 +
  struct airoha_ppe {
  	struct airoha_ppe_dev dev;
  	struct airoha_eth *eth;
-@@ -754,6 +790,7 @@
+@@ -754,6 +796,7 @@
  	dma_addr_t foe_stats_dma;
  
  	struct dentry *debugfs_dir;
@@ -61,14 +67,14 @@ counters for the one-way acceptance test.
  	bool hw_initialized;
  };
  
-@@ -873,6 +910,12 @@
+@@ -873,6 +916,12 @@
  void airoha_ppe_set_cpu_port(struct airoha_gdm_dev *dev, u8 ppe_id, u8 fport);
  void airoha_ppe_remove_egress_flows(struct airoha_gdm_dev *dev);
  bool airoha_ppe_is_enabled(struct airoha_eth *eth, int index);
 +int airoha_ppe_policy_probe_arm(struct airoha_ppe *ppe, u32 mark);
 +void airoha_ppe_policy_probe_clear(struct airoha_ppe *ppe);
 +int airoha_ppe_policy_probe_xmit(struct airoha_eth *eth, struct sk_buff *skb,
-+				 struct net_device *egress);
++				 struct net_device *conduit, unsigned int dsa_tag);
 +void airoha_ppe_policy_probe_status(struct airoha_ppe *ppe,
 +				   struct airoha_ppe_policy_probe_status *status);
  void airoha_ppe_check_skb(struct airoha_ppe_dev *dev, struct sk_buff *skb,
@@ -76,7 +82,7 @@ counters for the one-way acceptance test.
  int airoha_ppe_setup_tc_block_cb(struct airoha_ppe_dev *dev, void *type_data);
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c	2026-12-11 17:06:41.190750259 +0000
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c	2026-12-11 20:43:36.066248892 +0000
-@@ -12,10 +12,13 @@
+@@ -12,10 +12,14 @@
  #include <linux/rhashtable.h>
  #include <net/ipv6.h>
  #include <net/pkt_cls.h>
@@ -85,12 +91,13 @@ counters for the one-way acceptance test.
  
  #include "airoha_regs.h"
  #include "airoha_eth.h"
++#include "airoha_policy_dsa.h"
 +
 +static int airoha_ppe_offload_setup(struct airoha_eth *eth);
  #include "airoha_wed.h"
  
  /* Serialize airoha_gdm_dev flags, QDMA pointer and PPE CPU port
-@@ -1232,7 +1235,9 @@
+@@ -1232,7 +1236,9 @@
  	struct airoha_foe_bridge br = {};
  	struct airoha_foe_entry *hwe;
  	bool commit_done = false;
@@ -100,7 +107,7 @@ counters for the one-way acceptance test.
  	u32 index, state;
  
  	spin_lock_bh(&ppe_lock);
-@@ -1241,6 +1246,59 @@
+@@ -1241,6 +1247,59 @@
  	if (!hwe)
  		goto unlock;
  
@@ -160,7 +167,7 @@ counters for the one-way acceptance test.
  	state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1);
  	if (state == AIROHA_FOE_STATE_BIND)
  		goto unlock;
-@@ -1262,12 +1320,27 @@
+@@ -1262,12 +1321,27 @@
  			continue;
  		}
  
@@ -189,7 +196,7 @@ counters for the one-way acceptance test.
  	}
  
  	if (commit_done)
-@@ -1323,6 +1396,247 @@
+@@ -1323,6 +1397,306 @@
  	return 0;
  }
  
@@ -242,6 +249,9 @@ counters for the one-way acceptance test.
 +	ppe->policy_probe.hash_invalid = 0;
 +	ppe->policy_probe.insert_calls = 0;
 +	ppe->policy_probe.commit_error = 0;
++	ppe->policy_probe.dsa_tag = 0;
++	ppe->policy_probe.dsa_port = -1;
++	ppe->policy_probe.dsa_egress[0] = '\0';
 +	ppe->policy_probe.armed = true;
 +	spin_unlock_bh(&ppe->policy_probe.lock);
 +
@@ -265,6 +275,9 @@ counters for the one-way acceptance test.
 +	ppe->policy_probe.mark = 0;
 +	registered = ppe->policy_probe.registered;
 +	ppe->policy_probe.registered = false;
++	ppe->policy_probe.dsa_tag = 0;
++	ppe->policy_probe.dsa_port = -1;
++	ppe->policy_probe.dsa_egress[0] = '\0';
 +	candidate = ppe->policy_probe.candidate;
 +	ppe->policy_probe.candidate = NULL;
 +	spin_unlock_bh(&ppe->policy_probe.lock);
@@ -276,12 +289,35 @@ counters for the one-way acceptance test.
 +	kfree(candidate);
 +}
 +
++static struct net_device *
++airoha_ppe_policy_probe_dsa_user(struct net_device *conduit,
++				 unsigned int dsa_port)
++{
++#if IS_ENABLED(CONFIG_NET_DSA)
++	struct dsa_port *cpu_dp, *dp;
++
++	if (!conduit || !netdev_uses_dsa(conduit))
++		return NULL;
++
++	cpu_dp = conduit->dsa_ptr;
++	list_for_each_entry(dp, &cpu_dp->dst->ports, list) {
++		if (dp->type != DSA_PORT_TYPE_USER ||
++		    dp->index != dsa_port ||
++		    dsa_port_to_conduit(dp) != conduit)
++			continue;
++		return dp->user;
++	}
++#endif
++	return NULL;
++}
++
 +int airoha_ppe_policy_probe_xmit(struct airoha_eth *eth, struct sk_buff *skb,
-+				 struct net_device *egress)
++				 struct net_device *conduit, unsigned int dsa_tag)
 +{
 +	struct airoha_foe_ipv4_tuple *new_tuple, *orig_tuple;
 +	struct airoha_flow_table_entry *candidate;
 +	struct airoha_gdm_dev *egress_dev = NULL;
++	struct net_device *egress = NULL;
 +	struct airoha_ppe *ppe;
 +	struct airoha_flow_data data = {};
 +	struct ethhdr eth_buf, *eth_hdr;
@@ -292,9 +328,11 @@ counters for the one-way acceptance test.
 +	} transport_buf, *transport;
 +	u32 l4_off, l4_len;
 +	u32 failure_stage = 0;
++	unsigned int dsa_port;
++	int dsa_port_status = -1;
 +	int err;
 +
-+	if (!eth || !eth->ppe || !skb || !egress)
++	if (!eth || !eth->ppe || !skb || !conduit)
 +		return -EINVAL;
 +	ppe = eth->ppe;
 +
@@ -309,6 +347,25 @@ counters for the one-way acceptance test.
 +	}
 +	candidate = ppe->policy_probe.candidate;
 +	ppe->policy_probe.busy = true;
++	spin_unlock_bh(&ppe->policy_probe.lock);
++
++	if (!airoha_policy_dsa_tag_parse(dsa_tag, &dsa_port)) {
++		failure_stage = 5;
++		goto unsupported;
++	}
++	dsa_port_status = dsa_port;
++	egress = airoha_ppe_policy_probe_dsa_user(conduit, dsa_port);
++	if (!egress) {
++		failure_stage = 5;
++		goto unsupported;
++	}
++	spin_lock_bh(&ppe->policy_probe.lock);
++	if (ppe->policy_probe.candidate == candidate) {
++		ppe->policy_probe.dsa_tag = dsa_tag;
++		ppe->policy_probe.dsa_port = dsa_port;
++		strscpy(ppe->policy_probe.dsa_egress, egress->name,
++			sizeof(ppe->policy_probe.dsa_egress));
++	}
 +	spin_unlock_bh(&ppe->policy_probe.lock);
 +
 +	if (skb_vlan_tag_present(skb)) {
@@ -399,6 +456,11 @@ counters for the one-way acceptance test.
 +	spin_lock_bh(&ppe->policy_probe.lock);
 +	if (ppe->policy_probe.candidate == candidate) {
 +		ppe->policy_probe.failure_stage = failure_stage;
++		ppe->policy_probe.dsa_tag = dsa_tag;
++		ppe->policy_probe.dsa_port = dsa_port_status;
++		if (egress)
++			strscpy(ppe->policy_probe.dsa_egress, egress->name,
++				sizeof(ppe->policy_probe.dsa_egress));
 +		ppe->policy_probe.tuple_mismatch++;
 +		ppe->policy_probe.busy = false;
 +	}
@@ -426,6 +488,10 @@ counters for the one-way acceptance test.
 +	status->hash_invalid = ppe->policy_probe.hash_invalid;
 +	status->insert_calls = ppe->policy_probe.insert_calls;
 +	status->commit_error = ppe->policy_probe.commit_error;
++	status->dsa_tag = ppe->policy_probe.dsa_tag;
++	status->dsa_port = ppe->policy_probe.dsa_port;
++	strscpy(status->dsa_egress, ppe->policy_probe.dsa_egress,
++		sizeof(status->dsa_egress));
 +	if (ppe->policy_probe.candidate)
 +		hash = ppe->policy_probe.candidate->hash;
 +	spin_unlock_bh(&ppe->policy_probe.lock);
@@ -437,7 +503,7 @@ counters for the one-way acceptance test.
  static int airoha_ppe_get_entry_idle_time(struct airoha_ppe *ppe, u32 ib1)
  {
  	u32 state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, ib1);
-@@ -2175,8 +2489,25 @@
+@@ -2175,8 +2549,25 @@
  	u32 ppe_hash_mask = airoha_ppe_get_total_num_entries(ppe) - 1;
  	u16 now, diff;
  
@@ -464,7 +530,7 @@ counters for the one-way acceptance test.
  
  	now = (u16)jiffies;
  	diff = now - ppe->foe_check_time[hash];
-@@ -2280,6 +2611,7 @@
+@@ -2280,6 +2671,7 @@
  	ppe->dev.ops.check_skb = airoha_ppe_check_skb;
  	ppe->dev.priv = ppe;
  	ppe->eth = eth;
@@ -472,7 +538,7 @@ counters for the one-way acceptance test.
  	eth->ppe = ppe;
  	INIT_LIST_HEAD(&ppe->wed_block_cb_list);
  
-@@ -2344,6 +2676,7 @@
+@@ -2344,6 +2736,7 @@
  	struct airoha_npu *npu;
  	bool was_initialized;
  
@@ -492,18 +558,19 @@ counters for the one-way acceptance test.
  			airoha_ppe_check_skb(&eth->ppe->dev, q->skb, hash,
  					     false);
  
-@@ -3308,6 +3309,8 @@
+@@ -3308,6 +3309,9 @@
  		nboq = channel;
  	} else {
  		tag = airoha_get_dsa_tag(skb, owner_netdev);
 +		if (!ctrl && !pon)
-+			airoha_ppe_policy_probe_xmit(dev->eth, skb, owner_netdev);
++			airoha_ppe_policy_probe_xmit(dev->eth, skb, owner_netdev,
++						     tag);
  		msg0 = FIELD_PREP(QDMA_ETH_TXMSG_CHAN_MASK,
  				  qid / AIROHA_NUM_QOS_QUEUES) |
  		       FIELD_PREP(QDMA_ETH_TXMSG_QUEUE_MASK,
 --- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c	2026-12-11 17:06:41.191837258 +0000
 +++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c	2026-12-11 20:43:36.067002450 +0000
-@@ -309,6 +309,71 @@
+@@ -309,6 +309,72 @@
  	.write = airoha_ppe_debugfs_bind_rate_write,
  };
  
@@ -518,12 +585,13 @@ counters for the one-way acceptance test.
 +	rx17_dma = airoha_qdma_rr(&ppe->eth->qdma[0],
 +				  REG_RX_DMA_IDX(AIROHA_NPU_TUNNEL_RX_RING));
 +	seq_printf(m,
-+		   "armed=%u register=%u mark=%u candidates=%u bound=%u tuple_matches=%u collisions=%u tuple_mismatch=%u failure_stage=%u check_calls=%u hash_invalid=%u insert_calls=%u commit_error=%d ifc_enabled=%u rx17_dma=%u foe_packets=%llu\n",
++		   "armed=%u register=%u mark=%u candidates=%u bound=%u tuple_matches=%u collisions=%u tuple_mismatch=%u failure_stage=%u check_calls=%u hash_invalid=%u insert_calls=%u commit_error=%d dsa_tag=0x%x dsa_port=%d dsa_egress=%s ifc_enabled=%u rx17_dma=%u foe_packets=%llu\n",
 +		   status.armed, status.registered, status.mark,
 +		   status.candidates, status.bound, status.tuple_matches,
 +		   status.collisions, status.tuple_mismatch, status.failure_stage,
 +		   status.check_calls, status.hash_invalid, status.insert_calls,
 +		   status.commit_error,
++		   status.dsa_tag, status.dsa_port, status.dsa_egress,
 +		   (u32)FIELD_GET(FE_IFC_EN_MASK, ifc_cfg),
 +		   (u32)FIELD_GET(RX_RING_DMA_IDX_MASK, rx17_dma),
 +		   status.foe_packets);
@@ -575,7 +643,7 @@ counters for the one-way acceptance test.
  int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
  {
  	ppe->debugfs_dir = debugfs_create_dir("ppe", NULL);
-@@ -320,6 +385,8 @@
+@@ -320,6 +386,8 @@
  			    &airoha_ppe_debugfs_foe_all_fops);
  	debugfs_create_file("bind", 0444, ppe->debugfs_dir, ppe,
  			    &airoha_ppe_debugfs_foe_bind_fops);

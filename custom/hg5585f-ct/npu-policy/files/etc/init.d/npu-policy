@@ -14,9 +14,11 @@ start() {
 }
 
 reload() {
+	/usr/sbin/npu-policyctl ppe-flush >/dev/null 2>&1 || true
 	start
 }
 
 stop() {
+	/usr/sbin/npu-policyctl ppe-flush >/dev/null 2>&1 || true
 	/usr/sbin/npu-policyctl clear
 }

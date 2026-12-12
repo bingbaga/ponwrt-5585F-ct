@@ -46,9 +46,26 @@ PPE_STATUS_PATCH = (
     / "airoha"
     / "998-98-net-airoha-npu-ppe-status.patch"
 )
+PPE_POLICY_PROBE_PATCH = (
+    ROOT.parent
+    / "patches"
+    / "airoha"
+    / "999-01-net-airoha-ppe-policy-probe.patch"
+)
 
 
 class NetlinkCliTest(unittest.TestCase):
+    def test_customization_stages_all_v8_kernel_patches_and_probe_tools(self):
+        script = (ROOT.parent / "apply-customizations.sh").read_text()
+        for patch in (
+            "998-95-net-airoha-npu-ppe-direct-caps.patch",
+            "998-96-net-airoha-npu-ppe-probe.patch",
+            "998-97-net-airoha-npu-ppe-probe-arm.patch",
+            "998-98-net-airoha-npu-ppe-status.patch",
+        ):
+            self.assertIn(patch, script)
+        self.assertIn('cp -a "$NPU_POLICY_PACKAGE_SRC/probes"', script)
+
     def test_kernel_status_exposes_ppe_capabilities_and_counters(self):
         patch = PPE_STATUS_PATCH.read_text()
         self.assertIn(
@@ -180,6 +197,46 @@ class NetlinkCliTest(unittest.TestCase):
                 "final patch hunk has mismatched counts",
             )
 
+    def test_ppe_policy_probe_patch_hunks_match_declared_line_counts(self):
+        current = None
+        for line_number, line in enumerate(PPE_POLICY_PROBE_PATCH.read_text().splitlines(), 1):
+            match = re.match(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line)
+            if match:
+                if current:
+                    self.assertEqual(
+                        (current[0], current[1]),
+                        (current[2], current[3]),
+                        f"hunk ending before line {line_number} has mismatched counts",
+                    )
+                current = [
+                    int(match.group(2) or 1),
+                    int(match.group(4) or 1),
+                    0,
+                    0,
+                ]
+                continue
+            if not current:
+                continue
+            if line.startswith("--- ") or line.startswith("+++ "):
+                continue
+            if line.startswith("-"):
+                current[2] += 1
+            elif line.startswith("+"):
+                current[3] += 1
+            elif line.startswith(" ") or line == "":
+                current[2] += 1
+                current[3] += 1
+            elif line.startswith("\\"):
+                continue
+            elif current[2] == current[0] and current[3] == current[1]:
+                current = None
+        if current:
+            self.assertEqual(
+                (current[0], current[1]),
+                (current[2], current[3]),
+                "final patch hunk has mismatched counts",
+            )
+
     def test_kernel_patch_hunks_have_valid_prefixes_and_new_positions(self):
         hunk_header = re.compile(
             r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@"
@@ -191,6 +248,7 @@ class NetlinkCliTest(unittest.TestCase):
             PPE_CAPS_PATCH,
             PPE_PROBE_ARM_PATCH,
             PPE_STATUS_PATCH,
+            PPE_POLICY_PROBE_PATCH,
         ):
             lines = patch.read_text().splitlines()
             index = 0

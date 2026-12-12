@@ -9,24 +9,12 @@ handoff CPU tuple removes all verified bits before Core can consume them.
 ---
 --- a/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
 +++ b/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
-@@ -53,12 +53,17 @@
- #define AIROHA_NPU_TUNNEL_FW		"airoha/tunnel_core6.bin"
- #define AIROHA_NPU_TUNNEL_HART		6U
- #define AIROHA_NPU_TUNNEL_IFC_BASE	50U
- #define AIROHA_NPU_POLICY_IFC_RESERVED	50U
- #define AIROHA_NPU_TUNNEL_IFC_MAX	29U /* 51..79; policy owns rule 50 */
- #define AIROHA_NPU_POLICY_IFC_BASE	AIROHA_NPU_POLICY_IFC_RESERVED
- #define AIROHA_NPU_TUNNEL_MAX_NEIGHS	64U
- #define AIROHA_NPU_TUNNEL_MAX_EPORTS	8U
- #define AIROHA_NPU_TUNNEL_MAX_MANUAL_DH	16U
+@@ -60,0 +60,5 @@
 +#define AIROHA_NPU_PPE_INJECT_VERIFIED	0U
 +#define AIROHA_NPU_PPE_FOE_FIRST_VERIFIED	0U
 +#define AIROHA_NPU_PPE_HANDOFF_FPORT	4U
 +#define AIROHA_NPU_PPE_DEFAULT_CPU_PORT	5U
 +#define AIROHA_NPU_PPE_DEFAULT_CPU_NBQ	0U
- 
- #define REG_FE_IFC_CMD			(CSR_IFC_BASE + 0x04)
- #define REG_FE_IFC_DATA0		(CSR_IFC_BASE + 0x10)
 @@ -520,3 +525,27 @@
 +static u32 airoha_ppe_npu_policy_caps(struct airoha_eth *eth)
 +{

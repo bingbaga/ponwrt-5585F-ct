@@ -36,27 +36,51 @@ return view.extend({
 
 	render: function(data) {
 		var status = data[1] || {};
-		var m = new form.Map('npu_policy', _('NPU Mangle Rules'),
-		_('The first 8 supported enabled rules are evaluated from top to bottom in Core 6. Drag rows to reorder; later rules remain Linux/nftables only.'));
-		var banner = m.section(form.NamedSection, 'settings', 'settings', _('Global NPU Settings'));
+		var engine = status.engine || uci.get('npu_policy', 'settings', 'engine') || 'ppe';
+		var m = new form.Map('npu_policy', _('PPe-first Policy Mangle Rules'),
+			_('PPe-first mode keeps FE IFC off and evaluates address lists (such as CN) in Linux nftables on first packets only. Direct rules stay conntrack-tracked for normal bidirectional PPe offload; policy-route rules bind mature IPv4 TCP/UDP flows into one-way PPe FOEs automatically. Drag rows to reorder.'));
+		var banner = m.section(form.NamedSection, 'settings', 'settings', _('Global Policy Engine Settings'));
 		var o = banner.option(form.Flag, 'enabled', _('Enable policy service'));
 		o.rmempty = false;
-		o = banner.option(form.Value, 'npu_capture', _('Global NPU capture prefix'),
-			_('FE IFC safety envelope. A broad capture is harmless for correctness because Core 6 checks the exact list before acting.'));
+
+		o = banner.option(form.ListValue, 'engine', _('Policy engine'));
+		o.value('ppe', _('PPe-first (one-way FOE, FE IFC off)'));
+		o.value('npu', _('Legacy NPU Core 6 snapshot (research)'));
+		o.default = 'ppe';
+		o.rmempty = false;
+
+		o = banner.option(form.Value, 'npu_capture', _('Global NPU capture prefix (deprecated)'),
+			_('Deprecated in PPe-first mode and never programmed while engine=ppe. Used only by legacy NPU Core 6 research mode.'));
 		o.datatype = 'cidr4';
-	o = banner.option(form.DummyValue, '_status', _('Runtime status'));
-	o.rawhtml = false;
-	o.cfgvalue = function() {
-		if (!status.enabled) return _('Policy disabled');
-			if (status.npu_enabled && status.ppe_inject_verified && !status.ppe_foe_first_verified)
-				return _('NPU active: direct traffic uses PPe handoff, but the hardware probe shows IFC still sees mature-flow packets; keep a scoped capture.');
-		if (status.npu_enabled) return _('NPU active: %s/%s rules, %s actions, %s lists, %s ranges; flow cache %s hits / %s misses')
-			.format(status.npu_rule_count || 0, status.rule_count || 0,
-				status.action_count || 0, status.list_count || 0,
-				status.ranges || 0, status.flow_hits || 0,
-				status.flow_misses || 0);
-		return _('Linux fallback active; NPU not active');
-	};
+		o.depends('engine', 'npu');
+
+		o = banner.option(form.DummyValue, '_status', _('Runtime status'));
+		o.rawhtml = false;
+		o.cfgvalue = function() {
+			if (!status.enabled)
+				return _('Policy disabled');
+			if (engine == 'ppe') {
+				if (!status.ppe_status_available)
+					return _('PPe-first unavailable: kernel policy_status debugfs missing; Linux fallback active');
+				if (status.ifc_enabled)
+					return _('PPe-first blocked: FE IFC must be off (overlapping NPU tunnel IFC conflict); Linux fallback active');
+				if (status.ppe_policy_active)
+					return _('PPe-first active (FE IFC off): marks=%s (%s), candidate=%s, bound=%s, pending=%s, collision=%s, stale=%s, fallback=%s')
+						.format(status.policy_marks || 0, status.policy_active_marks || 'none',
+							status.policy_candidates || 0, status.policy_bound || 0,
+							status.policy_pending || 0, status.policy_collisions || 0,
+							status.policy_stale || 0, status.policy_fallback || 0);
+				return _('PPe-first standby (FE IFC off): no active policy marks registered; Linux fallback active');
+			}
+			if (status.npu_enabled)
+				return _('Legacy NPU active: %s/%s rules, %s actions, %s lists, %s ranges; flow cache %s hits / %s misses')
+					.format(status.npu_rule_count || 0, status.rule_count || 0,
+						status.action_count || 0, status.list_count || 0,
+						status.ranges || 0, status.flow_hits || 0,
+						status.flow_misses || 0);
+			return _('Linux fallback active; offload engine unavailable');
+		};
+
 		var s = m.section(form.TypedSection, 'rule', _('Mangle Rules'));
 		s.anonymous = false;
 		s.addremove = true;
@@ -123,9 +147,8 @@ return view.extend({
 		o.depends('protocol', 'udp');
 
 		o = s.option(form.ListValue, 'action', _('Action'));
-		o.value('direct', _('Direct (PPe preferred)'));
-		o.value('linux', _('Direct (Linux only)'));
-		o.value('route', _('Policy route'));
+		o.value('direct', _('Direct (normal routing / PPe flowtable)'));
+		o.value('route', _('Policy route (one-way PPe FOE)'));
 		o.default = 'direct';
 		o.rmempty = false;
 
@@ -137,44 +160,21 @@ return view.extend({
 		o = s.option(form.Flag, 'dec_ttl', _('Decrement TTL'));
 		o.default = '1';
 
-		o = s.option(form.DummyValue, '_npu', _('NPU eligibility'));
+		o = s.option(form.DummyValue, '_offload', _('Offload behavior'));
 		o.cfgvalue = function(sid) {
 			if (uci.get('npu_policy', sid, 'enabled') == '0')
 				return _('Disabled');
-			var first = uci.sections('npu_policy', 'rule').find(function(sec) {
-				return uci.get('npu_policy', sec['.name'], 'enabled') != '0';
-			});
-			var enabledRules = uci.sections('npu_policy', 'rule').filter(function(sec) {
-				return uci.get('npu_policy', sec['.name'], 'enabled') != '0';
-			});
-			var index = enabledRules.findIndex(function(sec) {
-				return sec['.name'] == sid;
-			});
-			if (index < 0 || index >= 8)
-				return _('Linux only: outside the first 8 enabled rule slots');
 			var selectedAction = uci.get('npu_policy', sid, 'action') || 'direct';
-			if (selectedAction == 'linux')
-				return _('NPU action 0: explicit Linux/CDM direct fallback');
-			if (selectedAction == 'direct') {
-				if (status.ppe_ready && status.ppe_inject_verified && !status.ppe_foe_first_verified)
-					return _('PPe direct handoff verified; scoped capture required because IFC precedes mature FOE');
-				if (status.ppe_ready && status.ppe_inject_verified)
-					return _('PPe direct handoff verified with FOE-first hardware behavior');
-				return _('PPe preferred; currently resolves to Linux/CDM until the injection probe passes');
-			}
+			if (selectedAction == 'direct')
+				return _('Direct (no notrack): normal routing + bidirectional PPe flowtable; zero Core 6 upload');
 			var route = uci.get('npu_policy', sid, 'route');
-			if (!route || !uci.get('npu_policy', route, 'device'))
-				return _('Linux only: policy-route device is required for NPU redirect');
-			var src = uci.get('npu_policy', sid, 'src_list');
-			var dst = uci.get('npu_policy', sid, 'dst_list');
-			var hasImported = (src && uci.get('npu_policy', src, 'source_file')) ||
-				(dst && uci.get('npu_policy', dst, 'source_file'));
-			var capture = uci.get('npu_policy', 'settings', 'npu_capture');
-			if (!capture)
-				return _('Linux only: capture prefix is missing');
-			if (hasImported)
-				return _('NPU candidate: shared imported list with prefix-epoch cache invalidation');
-			return _('NPU candidate: ordered rule, shared list, action ID and flow cache');
+			if (!route)
+				return _('Fallback only: policy route missing');
+			if (!status.ppe_status_available)
+				return _('Fallback only: PPe-first status unavailable');
+			if (status.ifc_enabled)
+				return _('Fallback only: FE IFC must be off');
+			return _('PPe-first candidate: first packets in Linux, mature IPv4 TCP/UDP bound to one-way PPe FOE (collision/unsupported falls back to Linux)');
 		};
 
 		reloadPolicy(m);

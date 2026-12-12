@@ -1,5 +1,6 @@
 config settings 'settings'
 	option enabled '0'
+	option engine 'ppe'
 	option npu_capture '192.168.0.0/16'
 
 config address_list 'lan_clients'

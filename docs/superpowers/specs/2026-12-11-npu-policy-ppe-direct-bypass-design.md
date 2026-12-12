@@ -281,6 +281,13 @@ packet hit hardware. NPU counters prove classification and handoff only.
 
 No runtime claim is allowed until both probes are recorded.
 
+Live result on 2026-12-11: Probe 2 **FAILED**. An established TCP FOE continued
+to pass replies through PPe, but every sampled LAN-side packet advanced RX17,
+Core 6 `rx_pkts`, and `cdm_fallback`. With policy restored and IFC disabled,
+RX17 stopped advancing while the same flow continued. Therefore
+`PPE_FOE_FIRST_VERIFIED` is disabled and a broad `0.0.0.0/0` capture requires a
+verified source/ingress scope before claiming majority-traffic isolation.
+
 ### Probe 1: PPe injection
 
 Preconditions:

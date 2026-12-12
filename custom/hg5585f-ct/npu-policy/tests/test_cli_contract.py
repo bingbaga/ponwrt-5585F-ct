@@ -26,6 +26,12 @@ class CliContractTest(unittest.TestCase):
         self.uci_show = self.root / "uci-show.txt"
         self.nft_dump = self.root / "nft.conf"
         self.log = self.root / "calls.log"
+        self.tunnel_status = self.root / "tunnel_status"
+        self.tunnel_status.write_text("enabled=1 ifc_active=0 ifc_rules=0 ifc_cfg=0x00ffbb1e\n")
+        self.ppe_marks = self.root / "ppe_marks"
+        self.ppe_marks.write_text("")
+        self.ppe_status = self.root / "ppe_status"
+        self.ppe_status.write_text("policy_engine=ppe ifc_enabled=0 policy_marks=0\n")
         self.config.write_text(textwrap.dedent("""
             config policy 'main'
                 option enabled '1'
@@ -100,6 +106,9 @@ class CliContractTest(unittest.TestCase):
             "NPU_TEST_NFT_DUMP": str(self.nft_dump),
             "NPU_POLICY_STATE": str(self.root / "state"),
             "NPU_POLICY_LIST_DIR": str(self.root / "lists"),
+            "NPU_TUNNEL_STATUS_FILE": str(self.tunnel_status),
+            "NPU_PPE_MARKS_FILE": str(self.ppe_marks),
+            "NPU_PPE_STATUS_FILE": str(self.ppe_status),
         })
         if extra_env:
             env.update(extra_env)
@@ -145,9 +154,10 @@ class CliContractTest(unittest.TestCase):
 
 
 class OrderedPolicyCliTest(CliContractTest):
-    def _set_ordered_config(self, first_action="route", include_device=True):
+    def _set_ordered_config(self, first_action="route", include_device=True, engine="npu"):
         device = "br-lan" if include_device else ""
-        self.uci_show.write_text(textwrap.dedent(f"""
+        engine_line = f"npu_policy.settings.engine='{engine}'\n" if engine is not None else ""
+        self.uci_show.write_text(engine_line + textwrap.dedent(f"""
             npu_policy.settings=settings
             npu_policy.settings.enabled='1'
             npu_policy.settings.npu_capture='192.168.0.0/16'
@@ -388,6 +398,7 @@ class OrderedPolicyCliTest(CliContractTest):
         lines = [
             "npu_policy.settings=settings",
             "npu_policy.settings.enabled='1'",
+            "npu_policy.settings.engine='npu'",
             "npu_policy.settings.npu_capture='0.0.0.0/0'",
         ]
         for index in range(11):
@@ -438,6 +449,95 @@ class OrderedPolicyCliTest(CliContractTest):
         self.assertIn("interface name exceeds IFNAMSIZ", result.stderr)
         calls = self.log.read_text() if self.log.exists() else ""
         self.assertNotIn("netlink set", calls)
+
+    def test_ppe_engine_splits_direct_and_route_notrack_and_skips_npu_snapshot(self):
+        self._set_ordered_config(first_action="direct", engine="ppe")
+        result = self._run("apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.log.read_text()
+        self.assertIn("netlink clear", calls)
+        self.assertNotIn("netlink set", calls)
+        generated = self.nft_dump.read_text()
+        raw_section = generated.split("chain raw {")[1].split("chain mangle {")[0]
+        mangle_section = generated.split("chain mangle {")[1]
+        # Direct rule must return in raw WITHOUT notrack so CN flows stay conntrack-tracked.
+        self.assertIn("# First rule", raw_section)
+        first_raw = raw_section.split("# First rule")[1].split("# Second rule")[0]
+        self.assertNotIn("notrack", first_raw)
+        self.assertIn("return", first_raw)
+        # Route rule must set notrack in raw and mark in mangle, scoped to client source list.
+        second_raw = raw_section.split("# Second rule")[1]
+        self.assertIn("notrack return", second_raw)
+        self.assertIn("ip saddr { 192.168.99.0/24, 192.168.100.0/24 }", second_raw)
+        first_mangle = mangle_section.split("# First rule")[1].split("# Second rule")[0]
+        self.assertIn("return", first_mangle)
+        self.assertNotIn("meta mark set", first_mangle)
+        second_mangle = mangle_section.split("# Second rule")[1]
+        self.assertIn("meta mark set 0x100 return", second_mangle)
+        self.assertEqual(self.ppe_marks.read_text().strip(), "add 100")
+
+    def test_default_engine_is_ppe_with_large_cn_named_set(self):
+        self._set_ordered_config(first_action="direct", engine=None)
+        list_dir = self.root / "lists"
+        list_dir.mkdir()
+        imported = list_dir / "cn.txt"
+        shutil.copyfile(CN_FIXTURE, imported)
+        uci_show = self.uci_show.read_text().replace(
+            "npu_policy.targets.entry='192.168.199.0/24'\n", ""
+        ).replace(
+            "npu_policy.targets.entry='192.168.200.0/24'\n", ""
+        ).replace(
+            "npu_policy.targets.name='Targets'\n",
+            "npu_policy.targets.name='Targets'\n"
+            f"npu_policy.targets.source_file='{imported}'\n",
+        )
+        self.uci_show.write_text(uci_show)
+        result = self._run("apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.log.read_text()
+        self.assertIn("netlink clear", calls)
+        self.assertNotIn("netlink set", calls)
+        generated = self.nft_dump.read_text()
+        self.assertIn("set list_targets", generated)
+        self.assertIn("flags interval", generated)
+        self.assertIn("auto-merge", generated)
+        self.assertIn("1.1.8.0/24", generated)
+        self.assertIn("@list_targets", generated)
+
+    def test_ppe_engine_rejects_active_fe_ifc_and_keeps_linux_fallback(self):
+        self._set_ordered_config(first_action="route", engine="ppe")
+        self.tunnel_status.write_text("enabled=1 ifc_active=1 ifc_rules=1 ifc_cfg=0x00ffbb1f\n")
+        result = self._run("apply")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("FE IFC is active", result.stderr)
+        calls = self.log.read_text()
+        self.assertIn("nft -f", calls)
+        self.assertIn("ip rule add priority 100 fwmark 256/0xffffffff table 100", calls)
+        self.assertNotIn("netlink set", calls)
+        self.assertEqual(self.ppe_marks.read_text().strip(), "clear")
+
+    def test_ppe_engine_rejects_unverifiable_fe_ifc_status(self):
+        self._set_ordered_config(first_action="route", engine="ppe")
+        self.tunnel_status.unlink()
+        self.ppe_status.unlink()
+        result = self._run("apply")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot verify FE IFC is disabled", result.stderr)
+        calls = self.log.read_text()
+        self.assertIn("nft -f", calls)
+        self.assertEqual(self.ppe_marks.read_text().strip(), "clear")
+
+    def test_ppe_engine_rejects_linux_only_action(self):
+        self._set_ordered_config(first_action="linux", engine="ppe")
+        result = self._run("apply")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("action=linux is unsupported in engine=ppe", result.stderr)
+
+    def test_ppe_flush_command_clears_policy_marks(self):
+        self.ppe_marks.write_text("add 100\n")
+        result = self._run("ppe-flush")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.ppe_marks.read_text().strip(), "clear")
 
 
 if __name__ == "__main__":

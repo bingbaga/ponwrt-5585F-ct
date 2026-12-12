@@ -15,8 +15,20 @@ NPU_TUNNEL_CTRL_PATCH_SRC="$SCRIPT_DIR/patches/airoha/998-92-net-airoha-npu-tunn
 NPU_TUNNEL_CTRL_PATCH_DST=target/linux/airoha/patches-6.18/998-92-net-airoha-npu-tunnel-ctrl.patch
 NPU_POLICY_PATCH_SRC="$SCRIPT_DIR/patches/airoha/998-93-net-airoha-npu-policy-netlink.patch"
 NPU_POLICY_PATCH_DST=target/linux/airoha/patches-6.18/998-93-net-airoha-npu-policy-netlink.patch
+NPU_PPE_CAPS_PATCH_SRC="$SCRIPT_DIR/patches/airoha/998-95-net-airoha-npu-ppe-direct-caps.patch"
+NPU_PPE_CAPS_PATCH_DST=target/linux/airoha/patches-6.18/998-95-net-airoha-npu-ppe-direct-caps.patch
+NPU_PPE_PROBE_PATCH_SRC="$SCRIPT_DIR/patches/airoha/998-96-net-airoha-npu-ppe-probe.patch"
+NPU_PPE_PROBE_PATCH_DST=target/linux/airoha/patches-6.18/998-96-net-airoha-npu-ppe-probe.patch
+NPU_PPE_ARM_PATCH_SRC="$SCRIPT_DIR/patches/airoha/998-97-net-airoha-npu-ppe-probe-arm.patch"
+NPU_PPE_ARM_PATCH_DST=target/linux/airoha/patches-6.18/998-97-net-airoha-npu-ppe-probe-arm.patch
+NPU_PPE_STATUS_PATCH_SRC="$SCRIPT_DIR/patches/airoha/998-98-net-airoha-npu-ppe-status.patch"
+NPU_PPE_STATUS_PATCH_DST=target/linux/airoha/patches-6.18/998-98-net-airoha-npu-ppe-status.patch
 NPU_PPE_POLICY_PROBE_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-01-net-airoha-ppe-policy-probe.patch"
 NPU_PPE_POLICY_PROBE_PATCH_DST=target/linux/airoha/patches-6.18/999-01-net-airoha-ppe-policy-probe.patch
+NPU_PPE_POLICY_FLOW_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-02-net-airoha-ppe-policy-flow.patch"
+NPU_PPE_POLICY_FLOW_PATCH_DST=target/linux/airoha/patches-6.18/999-02-net-airoha-ppe-policy-flow.patch
+NPU_PPE_POLICY_DSA_SRC="$SCRIPT_DIR/npu-policy/airoha_policy_dsa.h"
+NPU_PPE_POLICY_DSA_DST=target/linux/airoha/files-6.18/drivers/net/ethernet/airoha/airoha_policy_dsa.h
 NPU_POLICY_PACKAGE_SRC="$SCRIPT_DIR/npu-policy"
 NPU_POLICY_PACKAGE_DST=package/npu-policy
 NPU_LUCI_OVERLAY="$SCRIPT_DIR/luci-app-airoha-npu-overlay"
@@ -355,7 +367,13 @@ log "patched worktree AN7581 PPE default bind_rate to 0x00050005"
 [ -f "$NPU_TUNNEL_RING_PATCH_SRC" ] || die "missing $NPU_TUNNEL_RING_PATCH_SRC"
 [ -f "$NPU_TUNNEL_CTRL_PATCH_SRC" ] || die "missing $NPU_TUNNEL_CTRL_PATCH_SRC"
 [ -f "$NPU_POLICY_PATCH_SRC" ] || die "missing $NPU_POLICY_PATCH_SRC"
+[ -f "$NPU_PPE_CAPS_PATCH_SRC" ] || die "missing $NPU_PPE_CAPS_PATCH_SRC"
+[ -f "$NPU_PPE_PROBE_PATCH_SRC" ] || die "missing $NPU_PPE_PROBE_PATCH_SRC"
+[ -f "$NPU_PPE_ARM_PATCH_SRC" ] || die "missing $NPU_PPE_ARM_PATCH_SRC"
+[ -f "$NPU_PPE_STATUS_PATCH_SRC" ] || die "missing $NPU_PPE_STATUS_PATCH_SRC"
 [ -f "$NPU_PPE_POLICY_PROBE_PATCH_SRC" ] || die "missing $NPU_PPE_POLICY_PROBE_PATCH_SRC"
+[ -f "$NPU_PPE_POLICY_FLOW_PATCH_SRC" ] || die "missing $NPU_PPE_POLICY_FLOW_PATCH_SRC"
+[ -f "$NPU_PPE_POLICY_DSA_SRC" ] || die "missing $NPU_PPE_POLICY_DSA_SRC"
 [ -f "$NPU_AUX_FW_GEN" ] || die "missing $NPU_AUX_FW_GEN"
 [ -f "$NPU_AUX_VERIFY_SRC" ] || die "missing $NPU_AUX_VERIFY_SRC"
 rm -f target/linux/airoha/patches-6.18/998-net-airoha-npu-aux-core5-firmware.patch \
@@ -365,7 +383,14 @@ cp -f "$NPU_AUX_PATCH_SRC" "$NPU_AUX_PATCH_DST"
 cp -f "$NPU_TUNNEL_RING_PATCH_SRC" "$NPU_TUNNEL_RING_PATCH_DST"
 cp -f "$NPU_TUNNEL_CTRL_PATCH_SRC" "$NPU_TUNNEL_CTRL_PATCH_DST"
 cp -f "$NPU_POLICY_PATCH_SRC" "$NPU_POLICY_PATCH_DST"
+cp -f "$NPU_PPE_CAPS_PATCH_SRC" "$NPU_PPE_CAPS_PATCH_DST"
+cp -f "$NPU_PPE_PROBE_PATCH_SRC" "$NPU_PPE_PROBE_PATCH_DST"
+cp -f "$NPU_PPE_ARM_PATCH_SRC" "$NPU_PPE_ARM_PATCH_DST"
+cp -f "$NPU_PPE_STATUS_PATCH_SRC" "$NPU_PPE_STATUS_PATCH_DST"
 cp -f "$NPU_PPE_POLICY_PROBE_PATCH_SRC" "$NPU_PPE_POLICY_PROBE_PATCH_DST"
+cp -f "$NPU_PPE_POLICY_FLOW_PATCH_SRC" "$NPU_PPE_POLICY_FLOW_PATCH_DST"
+mkdir -p "$(dirname "$NPU_PPE_POLICY_DSA_DST")"
+cp -f "$NPU_PPE_POLICY_DSA_SRC" "$NPU_PPE_POLICY_DSA_DST"
 mkdir -p files/usr/share/airoha-npu-poc files/lib/firmware/airoha files/usr/libexec
 if command -v python3 >/dev/null 2>&1; then
     python3 "$NPU_AUX_FW_GEN" --self-test -o "$NPU_AUX_FW_DST"
@@ -392,6 +417,7 @@ cp -f "$NPU_POLICY_PACKAGE_SRC/Makefile" "$NPU_POLICY_PACKAGE_DST/Makefile"
 cp -f "$NPU_POLICY_PACKAGE_SRC/npu-policy-netlink.c" "$NPU_POLICY_PACKAGE_DST/npu-policy-netlink.c"
 cp -f "$NPU_POLICY_PACKAGE_SRC/npu_policy_abi.h" "$NPU_POLICY_PACKAGE_DST/npu_policy_abi.h"
 cp -a "$NPU_POLICY_PACKAGE_SRC/files" "$NPU_POLICY_PACKAGE_DST/files"
+cp -a "$NPU_POLICY_PACKAGE_SRC/probes" "$NPU_POLICY_PACKAGE_DST/probes"
 chmod 0755 "$NPU_POLICY_PACKAGE_DST/files/usr/sbin/npu-policyctl" \
 	"$NPU_POLICY_PACKAGE_DST/files/etc/init.d/npu-policy"
 log "injected npu-policy package and 998-93 generic-netlink policy control"
@@ -447,7 +473,13 @@ grep -q 'airoha_fe_wr(eth, REG_PPE_BIND_RATE(i), 0x00050005);' "$PPE_BIND_PATCH"
 [ -f "$NPU_TUNNEL_RING_PATCH_DST" ] || die "NPU exclusive tunnel RX17/TX31 kernel patch missing"
 [ -f "$NPU_TUNNEL_CTRL_PATCH_DST" ] || die "NPU automatic tunnel control plane kernel patch missing"
 [ -f "$NPU_POLICY_PATCH_DST" ] || die "NPU generic-netlink policy patch missing"
+[ -f "$NPU_PPE_CAPS_PATCH_DST" ] || die "NPU PPe capability patch missing"
+[ -f "$NPU_PPE_PROBE_PATCH_DST" ] || die "NPU PPe probe gate patch missing"
+[ -f "$NPU_PPE_ARM_PATCH_DST" ] || die "NPU PPe probe arm patch missing"
+[ -f "$NPU_PPE_STATUS_PATCH_DST" ] || die "NPU PPe status patch missing"
 [ -f "$NPU_PPE_POLICY_PROBE_PATCH_DST" ] || die "NPU one-way PPe policy probe patch missing"
+[ -f "$NPU_PPE_POLICY_FLOW_PATCH_DST" ] || die "NPU production PPe policy flow patch missing"
+[ -f "$NPU_PPE_POLICY_DSA_DST" ] || die "NPU DSA tag parser header missing"
 [ -s "$NPU_AUX_FW_DST" ] || die "NPU AMP Tunnel PoC RV32 binary missing"
 if command -v clang >/dev/null 2>&1 && command -v ld.lld >/dev/null 2>&1; then
     [ -s "$NPU_TUNNEL_FW_DST" ] || die "NPU Core 6 tunnel firmware missing in /usr/share/airoha-npu-poc"
@@ -455,6 +487,8 @@ if command -v clang >/dev/null 2>&1 && command -v ld.lld >/dev/null 2>&1; then
 fi
 [ -x "$NPU_AUX_VERIFY_DST" ] || die "verify-npu-amp.sh is not executable"
 [ -x "$NPU_POLICY_PACKAGE_DST/files/usr/sbin/npu-policyctl" ] || die "npu-policyctl is not executable"
+[ -x "$NPU_POLICY_PACKAGE_DST/probes/ppe-probe.sh" ] || die "ppe-probe.sh is not executable"
+[ -x "$NPU_POLICY_PACKAGE_DST/probes/ppe-one-way-probe.sh" ] || die "ppe-one-way-probe.sh is not executable"
 [ -x files/usr/libexec/ponwrt-net-tuning.sh ] || die "ponwrt-net-tuning.sh is not executable"
 grep -q 'phy1-ap0' files/usr/libexec/ponwrt-net-tuning.sh || die "phy1-ap0 light RPS rule missing"
 [ -f files/usr/share/luci/menu.d/luci-app-vantage.json ] || die "vantage menu file missing"

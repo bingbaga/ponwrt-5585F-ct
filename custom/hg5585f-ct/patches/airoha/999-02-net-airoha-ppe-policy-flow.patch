@@ -1,0 +1,914 @@
+From: HG5585F-CT Maintainer <hg5585f-ct@local>
+Subject: [PATCH] net: airoha: add production PPe-first one-way policy flow manager
+
+Add a default-off production one-way PPe policy flow manager for explicitly
+marked IPv4 TCP/UDP flows. Control plane registers up to 8 exact 32-bit policy
+marks via /sys/kernel/debug/ppe/policy_marks and inspects counters via
+/sys/kernel/debug/ppe/policy_status.
+
+Marked routed packets register a preallocated software candidate in the normal
+foe_flow hash table without ever committing directly from xmit; existing PPe
+miss arbitration binds exact-tuple matches without overwriting unrelated bound
+slots. Neighbor, bridge FDB, netdev, egress, reload, and deinit events flush
+policy entries deterministically and always fail open to Linux.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -562,6 +562,7 @@
+ 
+ enum airoha_flow_entry_type {
+ 	FLOW_TYPE_L4,
++	FLOW_TYPE_L4_POLICY,
+ 	FLOW_TYPE_L2,
+ 	FLOW_TYPE_L2_SUBFLOW,
+ };
+@@ -779,6 +780,70 @@
+ 	u64 foe_packets;
+ };
+ 
++#define AIROHA_PPE_POLICY_MAX_MARKS		8
++#define AIROHA_PPE_POLICY_MAX_FLOWS		512
++
++enum airoha_ppe_policy_slot_state {
++	AIROHA_PPE_POLICY_FREE = 0,
++	AIROHA_PPE_POLICY_PENDING,
++	AIROHA_PPE_POLICY_BOUND,
++};
++
++struct airoha_ppe_policy_slot {
++	struct list_head pool_node;
++	u32 generation;
++	u32 mark;
++	unsigned long created;
++	unsigned long last_seen;
++	u8 state;
++	/* Must be last: embeds airoha_flow_table_entry with trailing flex array. */
++	struct airoha_flow_table_entry entry;
++};
++
++struct airoha_ppe_policy_flow {
++	spinlock_t lock;
++	atomic_t generation;
++	u32 marks[AIROHA_PPE_POLICY_MAX_MARKS];
++	unsigned int mark_count;
++	struct airoha_ppe_policy_slot *slots;
++	struct list_head free_list;
++	struct list_head active_list;
++	unsigned int active_count;
++	unsigned int candidates;
++	unsigned int bound;
++	unsigned int pending;
++	unsigned int commit_errors;
++	unsigned int removed;
++	unsigned int collisions;
++	unsigned int stale;
++	unsigned int fallback;
++	unsigned int flushes;
++	struct work_struct flush_work;
++	struct delayed_work gc_work;
++	struct notifier_block netdev_nb;
++	struct notifier_block netevent_nb;
++#if IS_ENABLED(CONFIG_NET_SWITCHDEV)
++	struct notifier_block switchdev_nb;
++	bool switchdev_nb_registered;
++#endif
++	bool netdev_nb_registered;
++	bool netevent_nb_registered;
++};
++
++struct airoha_ppe_policy_flow_status {
++	u32 generation;
++	unsigned int marks;
++	unsigned int candidates;
++	unsigned int bound;
++	unsigned int pending;
++	unsigned int commit_errors;
++	unsigned int removed;
++	unsigned int collisions;
++	unsigned int stale;
++	unsigned int fallback;
++	unsigned int flushes;
++};
++
+ struct airoha_ppe {
+ 	struct airoha_ppe_dev dev;
+ 	struct airoha_eth *eth;
+@@ -797,6 +862,7 @@
+ 
+ 	struct dentry *debugfs_dir;
+ 	struct airoha_ppe_policy_probe policy_probe;
++	struct airoha_ppe_policy_flow policy_flow;
+ 	bool hw_initialized;
+ };
+ 
+@@ -922,6 +988,16 @@
+ 				 struct net_device *conduit, unsigned int dsa_tag);
+ void airoha_ppe_policy_probe_status(struct airoha_ppe *ppe,
+ 				   struct airoha_ppe_policy_probe_status *status);
++bool airoha_ppe_policy_mark_allowed(struct airoha_ppe *ppe, u32 mark);
++int airoha_ppe_policy_flow_add_mark(struct airoha_ppe *ppe, u32 mark);
++void airoha_ppe_policy_flow_flush(struct airoha_ppe *ppe);
++void airoha_ppe_policy_flow_clear(struct airoha_ppe *ppe);
++int airoha_ppe_policy_candidate_xmit(struct airoha_eth *eth,
++				     struct sk_buff *skb,
++				     struct net_device *conduit,
++				     unsigned int dsa_tag);
++void airoha_ppe_policy_flow_get_status(struct airoha_ppe *ppe,
++				       struct airoha_ppe_policy_flow_status *status);
+ void airoha_ppe_check_skb(struct airoha_ppe_dev *dev, struct sk_buff *skb,
+ 			  u16 hash, bool rx_wlan);
+ int airoha_ppe_setup_tc_block_cb(struct airoha_ppe_dev *dev, void *type_data);
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -14,6 +14,11 @@
+ #include <net/pkt_cls.h>
+ #include <net/ip.h>
+ #include <net/route.h>
++#include <net/neighbour.h>
++#include <net/netevent.h>
++#if IS_ENABLED(CONFIG_NET_SWITCHDEV)
++#include <net/switchdev.h>
++#endif
+ 
+ #include "airoha_regs.h"
+ #include "airoha_eth.h"
+@@ -1166,6 +1171,7 @@
+ 				       airoha_flow_table_params);
+ 		kfree(e);
+ 	}
++	airoha_ppe_policy_flow_flush(eth->ppe);
+ }
+ 
+ static int
+@@ -1321,6 +1327,57 @@
+ 			continue;
+ 		}
+ 
++		if (e->type == FLOW_TYPE_L4_POLICY) {
++			struct airoha_ppe_policy_slot *slot;
++
++			slot = container_of(e, struct airoha_ppe_policy_slot,
++					    entry);
++			if (!airoha_ppe_foe_compare_entry(e, hwe)) {
++				spin_lock(&ppe->policy_flow.lock);
++				ppe->policy_flow.collisions++;
++				spin_unlock(&ppe->policy_flow.lock);
++				continue;
++			}
++			spin_lock(&ppe->policy_flow.lock);
++			if (slot->generation !=
++			    (u32)atomic_read(&ppe->policy_flow.generation)) {
++				hlist_del_init(&e->list);
++				if (slot->state == AIROHA_PPE_POLICY_PENDING &&
++				    ppe->policy_flow.pending)
++					ppe->policy_flow.pending--;
++				else if (slot->state == AIROHA_PPE_POLICY_BOUND &&
++					 ppe->policy_flow.bound)
++					ppe->policy_flow.bound--;
++				if (ppe->policy_flow.active_count)
++					ppe->policy_flow.active_count--;
++				slot->state = AIROHA_PPE_POLICY_FREE;
++				slot->entry.hash = 0xffff;
++				list_move_tail(&slot->pool_node,
++					       &ppe->policy_flow.free_list);
++				ppe->policy_flow.stale++;
++				spin_unlock(&ppe->policy_flow.lock);
++				continue;
++			}
++			err = airoha_ppe_foe_commit_entry(ppe, &e->data, hash,
++							  rx_wlan);
++			if (!err) {
++				commit_done = true;
++				e->hash = hash;
++				if (slot->state == AIROHA_PPE_POLICY_PENDING) {
++					slot->state = AIROHA_PPE_POLICY_BOUND;
++					if (ppe->policy_flow.pending)
++						ppe->policy_flow.pending--;
++					ppe->policy_flow.bound++;
++				}
++			} else {
++				ppe->policy_flow.commit_errors++;
++			}
++			spin_unlock(&ppe->policy_flow.lock);
++			if (commit_done)
++				break;
++			continue;
++		}
++
+ 		if (!airoha_ppe_foe_compare_entry(e, hwe)) {
+ 			if (e == probe_candidate) {
+ 				spin_lock(&ppe->policy_probe.lock);
+@@ -1697,6 +1754,546 @@
+ 	status->foe_packets = stats.packets;
+ }
+ 
++#define AIROHA_PPE_POLICY_GC_INTERVAL		(5 * HZ)
++#define AIROHA_PPE_POLICY_CANDIDATE_TIMEOUT	(10 * HZ)
++
++static bool airoha_ppe_policy_mark_allowed_locked(struct airoha_ppe *ppe,
++						  u32 mark)
++{
++	unsigned int i;
++
++	if (!mark)
++		return false;
++	for (i = 0; i < ppe->policy_flow.mark_count; i++) {
++		if (ppe->policy_flow.marks[i] == mark)
++			return true;
++		if (ppe->policy_flow.marks[i] > mark)
++			break;
++	}
++	return false;
++}
++
++bool airoha_ppe_policy_mark_allowed(struct airoha_ppe *ppe, u32 mark)
++{
++	bool allowed;
++
++	if (!ppe || !mark || !READ_ONCE(ppe->policy_flow.mark_count))
++		return false;
++
++	spin_lock_bh(&ppe->policy_flow.lock);
++	allowed = airoha_ppe_policy_mark_allowed_locked(ppe, mark);
++	spin_unlock_bh(&ppe->policy_flow.lock);
++
++	return allowed;
++}
++
++static void
++airoha_ppe_policy_slot_release_locked(struct airoha_ppe *ppe,
++				      struct airoha_ppe_policy_slot *slot,
++				      bool count_stale)
++{
++	struct airoha_foe_entry *hwe;
++
++	lockdep_assert_held(&ppe_lock);
++
++	if (slot->entry.hash != 0xffff) {
++		hwe = airoha_ppe_foe_get_entry_locked(ppe, slot->entry.hash);
++		if (hwe &&
++		    FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1) ==
++		    AIROHA_FOE_STATE_BIND &&
++		    airoha_ppe_foe_compare_entry(&slot->entry, hwe)) {
++			airoha_ppe_foe_remove_flow(ppe, &slot->entry);
++		} else {
++			hlist_del_init(&slot->entry.list);
++			slot->entry.hash = 0xffff;
++		}
++	} else {
++		hlist_del_init(&slot->entry.list);
++	}
++
++	if (slot->state == AIROHA_PPE_POLICY_PENDING &&
++	    ppe->policy_flow.pending)
++		ppe->policy_flow.pending--;
++	else if (slot->state == AIROHA_PPE_POLICY_BOUND &&
++		 ppe->policy_flow.bound)
++		ppe->policy_flow.bound--;
++	if (ppe->policy_flow.active_count)
++		ppe->policy_flow.active_count--;
++
++	slot->state = AIROHA_PPE_POLICY_FREE;
++	list_move_tail(&slot->pool_node, &ppe->policy_flow.free_list);
++	if (count_stale)
++		ppe->policy_flow.stale++;
++	else
++		ppe->policy_flow.removed++;
++}
++
++void airoha_ppe_policy_flow_flush(struct airoha_ppe *ppe)
++{
++	struct airoha_ppe_policy_slot *slot, *tmp;
++
++	if (!ppe || !ppe->policy_flow.slots)
++		return;
++
++	atomic_inc(&ppe->policy_flow.generation);
++
++	spin_lock_bh(&ppe_lock);
++	spin_lock(&ppe->policy_flow.lock);
++	list_for_each_entry_safe(slot, tmp, &ppe->policy_flow.active_list,
++				 pool_node)
++		airoha_ppe_policy_slot_release_locked(ppe, slot, false);
++	ppe->policy_flow.pending = 0;
++	ppe->policy_flow.bound = 0;
++	ppe->policy_flow.active_count = 0;
++	ppe->policy_flow.flushes++;
++	spin_unlock(&ppe->policy_flow.lock);
++	spin_unlock_bh(&ppe_lock);
++}
++
++static void airoha_ppe_policy_flow_flush_work(struct work_struct *work)
++{
++	struct airoha_ppe *ppe = container_of(work, struct airoha_ppe,
++					      policy_flow.flush_work);
++
++	airoha_ppe_policy_flow_flush(ppe);
++}
++
++void airoha_ppe_policy_flow_clear(struct airoha_ppe *ppe)
++{
++	if (!ppe)
++		return;
++
++	spin_lock_bh(&ppe->policy_flow.lock);
++	ppe->policy_flow.mark_count = 0;
++	memset(ppe->policy_flow.marks, 0, sizeof(ppe->policy_flow.marks));
++	spin_unlock_bh(&ppe->policy_flow.lock);
++
++	airoha_ppe_policy_flow_flush(ppe);
++	cancel_delayed_work(&ppe->policy_flow.gc_work);
++}
++
++int airoha_ppe_policy_flow_add_mark(struct airoha_ppe *ppe, u32 mark)
++{
++	unsigned int i, pos;
++	int err = 0;
++
++	if (!ppe || !mark)
++		return -EINVAL;
++	if (!ppe->policy_flow.slots)
++		return -ENOMEM;
++
++	mutex_lock(&flow_offload_mutex);
++	if (!READ_ONCE(ppe->hw_initialized))
++		err = airoha_ppe_offload_setup(ppe->eth);
++	mutex_unlock(&flow_offload_mutex);
++	if (err)
++		return err;
++
++	spin_lock_bh(&ppe->policy_flow.lock);
++	for (i = 0; i < ppe->policy_flow.mark_count; i++) {
++		if (ppe->policy_flow.marks[i] == mark) {
++			spin_unlock_bh(&ppe->policy_flow.lock);
++			return -EEXIST;
++		}
++	}
++	if (ppe->policy_flow.mark_count >= AIROHA_PPE_POLICY_MAX_MARKS) {
++		spin_unlock_bh(&ppe->policy_flow.lock);
++		return -ENOSPC;
++	}
++	pos = ppe->policy_flow.mark_count;
++	while (pos > 0 && ppe->policy_flow.marks[pos - 1] > mark) {
++		ppe->policy_flow.marks[pos] = ppe->policy_flow.marks[pos - 1];
++		pos--;
++	}
++	ppe->policy_flow.marks[pos] = mark;
++	ppe->policy_flow.mark_count++;
++	spin_unlock_bh(&ppe->policy_flow.lock);
++
++	return 0;
++}
++
++static void airoha_ppe_policy_flow_gc_work(struct work_struct *work)
++{
++	struct airoha_ppe *ppe = container_of(work, struct airoha_ppe,
++					      policy_flow.gc_work.work);
++	struct airoha_ppe_policy_slot *slot, *tmp;
++	struct airoha_foe_entry *hwe;
++	bool reschedule;
++	u32 cur_gen;
++
++	if (!ppe->policy_flow.slots)
++		return;
++
++	spin_lock_bh(&ppe_lock);
++	spin_lock(&ppe->policy_flow.lock);
++	cur_gen = (u32)atomic_read(&ppe->policy_flow.generation);
++	list_for_each_entry_safe(slot, tmp, &ppe->policy_flow.active_list,
++				 pool_node) {
++		if (slot->generation != cur_gen) {
++			airoha_ppe_policy_slot_release_locked(ppe, slot, true);
++			continue;
++		}
++		if (slot->state == AIROHA_PPE_POLICY_PENDING &&
++		    time_after(jiffies,
++			       slot->last_seen +
++			       AIROHA_PPE_POLICY_CANDIDATE_TIMEOUT)) {
++			airoha_ppe_policy_slot_release_locked(ppe, slot, true);
++			continue;
++		}
++		if (slot->state == AIROHA_PPE_POLICY_BOUND &&
++		    slot->entry.hash != 0xffff) {
++			hwe = airoha_ppe_foe_get_entry_locked(ppe,
++							      slot->entry.hash);
++			if (!hwe ||
++			    FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1) !=
++			    AIROHA_FOE_STATE_BIND ||
++			    !airoha_ppe_foe_compare_entry(&slot->entry, hwe)) {
++				hlist_del_init(&slot->entry.list);
++				slot->entry.hash = 0xffff;
++				if (ppe->policy_flow.bound)
++					ppe->policy_flow.bound--;
++				if (ppe->policy_flow.active_count)
++					ppe->policy_flow.active_count--;
++				slot->state = AIROHA_PPE_POLICY_FREE;
++				list_move_tail(&slot->pool_node,
++					       &ppe->policy_flow.free_list);
++				ppe->policy_flow.removed++;
++			}
++		}
++	}
++	reschedule = ppe->policy_flow.active_count > 0;
++	spin_unlock(&ppe->policy_flow.lock);
++	spin_unlock_bh(&ppe_lock);
++
++	if (reschedule)
++		schedule_delayed_work(&ppe->policy_flow.gc_work,
++				      AIROHA_PPE_POLICY_GC_INTERVAL);
++}
++
++static void airoha_ppe_policy_schedule_flush(struct airoha_ppe *ppe)
++{
++	if (!READ_ONCE(ppe->policy_flow.active_count))
++		return;
++	atomic_inc(&ppe->policy_flow.generation);
++	schedule_work(&ppe->policy_flow.flush_work);
++}
++
++static int airoha_ppe_policy_netdev_event(struct notifier_block *nb,
++					  unsigned long event, void *ptr)
++{
++	struct airoha_ppe *ppe = container_of(nb, struct airoha_ppe,
++					      policy_flow.netdev_nb);
++
++	switch (event) {
++	case NETDEV_DOWN:
++	case NETDEV_GOING_DOWN:
++	case NETDEV_UNREGISTER:
++	case NETDEV_CHANGEADDR:
++	case NETDEV_CHANGEUPPER:
++		airoha_ppe_policy_schedule_flush(ppe);
++		break;
++	default:
++		break;
++	}
++	return NOTIFY_DONE;
++}
++
++static int airoha_ppe_policy_netevent(struct notifier_block *nb,
++				      unsigned long event, void *ptr)
++{
++	struct airoha_ppe *ppe = container_of(nb, struct airoha_ppe,
++					      policy_flow.netevent_nb);
++	struct neighbour *n = ptr;
++
++	if (event == NETEVENT_NEIGH_UPDATE && n && n->tbl &&
++	    n->tbl->family == AF_INET)
++		airoha_ppe_policy_schedule_flush(ppe);
++
++	return NOTIFY_DONE;
++}
++
++#if IS_ENABLED(CONFIG_NET_SWITCHDEV)
++static int airoha_ppe_policy_switchdev_event(struct notifier_block *nb,
++					     unsigned long event, void *ptr)
++{
++	struct airoha_ppe *ppe = container_of(nb, struct airoha_ppe,
++					      policy_flow.switchdev_nb);
++
++	switch (event) {
++	case SWITCHDEV_FDB_ADD_TO_DEVICE:
++	case SWITCHDEV_FDB_DEL_TO_DEVICE:
++	case SWITCHDEV_FDB_ADD_TO_BRIDGE:
++	case SWITCHDEV_FDB_DEL_TO_BRIDGE:
++		airoha_ppe_policy_schedule_flush(ppe);
++		break;
++	default:
++		break;
++	}
++	return NOTIFY_DONE;
++}
++#endif
++
++static void airoha_ppe_policy_flow_init(struct airoha_ppe *ppe)
++{
++	unsigned int i;
++
++	spin_lock_init(&ppe->policy_flow.lock);
++	atomic_set(&ppe->policy_flow.generation, 1);
++	INIT_LIST_HEAD(&ppe->policy_flow.free_list);
++	INIT_LIST_HEAD(&ppe->policy_flow.active_list);
++	INIT_WORK(&ppe->policy_flow.flush_work,
++		  airoha_ppe_policy_flow_flush_work);
++	INIT_DELAYED_WORK(&ppe->policy_flow.gc_work,
++			  airoha_ppe_policy_flow_gc_work);
++
++	ppe->policy_flow.slots = devm_kcalloc(ppe->eth->dev,
++					      AIROHA_PPE_POLICY_MAX_FLOWS,
++					      sizeof(*ppe->policy_flow.slots),
++					      GFP_KERNEL);
++	if (ppe->policy_flow.slots) {
++		for (i = 0; i < AIROHA_PPE_POLICY_MAX_FLOWS; i++) {
++			struct airoha_ppe_policy_slot *slot =
++				&ppe->policy_flow.slots[i];
++
++			INIT_HLIST_NODE(&slot->entry.list);
++			INIT_LIST_HEAD(&slot->entry.gc_node);
++			slot->entry.hash = 0xffff;
++			slot->entry.type = FLOW_TYPE_L4_POLICY;
++			slot->state = AIROHA_PPE_POLICY_FREE;
++			list_add_tail(&slot->pool_node,
++				      &ppe->policy_flow.free_list);
++		}
++	}
++
++	ppe->policy_flow.netdev_nb.notifier_call =
++		airoha_ppe_policy_netdev_event;
++	if (!register_netdevice_notifier(&ppe->policy_flow.netdev_nb))
++		ppe->policy_flow.netdev_nb_registered = true;
++
++	ppe->policy_flow.netevent_nb.notifier_call =
++		airoha_ppe_policy_netevent;
++	if (!register_netevent_notifier(&ppe->policy_flow.netevent_nb))
++		ppe->policy_flow.netevent_nb_registered = true;
++
++#if IS_ENABLED(CONFIG_NET_SWITCHDEV)
++	ppe->policy_flow.switchdev_nb.notifier_call =
++		airoha_ppe_policy_switchdev_event;
++	if (!register_switchdev_notifier(&ppe->policy_flow.switchdev_nb))
++		ppe->policy_flow.switchdev_nb_registered = true;
++#endif
++}
++
++static void airoha_ppe_policy_flow_deinit(struct airoha_ppe *ppe)
++{
++	if (!ppe)
++		return;
++
++#if IS_ENABLED(CONFIG_NET_SWITCHDEV)
++	if (ppe->policy_flow.switchdev_nb_registered) {
++		unregister_switchdev_notifier(&ppe->policy_flow.switchdev_nb);
++		ppe->policy_flow.switchdev_nb_registered = false;
++	}
++#endif
++	if (ppe->policy_flow.netevent_nb_registered) {
++		unregister_netevent_notifier(&ppe->policy_flow.netevent_nb);
++		ppe->policy_flow.netevent_nb_registered = false;
++	}
++	if (ppe->policy_flow.netdev_nb_registered) {
++		unregister_netdevice_notifier(&ppe->policy_flow.netdev_nb);
++		ppe->policy_flow.netdev_nb_registered = false;
++	}
++
++	cancel_work_sync(&ppe->policy_flow.flush_work);
++	cancel_delayed_work_sync(&ppe->policy_flow.gc_work);
++	airoha_ppe_policy_flow_clear(ppe);
++}
++
++int airoha_ppe_policy_candidate_xmit(struct airoha_eth *eth,
++				     struct sk_buff *skb,
++				     struct net_device *conduit,
++				     unsigned int dsa_tag)
++{
++	struct airoha_foe_ipv4_tuple *new_tuple, *orig_tuple;
++	struct airoha_ppe_policy_slot *slot;
++	struct airoha_flow_table_entry *e;
++	struct airoha_gdm_dev *egress_dev = NULL;
++	struct net_device *egress = NULL;
++	struct airoha_ppe *ppe;
++	struct airoha_flow_data data = {};
++	struct airoha_foe_entry foe_data;
++	struct ethhdr eth_buf, *eth_hdr;
++	struct iphdr ip_buf, *iph;
++	union {
++		struct tcphdr tcp;
++		struct udphdr udp;
++	} transport_buf, *transport;
++	u32 l4_off, l4_len, sw_hash, gen;
++	unsigned int dsa_port;
++	bool allowed;
++	int err;
++
++	if (!eth || !eth->ppe || !skb || !conduit)
++		return 0;
++	ppe = eth->ppe;
++	if (!READ_ONCE(ppe->policy_flow.mark_count) || !skb->mark)
++		return 0;
++
++	spin_lock_bh(&ppe->policy_flow.lock);
++	allowed = airoha_ppe_policy_mark_allowed_locked(ppe, skb->mark);
++	gen = (u32)atomic_read(&ppe->policy_flow.generation);
++	spin_unlock_bh(&ppe->policy_flow.lock);
++	if (!allowed)
++		return 0;
++
++	if (!READ_ONCE(ppe->hw_initialized) || !ppe->policy_flow.slots)
++		goto fallback;
++
++#if IS_ENABLED(CONFIG_NET_DSA)
++	if (netdev_uses_dsa(conduit)) {
++		if (!airoha_policy_dsa_tag_parse(dsa_tag, &dsa_port))
++			goto fallback;
++		egress = airoha_ppe_policy_probe_dsa_user(conduit, dsa_port);
++		if (!egress)
++			goto fallback;
++	} else
++#endif
++	{
++		egress = conduit;
++	}
++
++	if (skb_vlan_tag_present(skb))
++		goto fallback;
++	eth_hdr = skb_header_pointer(skb, 0, sizeof(*eth_hdr), &eth_buf);
++	if (!eth_hdr || eth_hdr->h_proto != htons(ETH_P_IP))
++		goto fallback;
++	memcpy(&data.eth, eth_hdr, sizeof(data.eth));
++
++	iph = skb_header_pointer(skb, sizeof(*eth_hdr), sizeof(*iph), &ip_buf);
++	if (!iph || iph->version != 4 || iph->ihl < 5 ||
++	    ip_is_fragment(iph) ||
++	    (iph->protocol != IPPROTO_TCP && iph->protocol != IPPROTO_UDP))
++		goto fallback;
++
++	l4_off = sizeof(*eth_hdr) + iph->ihl * 4;
++	if (iph->protocol == IPPROTO_TCP) {
++		transport = skb_header_pointer(skb, l4_off,
++					       sizeof(transport->tcp),
++					       &transport_buf.tcp);
++		l4_len = transport ? transport->tcp.doff * 4 : 0;
++		if (!transport || l4_len < sizeof(transport->tcp))
++			goto fallback;
++		data.src_port = transport->tcp.source;
++		data.dst_port = transport->tcp.dest;
++	} else {
++		transport = skb_header_pointer(skb, l4_off,
++					       sizeof(transport->udp),
++					       &transport_buf.udp);
++		l4_len = transport ? ntohs(transport->udp.len) : 0;
++		if (!transport || l4_len < sizeof(transport->udp))
++			goto fallback;
++		data.src_port = transport->udp.source;
++		data.dst_port = transport->udp.dest;
++	}
++	data.v4.src_addr = iph->saddr;
++	data.v4.dst_addr = iph->daddr;
++
++	memset(&foe_data, 0, sizeof(foe_data));
++	err = airoha_ppe_foe_entry_prepare(eth, &foe_data, egress,
++					   PPE_PKT_TYPE_IPV4_HNAPT, &data,
++					   iph->protocol, iph->tos, &egress_dev,
++					   netif_is_bridge_master(egress));
++	if (err || !egress_dev)
++		goto fallback;
++	if (airoha_ppe_foe_entry_set_ipv4_tuple(&foe_data, &data, false) ||
++	    airoha_ppe_foe_entry_set_ipv4_tuple(&foe_data, &data, true))
++		goto fallback;
++	orig_tuple = &foe_data.ipv4.orig_tuple;
++	new_tuple = &foe_data.ipv4.new_tuple;
++	if (memcmp(orig_tuple, new_tuple, sizeof(*orig_tuple)))
++		goto fallback;
++
++	sw_hash = airoha_ppe_foe_get_entry_hash(ppe, &foe_data);
++
++	spin_lock_bh(&ppe_lock);
++	spin_lock(&ppe->policy_flow.lock);
++	if ((u32)atomic_read(&ppe->policy_flow.generation) != gen ||
++	    !airoha_ppe_policy_mark_allowed_locked(ppe, skb->mark)) {
++		ppe->policy_flow.stale++;
++		goto unlock_out;
++	}
++
++	hlist_for_each_entry(e, &ppe->foe_flow[sw_hash], list) {
++		if (e->type == FLOW_TYPE_L2_SUBFLOW)
++			continue;
++		if (!airoha_ppe_foe_compare_entry(e, &foe_data))
++			continue;
++		if (e->type == FLOW_TYPE_L4_POLICY) {
++			slot = container_of(e, struct airoha_ppe_policy_slot,
++					    entry);
++			slot->last_seen = jiffies;
++		}
++		goto unlock_out;
++	}
++
++	if (list_empty(&ppe->policy_flow.free_list)) {
++		ppe->policy_flow.fallback++;
++		goto unlock_out;
++	}
++
++	slot = list_first_entry(&ppe->policy_flow.free_list,
++				struct airoha_ppe_policy_slot, pool_node);
++	slot->entry.type = FLOW_TYPE_L4_POLICY;
++	slot->entry.hash = 0xffff;
++	slot->entry.cookie = skb->mark;
++	slot->entry.egress_dev = egress_dev;
++	memcpy(&slot->entry.data, &foe_data, sizeof(foe_data));
++	slot->generation = gen;
++	slot->mark = skb->mark;
++	slot->created = jiffies;
++	slot->last_seen = jiffies;
++	slot->state = AIROHA_PPE_POLICY_PENDING;
++	hlist_add_head(&slot->entry.list, &ppe->foe_flow[sw_hash]);
++	list_move_tail(&slot->pool_node, &ppe->policy_flow.active_list);
++	ppe->policy_flow.candidates++;
++	ppe->policy_flow.pending++;
++	ppe->policy_flow.active_count++;
++	spin_unlock(&ppe->policy_flow.lock);
++	spin_unlock_bh(&ppe_lock);
++
++	schedule_delayed_work(&ppe->policy_flow.gc_work,
++			      AIROHA_PPE_POLICY_GC_INTERVAL);
++	return 0;
++
++unlock_out:
++	spin_unlock(&ppe->policy_flow.lock);
++	spin_unlock_bh(&ppe_lock);
++	return 0;
++
++fallback:
++	spin_lock_bh(&ppe->policy_flow.lock);
++	ppe->policy_flow.fallback++;
++	spin_unlock_bh(&ppe->policy_flow.lock);
++	return 0;
++}
++
++void airoha_ppe_policy_flow_get_status(struct airoha_ppe *ppe,
++				       struct airoha_ppe_policy_flow_status *status)
++{
++	spin_lock_bh(&ppe->policy_flow.lock);
++	status->generation = (u32)atomic_read(&ppe->policy_flow.generation);
++	status->marks = ppe->policy_flow.mark_count;
++	status->candidates = ppe->policy_flow.candidates;
++	status->bound = ppe->policy_flow.bound;
++	status->pending = ppe->policy_flow.pending;
++	status->commit_errors = ppe->policy_flow.commit_errors;
++	status->removed = ppe->policy_flow.removed;
++	status->collisions = ppe->policy_flow.collisions;
++	status->stale = ppe->policy_flow.stale;
++	status->fallback = ppe->policy_flow.fallback;
++	status->flushes = ppe->policy_flow.flushes;
++	spin_unlock_bh(&ppe->policy_flow.lock);
++}
++
+ static int airoha_ppe_get_entry_idle_time(struct airoha_ppe *ppe, u32 ib1)
+ {
+ 	u32 state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, ib1);
+@@ -2716,6 +3313,7 @@
+ 	if (err)
+ 		goto error_flow_table_destroy;
+ 
++	airoha_ppe_policy_flow_init(ppe);
+ 	err = airoha_ppe_debugfs_init(ppe);
+ 	if (err)
+ 		goto error_l2_flow_table_destroy;
+@@ -2723,6 +3321,7 @@
+ 	return 0;
+ 
+ error_l2_flow_table_destroy:
++	airoha_ppe_policy_flow_deinit(ppe);
+ 	rhashtable_destroy(&ppe->l2_flows);
+ error_flow_table_destroy:
+ 	rhashtable_destroy(&eth->flow_table);
+@@ -2737,6 +3336,7 @@
+ 	bool was_initialized;
+ 
+ 	airoha_ppe_policy_probe_clear(ppe);
++	airoha_ppe_policy_flow_deinit(ppe);
+ 	mutex_lock(&flow_offload_mutex);
+ 
+ 	spin_lock_bh(&ppe_lock);
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -3309,9 +3309,12 @@
+ 		nboq = channel;
+ 	} else {
+ 		tag = airoha_get_dsa_tag(skb, owner_netdev);
+-		if (!ctrl && !pon)
++		if (!ctrl && !pon) {
+ 			airoha_ppe_policy_probe_xmit(dev->eth, skb, owner_netdev,
+ 						     tag);
++			airoha_ppe_policy_candidate_xmit(dev->eth, skb,
++							 owner_netdev, tag);
++		}
+ 		msg0 = FIELD_PREP(QDMA_ETH_TXMSG_CHAN_MASK,
+ 				  qid / AIROHA_NUM_QOS_QUEUES) |
+ 		       FIELD_PREP(QDMA_ETH_TXMSG_QUEUE_MASK,
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+@@ -375,6 +375,112 @@
+ 	.write = airoha_ppe_policy_probe_write,
+ };
+ 
++static int airoha_ppe_policy_marks_show(struct seq_file *m, void *private)
++{
++	struct airoha_ppe *ppe = m->private;
++	u32 marks[AIROHA_PPE_POLICY_MAX_MARKS];
++	unsigned int i, count;
++	u32 gen;
++
++	spin_lock_bh(&ppe->policy_flow.lock);
++	gen = (u32)atomic_read(&ppe->policy_flow.generation);
++	count = ppe->policy_flow.mark_count;
++	memcpy(marks, ppe->policy_flow.marks, count * sizeof(marks[0]));
++	spin_unlock_bh(&ppe->policy_flow.lock);
++
++	seq_printf(m, "generation=%u marks=%u", gen, count);
++	for (i = 0; i < count; i++)
++		seq_printf(m, " 0x%x", marks[i]);
++	seq_putc(m, '\n');
++	return 0;
++}
++
++static int airoha_ppe_policy_marks_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, airoha_ppe_policy_marks_show, inode->i_private);
++}
++
++static ssize_t airoha_ppe_policy_marks_write(struct file *file,
++					     const char __user *user_buf,
++					     size_t count, loff_t *ppos)
++{
++	struct seq_file *m = file->private_data;
++	struct airoha_ppe *ppe = m->private;
++	char text[64];
++	u32 mark;
++	int err;
++
++	if (!count || count >= sizeof(text))
++		return -EINVAL;
++	if (copy_from_user(text, user_buf, count))
++		return -EFAULT;
++	text[count] = '\0';
++	strim(text);
++
++	if (!strcmp(text, "clear")) {
++		airoha_ppe_policy_flow_clear(ppe);
++		return count;
++	}
++	if (!strcmp(text, "flush")) {
++		airoha_ppe_policy_flow_flush(ppe);
++		return count;
++	}
++	if (!strcmp(text, "show"))
++		return count;
++	if (sscanf(text, "add %x", &mark) != 1)
++		return -EINVAL;
++	err = airoha_ppe_policy_flow_add_mark(ppe, mark);
++	return err ? err : count;
++}
++
++static const struct file_operations airoha_ppe_policy_marks_fops = {
++	.owner = THIS_MODULE,
++	.open = airoha_ppe_policy_marks_open,
++	.read = seq_read,
++	.llseek = seq_lseek,
++	.release = single_release,
++	.write = airoha_ppe_policy_marks_write,
++};
++
++static int airoha_ppe_policy_status_show(struct seq_file *m, void *private)
++{
++	struct airoha_ppe *ppe = m->private;
++	struct airoha_ppe_policy_flow_status status;
++	u32 ifc_cfg, rx17_dma, ifc_enabled;
++
++	airoha_ppe_policy_flow_get_status(ppe, &status);
++	ifc_cfg = airoha_fe_rr(ppe->eth, REG_FE_CSR_IFC_CFG);
++	ifc_enabled = (u32)FIELD_GET(FE_IFC_EN_MASK, ifc_cfg);
++	rx17_dma = airoha_qdma_rr(&ppe->eth->qdma[0],
++				  REG_RX_DMA_IDX(AIROHA_NPU_TUNNEL_RX_RING));
++	seq_printf(m,
++		   "policy_engine=ppe\n"
++		   "ifc_enabled=%u\n"
++		   "ife_enabled=%u\n"
++		   "policy_generation=%u\n"
++		   "policy_marks=%u\n"
++		   "policy_candidates=%u\n"
++		   "policy_bound=%u\n"
++		   "policy_pending=%u\n"
++		   "policy_commit_errors=%u\n"
++		   "policy_removed=%u\n"
++		   "policy_collisions=%u\n"
++		   "policy_stale=%u\n"
++		   "policy_fallback=%u\n"
++		   "policy_flushes=%u\n"
++		   "policy_max_flows=%u\n"
++		   "rx17_dma=%u\n",
++		   ifc_enabled, ifc_enabled, status.generation, status.marks,
++		   status.candidates, status.bound, status.pending,
++		   status.commit_errors, status.removed, status.collisions,
++		   status.stale, status.fallback, status.flushes,
++		   AIROHA_PPE_POLICY_MAX_FLOWS,
++		   (u32)FIELD_GET(RX_RING_DMA_IDX_MASK, rx17_dma));
++	return 0;
++}
++
++DEFINE_SHOW_ATTRIBUTE(airoha_ppe_policy_status);
++
+ int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
+ {
+ 	ppe->debugfs_dir = debugfs_create_dir("ppe", NULL);
+@@ -388,6 +494,10 @@
+ 			    &airoha_ppe_debugfs_foe_bind_fops);
+ 	debugfs_create_file("policy_probe", 0600, ppe->debugfs_dir, ppe,
+ 			    &airoha_ppe_policy_probe_fops);
++	debugfs_create_file("policy_marks", 0600, ppe->debugfs_dir, ppe,
++			    &airoha_ppe_policy_marks_fops);
++	debugfs_create_file("policy_status", 0444, ppe->debugfs_dir, ppe,
++			    &airoha_ppe_policy_status_fops);
+ 
+ 	return 0;
+ }

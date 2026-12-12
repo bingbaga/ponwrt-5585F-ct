@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Router is currently unreachable; no PPe runtime success may be claimed before probes 1 and 2.
+- Router is reachable; PPe runtime success may only be claimed from recorded probe evidence.
 - Keep 8 ordered rules, 10 shared lists, 6,144 ranges, and 512 cache entries.
 - `SIDE_ROUTE` remains action IDs `1..7`; action `0` remains direct.
 - `PPE_DIRECT` never rewrites L2, decrements TTL, sets mark, or implements NAT.

@@ -6,6 +6,20 @@ FE IFC 已通过 `192.168.199.0/24` 正例和相邻 `192.168.198.0/24` 反例验
 
 这还不能称为通用的 nftables mangle 硬件卸载：NPU 快速路径没有产生 Linux `skb->mark`，也不执行任意 nft 表达式、conntrack、NAT、QoS 或后续路由查询。当前能力适用于“命中同一单规则并直接送旁路由，其他流量回 Linux 走等价 nft mark + table 100”的场景。
 
+ABI v8 已加入 `Direct (PPe preferred)`、`Direct (Linux only)` 和
+`Policy route` 三种执行结果，以及每次 direct flow-cache hit 都重新检查的
+runtime/injection capability。PPe 分支使用未修改报文、action-zero TX31
+metadata 和独立计数器；PPe 不可用或探针未验证时在入队前退回 CDM1。
+PPe descriptor 已被 TX31 接受后若完成超时，只记录
+`ppe_direct_tx_timeout`，不会再次回注 CDM1。
+
+本轮实机 Probe 2 已失败：成熟 PPe FOE 存在时，LAN 侧上行包仍逐包进入
+RX17，Core 6 的 `rx_pkts` 和 `cdm_fallback` 同步增长；关闭 IFC 后 RX17
+停止增长而同一流继续传输。因此 `PPE_FOE_FIRST_VERIFIED=0`。当前实现在
+`0.0.0.0/0` 捕获下只解决 Linux CPU 成本，不能宣称 CN 直连流量完全绕过
+NPU。PoC 必须用 source/ingress 或更窄的目标 capture 隔离代理候选；不能
+为了少数代理流量让全部直连 ACK 都经过 Core 6。
+
 ## 会话 257 的关键实机证据
 
 - FE IFC DIPv4 使用 page 2，IPv4-valid 使用 page 8；前缀 key/mask 为 host-order `0xc0a8c700/0xffffff00`。
@@ -81,6 +95,9 @@ ABI v7 flow cache 修复后的第二轮 Cursor 复审逐项确认：跨 clear ep
 20. **缓存 epoch 选择性失效**：列表内容 generation、动作/MAC/mark 和规则引用共同参与 `rule_equal()`；改动第 i 条规则只推进 i 及之后的 `prefix_epoch`。此前规则的缓存项保持有效，陈旧项通过 epoch miss 和两路 LRU 自然替换。
 21. **Cursor 双审发现的跨 apply 复活已修复**：`clear` 现在保留并递增 `policy.epoch`；逐规则 epoch 使用 `max(running, changed ? new : old[i])`，不会再折叠中间历史代次。缓存 miss 的写入也延后到 `cfg_seq` 稳定检查之后。
 22. **无地址列表的合法规则不再被误拒**：仅按 ingress/protocol/dport 匹配的快照允许 `list_count=0`，同时仍校验不超过 10 个共享列表。
+23. **PPe 直接路径默认关闭**：ABI v8 只在 runtime ready 与注入验证同时存在时选择 PPe；Probe 2 已失败，因此 FOE-first 位固定为 0。debugfs arm 只供隔离探针使用，正常启动不会自动设置。
+24. **PPe 入队与回退边界**：所有 capability 检查发生在 TX31 描述符入队前；描述符被接受后发生完成超时不会重传 CDM1，避免同一报文两份。
+25. **destination not-in 必须限定来源**：仅按目标 `not in CN` 且没有 source list 的规则会拒绝 NPU 发布，完整 nftables/Linux 规则仍可继续承载。
 
 ## 仍存在但不能等同于系统死机的风险
 
@@ -88,7 +105,7 @@ ABI v7 flow cache 修复后的第二轮 Cursor 复审逐项确认：跨 clear ep
 - FE IFC 写入的寄存器轮询只有 1 ms 上限且当前忽略超时返回；硬件异常时最坏表现为规则写入不完整和流量回退，不是 CPU 永久卡死，但应补错误返回与回滚。
 - Core 6 TX31 完成轮询有约 8.8M cycle 上限（880 MHz 下约 10 ms），属于有界自旋；持续超时只会让该核丢包并增加 `tx_err`，不会永久卡住 ARM64。
 - `core_ready` 失败时已停止 Core 且不启用 IFC；模块卸载遇到 stop timeout 的长期 DMA/环回收仍需在上板热卸载测试中验证。PoC 不应在运行中反复 unbind 驱动。
-- 当前坏镜像使 `ponwrt` 不可达，需先通过 U-Boot recovery 恢复，之后才能验证新镜像。当前构建通过不等于实机启动和数据面通过。
+- ABI v8 镜像仍需重新刷入后完成 Probe 1；在探针通过前，生产 capability 保持关闭，当前构建通过不等于 PPe 注入数据面通过。
 - NPU hit 直接从 Core 6 经 TX31 发往旁路由，因而跳过命中包的后续 Linux netfilter、NAT、QoS 和转发统计；需要这些能力的流量应保持 nftables/Linux 回退，或明确接受快路径语义。
 - `not in CN + 0.0.0.0/0` 当前不会自动把私有、回环、链路本地、组播和保留 IPv4 并入排除集合。纯 CN geoip 会把私网目标也判成“非 CN”，因此使用前必须把这些保留网段并入同一地址列表；下一版应增加显式 UI 开关，并把同一个有效集合同时用于 nftables 和 NPU。
 - CN 级 fallback 当前把 4,137 个 CIDR 生成匿名 nft set 并写入 batch 文件。规模可通过 `nft -f`，但实机 reload 时间尚未测得；后续可改用 named/interval set，与 NPU range 文件共用一次解析。
@@ -105,13 +122,17 @@ ABI v7 flow cache 修复后的第二轮 Cursor 复审逐项确认：跨 clear ep
 | nftables 任意表达式、否定、ct mark、NAT、QoS | 未实现 |
 | 多规则 first-match、拖拽排序 | ABI v7 已实现；最多前置 8 条等价规则，首条不支持规则起回退 Linux |
 | 运行时两路 flow cache | ABI v7 已实现；512 项、256 set、32-bit LRU、选择性 epoch 失效 |
+| PPe 直接 handoff | ABI v8 已实现并默认 capability-gated；Probe 1 待新镜像实机验证 |
+| 成熟 FOE 优先于 IFC | 实机 Probe 2 失败；`PPE_FOE_FIRST_VERIFIED=0` |
 | 大规模地址列表 `in`/`not in` | ABI v7 已实现；10 个共享列表，每个最多 4,096 个规范区间、共享池总计 6,144 个 |
 | LuCI IPv4 CIDR 文件导入 | 已实现；文件位于 `/etc/npu-policy/lists`，IPv6 行忽略，畸形 IPv4 拒绝 reload |
 | 完全失败开放 | 已保留 nft route；Core/IFC 启动失败有回滚 |
 | 动态 ARP/egress 刷新 | 未完成，需要策略重载 |
 | 真实旁路由不对称转发压测 | 被设备不可达阻塞，尚未完成 |
 
-总体看，面向单一旁路由场景的 **定向无状态分流 PoC 已基本开发完成并可构建**；面向通用 nftables mangle/mark 下沉的能力 **尚未开发完成**。
+总体看，面向单一旁路由场景的 **定向无状态分流 PoC 已开发完成并可构建**。
+PPe direct 代码路径完成，但因 Probe 1 尚未在新镜像上执行、Probe 2 已失败，
+生产能力仍按 fail-open 关闭；面向通用 nftables mangle/mark 下沉的能力仍不完整。
 
 ## 用户态配置
 
