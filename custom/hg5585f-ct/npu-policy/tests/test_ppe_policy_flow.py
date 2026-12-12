@@ -56,7 +56,7 @@ class PpePolicyFlowKernelContractTest(unittest.TestCase):
 
     def test_mark_registry_bounds_duplicates_and_zero_rejection(self):
         self.assertIn("#define AIROHA_PPE_POLICY_MAX_MARKS\t\t8", self.text)
-        self.assertIn("#define AIROHA_PPE_POLICY_MAX_FLOWS\t\t512", self.text)
+        self.assertIn("#define AIROHA_PPE_POLICY_MAX_FLOWS\t\t2048", self.text)
         self.assertIn("bool airoha_ppe_policy_mark_allowed(", self.text)
         self.assertIn("int airoha_ppe_policy_flow_add_mark(", self.text)
         ppe_c = self.text.split("+++ b/drivers/net/ethernet/airoha/airoha_ppe.c")[1]
@@ -69,6 +69,8 @@ class PpePolicyFlowKernelContractTest(unittest.TestCase):
 
     def test_xmit_is_default_off_supports_dsa_and_direct_and_never_commits_hw(self):
         ppe_c = self.text.split("+++ b/drivers/net/ethernet/airoha/airoha_ppe.c")[1]
+        reg_fn = ppe_c.split("static bool airoha_ppe_policy_register_slot(")[1].split("static void airoha_ppe_policy_register_wlan_return(")[0]
+        wlan_fn = ppe_c.split("static void airoha_ppe_policy_register_wlan_return(")[1].split("int airoha_ppe_policy_candidate_xmit(")[0]
         xmit_fn = ppe_c.split("int airoha_ppe_policy_candidate_xmit(")[1].split("void airoha_ppe_policy_flow_get_status")[0]
         self.assertIn("if (!READ_ONCE(ppe->policy_flow.mark_count) || !skb->mark)", xmit_fn)
         self.assertIn("netdev_uses_dsa(conduit)", xmit_fn)
@@ -76,16 +78,24 @@ class PpePolicyFlowKernelContractTest(unittest.TestCase):
         self.assertIn("egress = conduit;", xmit_fn)
         self.assertIn("PPE_PKT_TYPE_IPV4_HNAPT", xmit_fn)
         self.assertIn("memcmp(orig_tuple, new_tuple, sizeof(*orig_tuple))", xmit_fn)
-        self.assertIn("FLOW_TYPE_L4_POLICY", xmit_fn)
+        self.assertIn("FLOW_TYPE_L4_POLICY", reg_fn)
         # Candidate insertion must never call direct hardware commit from xmit.
+        self.assertNotIn("airoha_ppe_foe_commit_entry", reg_fn)
+        self.assertNotIn("airoha_ppe_foe_commit_entry", wlan_fn)
         self.assertNotIn("airoha_ppe_foe_commit_entry", xmit_fn)
         # Lock order must always be ppe_lock -> policy_flow.lock.
         self.assertLess(
-            xmit_fn.index("spin_lock_bh(&ppe_lock);"),
-            xmit_fn.index("spin_lock(&ppe->policy_flow.lock);"),
+            reg_fn.index("spin_lock_bh(&ppe_lock);"),
+            reg_fn.index("spin_lock(&ppe->policy_flow.lock);"),
         )
         # Stale generation check prevents binding candidates across reloads.
-        self.assertIn("(u32)atomic_read(&ppe->policy_flow.generation) != gen", xmit_fn)
+        self.assertIn("(u32)atomic_read(&ppe->policy_flow.generation) != gen", reg_fn)
+        # Companion Wi-Fi WDMA return candidate resolves bridge port + WDMA and preserves TTL.
+        self.assertIn("__ipv4_neigh_lookup_noref(br_dev,", wlan_fn)
+        self.assertIn("airoha_ppe_resolve_bridge_port(br_dev, &rev_data)", wlan_fn)
+        self.assertIn("airoha_ppe_get_wdma_info(wlan_dev, client_mac, &wdma_info)", wlan_fn)
+        self.assertIn("rev_foe.ib1 &= ~AIROHA_FOE_IB1_BIND_TTL;", wlan_fn)
+        self.assertIn("airoha_ppe_policy_register_wlan_return(", xmit_fn)
 
     def test_arbitration_and_invalidation_paths_exist(self):
         self.assertIn("if (e->type == FLOW_TYPE_L4_POLICY)", self.text)
