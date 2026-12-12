@@ -128,7 +128,7 @@ set rtp2httpd.main.noudpxy='0'
 set rtp2httpd.main.workers='1'
 set rtp2httpd.main.maxclients='20'
 set rtp2httpd.main.buffer_pool_max_size='16384'
-set rtp2httpd.main.udp_rcvbuf_size='524288'
+set rtp2httpd.main.udp_rcvbuf_size='4194304'
 set rtp2httpd.main.external_m3u='file:///www/iptv.m3u'
 commit rtp2httpd
 UCIEOF
