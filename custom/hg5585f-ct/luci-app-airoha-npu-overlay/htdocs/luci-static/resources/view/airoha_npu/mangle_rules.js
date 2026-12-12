@@ -5,6 +5,7 @@
 'require ui';
 'require network';
 'require rpc';
+'require poll';
 
 var callStatus = rpc.declare({ object: 'luci.npu_policy', method: 'getStatus' });
 var callReload = rpc.declare({ object: 'luci.npu_policy', method: 'reload' });
@@ -22,6 +23,85 @@ var IGNORED_DEVICES = {
 	omci0: true,
 	oam0: true
 };
+
+var LIVE_CSS = '\
+.npup-root{\
+  --npup-bg:var(--surface-color,var(--background-color-high,#fff));\
+  --npup-bg-sub:var(--surface-inset,var(--surface-muted,var(--background-color-medium,#f8fafc)));\
+  --npup-bg-track:var(--surface-contrast,var(--surface-active,var(--background-color-medium,#e2e8f0)));\
+  --npup-bd:var(--border-color,var(--border-color-medium,#cbd5e1));\
+  --npup-bd-low:var(--border-muted,var(--border-subtle,var(--border-color-low,#e2e8f0)));\
+  --npup-fg:var(--text-strong,var(--text-color-highest,#0f172a));\
+  --npup-fg-2:var(--text-color,var(--text-color-high,#1e293b));\
+  --npup-muted:var(--muted-text,var(--text-color-medium,#64748b));\
+  --npup-pri:var(--primary,var(--primary-color-high,#2563eb));\
+  --npup-ok:#16a34a;\
+  --npup-warn:#d97706;\
+  --npup-err:#dc2626;\
+  display:flex;flex-direction:column;gap:12px;margin-bottom:16px;color:var(--npup-fg-2)\
+}\
+@media (prefers-color-scheme: dark){\
+  :root:not([data-argon-mode="light"]):not([data-darkmode="false"]) .npup-root{\
+    --npup-bg:var(--surface-color,var(--background-color-high,#252526));\
+    --npup-bg-sub:var(--surface-inset,var(--surface-muted,var(--background-color-medium,#1e1e1e)));\
+    --npup-bg-track:var(--surface-contrast,var(--surface-active,var(--background-color-medium,#3c3c3c)));\
+    --npup-bd:var(--border-color,var(--border-color-medium,#3c3c3c));\
+    --npup-bd-low:var(--border-muted,var(--border-subtle,var(--border-color-low,#333)));\
+    --npup-fg:var(--text-strong,var(--text-color-highest,#e6e6e6));\
+    --npup-fg-2:var(--text-color,var(--text-color-high,#ccc));\
+    --npup-muted:var(--muted-text,var(--text-color-medium,#adb5bd));\
+    --npup-ok:#22c55e;\
+    --npup-warn:#f59e0b;\
+    --npup-err:#f87171\
+  }\
+}\
+:root[data-argon-mode="dark"] .npup-root,[data-darkmode="true"] .npup-root{\
+  --npup-bg:var(--surface-color,var(--background-color-high,#252526));\
+  --npup-bg-sub:var(--surface-inset,var(--surface-muted,var(--background-color-medium,#1e1e1e)));\
+  --npup-bg-track:var(--surface-contrast,var(--surface-active,var(--background-color-medium,#3c3c3c)));\
+  --npup-bd:var(--border-color,var(--border-color-medium,#3c3c3c));\
+  --npup-bd-low:var(--border-muted,var(--border-subtle,var(--border-color-low,#333)));\
+  --npup-fg:var(--text-strong,var(--text-color-highest,#e6e6e6));\
+  --npup-fg-2:var(--text-color,var(--text-color-high,#ccc));\
+  --npup-muted:var(--muted-text,var(--text-color-medium,#adb5bd));\
+  --npup-ok:#22c55e;\
+  --npup-warn:#f59e0b;\
+  --npup-err:#f87171\
+}\
+.npup-root *{box-sizing:border-box}\
+.npup-hdr{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:11px 14px;border-radius:10px;border:1px solid var(--npup-bd);background:var(--npup-bg)}\
+.npup-hdr-l{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}\
+.npup-hdr-r{display:flex;flex-wrap:wrap;align-items:center;gap:8px}\
+.npup-title{font-size:14px;font-weight:700;color:var(--npup-fg)}\
+.npup-badge{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;line-height:1.35;white-space:nowrap}\
+.npup-badge-ok{background:#16a34a;color:#fff}\
+.npup-badge-warn{background:#d97706;color:#fff}\
+.npup-badge-err{background:#dc2626;color:#fff}\
+.npup-badge-pri{background:var(--npup-pri);color:#fff}\
+.npup-badge-off{background:var(--npup-bg-sub);border:1px solid var(--npup-bd);color:var(--npup-muted)}\
+.npup-dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex-shrink:0}\
+.npup-dot-live{background:var(--npup-ok);animation:npupPulse 1.8s ease-in-out infinite}\
+.npup-dot-off{background:var(--npup-muted)}\
+.npup-dot-err{background:var(--npup-err)}\
+@keyframes npupPulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.4;transform:scale(.82)}}\
+.npup-paused .npup-dot-live{animation-play-state:paused;opacity:.55}\
+.npup-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}\
+@media (max-width:900px){.npup-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}\
+@media (max-width:520px){.npup-grid{grid-template-columns:1fr}}\
+.npup-card{background:var(--npup-bg);border:1px solid var(--npup-bd);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;justify-content:space-between;gap:7px;min-width:0}\
+.npup-card-lbl{font-size:12px;color:var(--npup-muted);display:flex;align-items:center;justify-content:space-between;gap:6px}\
+.npup-kpi{font-size:22px;font-weight:700;line-height:1.15;color:var(--npup-fg);font-variant-numeric:tabular-nums}\
+.npup-unit{font-size:12px;font-weight:500;color:var(--npup-muted);margin-left:4px}\
+.npup-sub{font-size:11.5px;color:var(--npup-muted);line-height:1.35}\
+.npup-bar{width:100%;height:6px;border-radius:999px;background:var(--npup-bg-track);overflow:hidden}\
+.npup-bar-fill{height:100%;border-radius:999px;transition:width .35s ease}\
+.npup-chart-card{background:var(--npup-bg);border:1px solid var(--npup-bd);border-radius:10px;padding:10px 14px}\
+.npup-chart-hdr{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;font-size:12px}\
+.npup-legend{display:flex;align-items:center;gap:12px;font-size:11.5px;color:var(--npup-muted)}\
+.npup-legend-item{display:inline-flex;align-items:center;gap:5px}\
+.npup-sw{width:10px;height:3px;border-radius:2px;display:inline-block}\
+.npup-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-variant-numeric:tabular-nums}\
+';
 
 function populateListValue(opt, entries) {
 	entries.forEach(function(item) {
@@ -120,6 +200,100 @@ function ruleActionSummary(sid) {
 	return rmark ? _('策略路由 → %s (%s)').format(rname, rmark) : _('策略路由 → %s').format(rname);
 }
 
+function formatClock(dateObj) {
+	function pad(n) { return n < 10 ? '0' + n : String(n); }
+	return pad(dateObj.getHours()) + ':' + pad(dateObj.getMinutes()) + ':' + pad(dateObj.getSeconds());
+}
+
+function formatRate(val) {
+	if (!val || val <= 0)
+		return '0';
+	if (val >= 10)
+		return String(Math.round(val));
+	return val.toFixed(1);
+}
+
+function buildSparklineSvg(boundSeries, rateSeries) {
+	var w = 640;
+	var h = 74;
+	var padX = 6;
+	var padY = 8;
+	var count = Math.max(boundSeries.length, 2);
+	var maxBound = 4;
+	var maxRate = 4;
+	var i;
+
+	for (i = 0; i < boundSeries.length; i++)
+		if (boundSeries[i] > maxBound) maxBound = boundSeries[i];
+	for (i = 0; i < rateSeries.length; i++)
+		if (rateSeries[i] > maxRate) maxRate = rateSeries[i];
+
+	function makePoints(arr, maxV) {
+		var pts = [];
+		var n = arr.length;
+		var step = (w - padX * 2) / Math.max(count - 1, 1);
+		var offset = (count - n) * step;
+		for (var j = 0; j < n; j++) {
+			var x = padX + offset + j * step;
+			var y = (h - padY) - ((arr[j] / maxV) * (h - padY * 2));
+			pts.push(x.toFixed(1) + ',' + y.toFixed(1));
+		}
+		return pts;
+	}
+
+	var bPts = makePoints(boundSeries, maxBound);
+	var rPts = makePoints(rateSeries, maxRate);
+	var areaPath = '';
+	if (bPts.length >= 2) {
+		var firstX = bPts[0].split(',')[0];
+		var lastX = bPts[bPts.length - 1].split(',')[0];
+		areaPath = 'M ' + firstX + ',' + (h - padY) + ' L ' + bPts.join(' L ') + ' L ' + lastX + ',' + (h - padY) + ' Z';
+	}
+
+	var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+	svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+	svg.setAttribute('preserveAspectRatio', 'none');
+	svg.setAttribute('style', 'width:100%;height:74px;display:block;');
+
+	var gridY = [ padY, Math.round(h / 2), h - padY ];
+	gridY.forEach(function(gy) {
+		var line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+		line.setAttribute('x1', String(padX));
+		line.setAttribute('x2', String(w - padX));
+		line.setAttribute('y1', String(gy));
+		line.setAttribute('y2', String(gy));
+		line.setAttribute('stroke', 'var(--npup-bd-low)');
+		line.setAttribute('stroke-width', '1');
+		svg.appendChild(line);
+	});
+
+	if (areaPath) {
+		var area = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+		area.setAttribute('d', areaPath);
+		area.setAttribute('fill', 'rgba(22,163,74,0.14)');
+		svg.appendChild(area);
+	}
+	if (bPts.length >= 2) {
+		var bLine = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+		bLine.setAttribute('points', bPts.join(' '));
+		bLine.setAttribute('fill', 'none');
+		bLine.setAttribute('stroke', 'var(--npup-ok)');
+		bLine.setAttribute('stroke-width', '2');
+		svg.appendChild(bLine);
+	}
+	if (rPts.length >= 2) {
+		var rLine = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+		rLine.setAttribute('points', rPts.join(' '));
+		rLine.setAttribute('fill', 'none');
+		rLine.setAttribute('stroke', 'var(--npup-pri)');
+		rLine.setAttribute('stroke-width', '1.8');
+		rLine.setAttribute('stroke-dasharray', '4 3');
+		svg.appendChild(rLine);
+	}
+
+	return svg;
+}
+
 return view.extend({
 	load: function() {
 		return Promise.all([
@@ -130,9 +304,9 @@ return view.extend({
 	},
 
 	render: function(data) {
-		var status = data[1] || {};
+		var initialStatus = data[1] || {};
 		var devices = data[2] || [];
-		var engine = uci.get('npu_policy', 'settings', 'engine') || status.engine || 'ppe';
+		var engine = uci.get('npu_policy', 'settings', 'engine') || initialStatus.engine || 'ppe';
 		var rules = uci.sections('npu_policy', 'rule');
 		var configuredIngress = [];
 		var configuredSrc = [];
@@ -150,8 +324,301 @@ return view.extend({
 				configuredRoutes.push(sec.route);
 		});
 
+		/* --- Live Realtime Dashboard (inspired by /cgi-bin/luci/admin/status/npu) --- */
+		var liveState = {
+			paused: false,
+			prev: null,
+			prevTs: 0,
+			boundHistory: [],
+			rateHistory: [],
+			maxPoints: 30
+		};
+
+		var liveRoot = E('div', { 'class': 'npup-root' });
+		var dotEl = E('span', { 'class': 'npup-dot npup-dot-live' });
+		var mainBadgeEl = E('span', { 'class': 'npup-badge npup-badge-off' }, _('检测中…'));
+		var ifcBadgeEl = E('span', { 'class': 'npup-badge npup-badge-off' }, 'FE IFC');
+		var metaBadgesEl = E('span', { style: 'display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center;' });
+		var clockEl = E('span', { 'class': 'npup-mono npup-sub' }, '--:--:--');
+
+		var pauseBtn = E('button', {
+			type: 'button',
+			'class': 'btn cbi-button',
+			style: 'height:28px;padding:0 10px;font-size:12px;',
+			click: function() {
+				liveState.paused = !liveState.paused;
+				liveRoot.classList.toggle('npup-paused', liveState.paused);
+				pauseBtn.textContent = liveState.paused ? _('恢复实时') : _('暂停刷新');
+			}
+		}, _('暂停刷新'));
+
+		var flushBtn = E('button', {
+			type: 'button',
+			'class': 'btn cbi-button cbi-button-reset',
+			style: 'height:28px;padding:0 10px;font-size:12px;',
+			click: function() {
+				return L.resolveDefault(callFlush(), { ok: false }).then(function(res) {
+					if (res && res.ok) {
+						ui.addNotification(null, E('p', _('已清空 PPE 策略流表，新流将自动重新学习。')), 'info');
+						return L.resolveDefault(callStatus(), {}).then(updateLivePanel);
+					}
+					ui.addNotification(null, E('p', _('清空失败：%s').format((res && res.message) || _('未知错误'))), 'warning');
+				});
+			}
+		}, _('清空 PPE 策略表'));
+
+		var kpiBoundVal = E('div', { 'class': 'npup-kpi' }, '0');
+		var kpiBoundBar = E('div', { 'class': 'npup-bar-fill', style: 'width:0%;background:var(--npup-ok);' });
+		var kpiBoundSub = E('div', { 'class': 'npup-sub' }, '');
+
+		var kpiPendVal = E('div', { 'class': 'npup-kpi' }, '0');
+		var kpiPendBar = E('div', { 'class': 'npup-bar-fill', style: 'width:0%;background:var(--npup-pri);' });
+		var kpiPendSub = E('div', { 'class': 'npup-sub' }, '');
+
+		var kpiRateVal = E('div', { 'class': 'npup-kpi' }, '0');
+		var kpiRateSub = E('div', { 'class': 'npup-sub' }, '');
+
+		var kpiHealthVal = E('div', { 'class': 'npup-kpi', style: 'font-size:17px;' }, _('正常'));
+		var kpiHealthSub = E('div', { 'class': 'npup-sub' }, '');
+
+		var chartWrap = E('div', {});
+		var chartRangeEl = E('span', { 'class': 'npup-sub npup-mono' }, '');
+
+		function updateLivePanel(st) {
+			if (!st || typeof st !== 'object')
+				return;
+			var now = Date.now();
+			var curEngine = st.engine || engine || 'ppe';
+			var maxFlows = Number(st.policy_max_flows) || 2048;
+			var bound = Number(st.policy_bound) || 0;
+			var pending = Number(st.policy_pending) || 0;
+			var cand = Number(st.policy_candidates) || 0;
+			var removed = Number(st.policy_removed) || 0;
+			var fallback = Number(st.policy_fallback) || 0;
+			var collisions = Number(st.policy_collisions) || 0;
+			var commitErr = Number(st.policy_commit_errors) || 0;
+
+			var newRate = 0;
+			var deltaFallback = 0;
+			var deltaCollisions = 0;
+			var deltaCommitErr = 0;
+			var deltaOffloaded = 0;
+
+			if (liveState.prev && liveState.prevTs > 0 && now > liveState.prevTs) {
+				var dt = Math.max((now - liveState.prevTs) / 1000, 0.5);
+				var dCand = Math.max(0, cand - (Number(liveState.prev.policy_candidates) || 0));
+				var dRem = Math.max(0, removed - (Number(liveState.prev.policy_removed) || 0));
+				var dBound = Math.max(0, bound - (Number(liveState.prev.policy_bound) || 0));
+				newRate = dCand / dt;
+				deltaOffloaded = (dRem + dBound) / dt;
+				deltaFallback = Math.max(0, fallback - (Number(liveState.prev.policy_fallback) || 0));
+				deltaCollisions = Math.max(0, collisions - (Number(liveState.prev.policy_collisions) || 0));
+				deltaCommitErr = Math.max(0, commitErr - (Number(liveState.prev.policy_commit_errors) || 0));
+			}
+			liveState.prev = st;
+			liveState.prevTs = now;
+
+			liveState.boundHistory.push(bound);
+			liveState.rateHistory.push(newRate);
+			if (liveState.boundHistory.length > liveState.maxPoints)
+				liveState.boundHistory.shift();
+			if (liveState.rateHistory.length > liveState.maxPoints)
+				liveState.rateHistory.shift();
+
+			clockEl.textContent = formatClock(new Date(now));
+
+			/* Status badges */
+			if (st.last_error) {
+				dotEl.className = 'npup-dot npup-dot-err';
+				mainBadgeEl.className = 'npup-badge npup-badge-err';
+				mainBadgeEl.textContent = _('最近应用失败');
+			} else if (!st.enabled) {
+				dotEl.className = 'npup-dot npup-dot-off';
+				mainBadgeEl.className = 'npup-badge npup-badge-off';
+				mainBadgeEl.textContent = _('策略服务已关闭');
+			} else if (curEngine == 'ppe') {
+				if (!st.ppe_status_available) {
+					dotEl.className = 'npup-dot npup-dot-err';
+					mainBadgeEl.className = 'npup-badge npup-badge-warn';
+					mainBadgeEl.textContent = _('PPe-first 不可用（Linux 回退）');
+				} else if (st.ifc_enabled) {
+					dotEl.className = 'npup-dot npup-dot-err';
+					mainBadgeEl.className = 'npup-badge npup-badge-err';
+					mainBadgeEl.textContent = _('FE IFC 必须关闭（冲突回退）');
+				} else if (st.ppe_policy_active) {
+					dotEl.className = 'npup-dot npup-dot-live';
+					mainBadgeEl.className = 'npup-badge npup-badge-ok';
+					mainBadgeEl.textContent = _('PPe-first 硬件加速运行中');
+				} else {
+					dotEl.className = 'npup-dot npup-dot-off';
+					mainBadgeEl.className = 'npup-badge npup-badge-warn';
+					mainBadgeEl.textContent = _('PPe-first 待命（无活跃 mark）');
+				}
+			} else {
+				dotEl.className = st.npu_enabled ? 'npup-dot npup-dot-live' : 'npup-dot npup-dot-off';
+				mainBadgeEl.className = st.npu_enabled ? 'npup-badge npup-badge-pri' : 'npup-badge npup-badge-off';
+				mainBadgeEl.textContent = st.npu_enabled ? _('旧版 NPU 模式运行中') : _('Linux 回退');
+			}
+
+			ifcBadgeEl.className = st.ifc_enabled ? 'npup-badge npup-badge-err' : 'npup-badge npup-badge-off';
+			ifcBadgeEl.textContent = st.ifc_enabled ? _('FE IFC 开启（冲突）') : _('FE IFC 关闭');
+
+			metaBadgesEl.innerHTML = '';
+			metaBadgesEl.appendChild(E('span', { 'class': 'npup-badge npup-badge-off npup-mono' },
+				_('启用规则 %s/%s').format(st.enabled_rule_count || 0, st.rule_count || 0)));
+			if (st.policy_marks > 0) {
+				metaBadgesEl.appendChild(E('span', { 'class': 'npup-badge npup-badge-pri npup-mono' },
+					'Mark %s'.format(st.policy_active_marks || 'none')));
+			}
+
+			/* Card 1: Realtime hardware bound flows */
+			var activeSlots = bound + pending;
+			var slotPct = Math.min(100, (activeSlots / maxFlows) * 100);
+			kpiBoundVal.innerHTML = '';
+			kpiBoundVal.appendChild(document.createTextNode(String(bound)));
+			kpiBoundVal.appendChild(E('span', { 'class': 'npup-unit' }, _('条')));
+			kpiBoundBar.style.width = slotPct.toFixed(1) + '%';
+			kpiBoundBar.style.background = slotPct > 85 ? 'var(--npup-warn)' : 'var(--npup-ok)';
+			kpiBoundSub.textContent = _('实时 PPE1 硬件直通（槽位占用 %d / %d，%.1f%%）')
+				.format(activeSlots, maxFlows, slotPct);
+
+			/* Card 2: Realtime pending flows */
+			var pendPct = Math.min(100, (pending / maxFlows) * 100);
+			kpiPendVal.innerHTML = '';
+			kpiPendVal.appendChild(document.createTextNode(String(pending)));
+			kpiPendVal.appendChild(E('span', { 'class': 'npup-unit' }, _('条')));
+			kpiPendBar.style.width = pendPct.toFixed(1) + '%';
+			kpiPendSub.textContent = _('首包已登记，等待满 2–3 包绑定进硬件');
+
+			/* Card 3: Realtime flow creation rate (last 2s) */
+			kpiRateVal.innerHTML = '';
+			kpiRateVal.appendChild(document.createTextNode(formatRate(newRate)));
+			kpiRateVal.appendChild(E('span', { 'class': 'npup-unit' }, _('流/秒')));
+			kpiRateSub.textContent = _('近 2 秒新建速率 · 硬件接管 %s 流/秒')
+				.format(formatRate(deltaOffloaded));
+
+			/* Card 4: Realtime health (only live anomalies, no cumulative counters) */
+			kpiHealthVal.innerHTML = '';
+			if (st.last_error) {
+				kpiHealthVal.style.color = 'var(--npup-err)';
+				kpiHealthVal.textContent = _('应用错误');
+				kpiHealthSub.textContent = st.last_error;
+			} else if (st.ifc_enabled) {
+				kpiHealthVal.style.color = 'var(--npup-err)';
+				kpiHealthVal.textContent = _('FE IFC 冲突');
+				kpiHealthSub.textContent = _('FE IFC 必须关闭才能启用 PPe-first');
+			} else if (deltaCommitErr > 0 || deltaCollisions > 0 || deltaFallback > 0) {
+				kpiHealthVal.style.color = 'var(--npup-warn)';
+				var warns = [];
+				if (deltaFallback > 0) warns.push(_('回退 +%d').format(deltaFallback));
+				if (deltaCollisions > 0) warns.push(_('冲突 +%d').format(deltaCollisions));
+				if (deltaCommitErr > 0) warns.push(_('提交错误 +%d').format(deltaCommitErr));
+				kpiHealthVal.textContent = warns.join(' · ');
+				kpiHealthSub.textContent = _('近 2 秒出现软转回退或哈希冲突（分片/非 TCP-UDP 属正常）');
+			} else if (!st.enabled) {
+				kpiHealthVal.style.color = 'var(--npup-muted)';
+				kpiHealthVal.textContent = _('未启用');
+				kpiHealthSub.textContent = _('开启下方“启用策略服务”并保存应用');
+			} else {
+				kpiHealthVal.style.color = 'var(--npup-ok)';
+				kpiHealthVal.textContent = _('健康 · 0 异常');
+				kpiHealthSub.textContent = _('近 2 秒零回退、零冲突 · nft %s')
+					.format(st.nft_active ? _('已生效') : _('未加载'));
+			}
+
+			/* Sparkline */
+			chartWrap.innerHTML = '';
+			chartWrap.appendChild(buildSparklineSvg(liveState.boundHistory, liveState.rateHistory));
+			var peakBound = Math.max.apply(null, liveState.boundHistory);
+			var peakRate = Math.max.apply(null, liveState.rateHistory);
+			chartRangeEl.textContent = _('近 60 秒峰值：已绑定 %d 条 · 建流 %s 流/秒')
+				.format(peakBound, formatRate(peakRate));
+		}
+
+		liveRoot.appendChild(E('style', {}, LIVE_CSS));
+		liveRoot.appendChild(E('div', { 'class': 'npup-hdr' }, [
+			E('div', { 'class': 'npup-hdr-l' }, [
+				dotEl,
+				E('span', { 'class': 'npup-title' }, _('PPe-first 实时硬件策略监控')),
+				mainBadgeEl,
+				ifcBadgeEl,
+				metaBadgesEl
+			]),
+			E('div', { 'class': 'npup-hdr-r' }, [
+				clockEl,
+				pauseBtn,
+				flushBtn
+			])
+		]));
+
+		liveRoot.appendChild(E('div', { 'class': 'npup-grid' }, [
+			E('div', { 'class': 'npup-card' }, [
+				E('div', { 'class': 'npup-card-lbl' }, [
+					E('span', {}, _('当前已绑定（实时）')),
+					E('span', { 'class': 'npup-badge npup-badge-ok' }, 'HW BND')
+				]),
+				kpiBoundVal,
+				E('div', { 'class': 'npup-bar' }, [ kpiBoundBar ]),
+				kpiBoundSub
+			]),
+			E('div', { 'class': 'npup-card' }, [
+				E('div', { 'class': 'npup-card-lbl' }, [
+					E('span', {}, _('当前待绑定（实时）')),
+					E('span', { 'class': 'npup-badge npup-badge-pri' }, 'PENDING')
+				]),
+				kpiPendVal,
+				E('div', { 'class': 'npup-bar' }, [ kpiPendBar ]),
+				kpiPendSub
+			]),
+			E('div', { 'class': 'npup-card' }, [
+				E('div', { 'class': 'npup-card-lbl' }, [
+					E('span', {}, _('实时新建流速率')),
+					E('span', { 'class': 'npup-badge npup-badge-off' }, '2s')
+				]),
+				kpiRateVal,
+				kpiRateSub
+			]),
+			E('div', { 'class': 'npup-card' }, [
+				E('div', { 'class': 'npup-card-lbl' }, [
+					E('span', {}, _('实时健康（冲突 / 回退）')),
+					E('span', { 'class': 'npup-badge npup-badge-off' }, 'LIVE')
+				]),
+				kpiHealthVal,
+				kpiHealthSub
+			])
+		]));
+
+		liveRoot.appendChild(E('div', { 'class': 'npup-chart-card' }, [
+			E('div', { 'class': 'npup-chart-hdr' }, [
+				E('div', { 'class': 'npup-legend' }, [
+					E('span', { 'class': 'npup-legend-item' }, [
+						E('span', { 'class': 'npup-sw', style: 'background:var(--npup-ok);' }),
+						_('实时已绑定流（条）')
+					]),
+					E('span', { 'class': 'npup-legend-item' }, [
+						E('span', { 'class': 'npup-sw', style: 'background:var(--npup-pri);' }),
+						_('实时新建速率（流/秒）')
+					])
+				]),
+				chartRangeEl
+			]),
+			chartWrap
+		]));
+
+		updateLivePanel(initialStatus);
+
+		poll.add(function() {
+			if (liveState.paused)
+				return Promise.resolve();
+			return L.resolveDefault(callStatus(), null).then(function(st) {
+				if (st)
+					updateLivePanel(st);
+			});
+		}, 2);
+
+		/* --- Configuration Map --- */
 		var m = new form.Map('npu_policy', _('PPe-first 路由标记规则'),
-			_('PPe-first 模式保持 FE IFC 关闭，仅在新流首包由 Linux nftables 判断 CN 等地址列表。直连规则保持 conntrack 与双向 PPe flowtable；策略路由规则会把成熟的 IPv4 TCP/UDP 流自动绑定到单向 PPe FOE，并自动放行本机管理与旁路由回源流量以防环路。拖拽行可调整规则顺序。'));
+			_('PPe-first 模式保持 FE IFC 关闭，仅在新流首包由 Linux nftables 判断 CN 等地址列表。直连规则保持 conntrack 与双向 PPe flowtable；策略路由规则自动绑定去程及 Wi-Fi / 跨 GDM 回程单向 PPe FOE，并自动放行本机管理与旁路由回源防环。拖拽行可调整规则顺序。'));
 		var banner = m.section(form.NamedSection, 'settings', 'settings', _('全局策略引擎'));
 		var o = banner.option(form.Flag, 'enabled', _('启用策略服务'));
 		o.rmempty = false;
@@ -167,50 +634,6 @@ return view.extend({
 			_('PPe-first 模式不会下发该前缀；仅旧版 NPU Core 6 研究模式使用。'));
 		o.datatype = 'cidr4';
 		o.depends('engine', 'npu');
-
-		o = banner.option(form.DummyValue, '_status', _('运行状态'));
-		o.rawhtml = false;
-		o.cfgvalue = function() {
-			if (status.last_error)
-				return _('最近一次应用失败：%s（已保留回退/旧规则）').format(status.last_error);
-			if (!status.enabled)
-				return _('策略服务已关闭');
-			if (engine == 'ppe') {
-				if (!status.ppe_status_available)
-					return _('PPe-first 不可用：缺少内核 policy_status debugfs，当前使用 Linux 回退');
-				if (status.ifc_enabled)
-					return _('PPe-first 被阻止：FE IFC 必须关闭（与 NPU 隧道 IFC 冲突），当前使用 Linux 回退');
-				if (status.ppe_policy_active)
-					return _('PPe-first 已启用（FE IFC 关闭）：启用规则 %s/%s，mark=%s（%s），候选=%s，已绑定=%s，等待=%s，冲突=%s，过期=%s，回退=%s')
-						.format(status.enabled_rule_count || 0, status.rule_count || 0,
-							status.policy_marks || 0, status.policy_active_marks || 'none',
-							status.policy_candidates || 0, status.policy_bound || 0,
-							status.policy_pending || 0, status.policy_collisions || 0,
-							status.policy_stale || 0, status.policy_fallback || 0);
-				return _('PPe-first 待命（FE IFC 关闭）：尚无启用的策略路由 mark（nft=%s）')
-					.format(status.nft_active ? _('已加载') : _('未加载'));
-			}
-			if (status.npu_enabled)
-				return _('旧版 NPU 已启用：规则 %s/%s，动作 %s，列表 %s，区间 %s；流缓存命中 %s / 未命中 %s')
-					.format(status.npu_rule_count || 0, status.rule_count || 0,
-						status.action_count || 0, status.list_count || 0,
-						status.ranges || 0, status.flow_hits || 0,
-						status.flow_misses || 0);
-			return _('当前使用 Linux 回退，卸载引擎不可用');
-		};
-
-		o = banner.option(form.Button, '_flush', _('硬件策略流表'),
-			_('立即清空内核单向 PPE 策略候选与已绑定硬件 FOE（不影响普通直连流，后续新包自动重新学习）。'));
-		o.inputtitle = _('清空 PPE 策略表');
-		o.inputstyle = 'reset';
-		o.onclick = function() {
-			return L.resolveDefault(callFlush(), { ok: false }).then(function(res) {
-				if (res && res.ok)
-					ui.addNotification(null, E('p', _('已清空 PPE 策略流表。')), 'info');
-				else
-					ui.addNotification(null, E('p', _('清空失败：%s').format((res && res.message) || _('未知错误'))), 'warning');
-			});
-		};
 
 		var s = m.section(form.GridSection, 'rule', _('策略标记规则'),
 			_('按从上到下顺序首条命中生效；拖拽行可调整顺序，点击“详情”编辑完整条件与动作。'));
@@ -383,14 +806,16 @@ return view.extend({
 			var route = uci.get('npu_policy', sid, 'route');
 			if (!route)
 				return _('仅回退：未选择策略路由');
-			if (!status.ppe_status_available)
+			if (!initialStatus.ppe_status_available)
 				return _('仅回退：PPe-first 状态不可用');
-			if (status.ifc_enabled)
+			if (initialStatus.ifc_enabled)
 				return _('仅回退：FE IFC 必须关闭');
-			return _('PPe-first 候选：首包由 Linux 判断，成熟 IPv4 TCP/UDP 流绑定到单向 PPe FOE（自动递减 TTL、自动绕过本机与网关回源防环）；冲突或不受支持时回退 Linux');
+			return _('PPe-first 候选：首包由 Linux 判断，成熟 IPv4 TCP/UDP 流自动绑定去程及 Wi-Fi / 跨 GDM 回程单向 PPe FOE；冲突或不受支持时回退 Linux');
 		};
 
-		return m.render();
+		return m.render().then(function(formEl) {
+			return E('div', {}, [ liveRoot, formEl ]);
+		});
 	},
 
 	handleSaveApply: function(ev, mode) {

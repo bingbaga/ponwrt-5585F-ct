@@ -107,11 +107,10 @@ return view.extend({
 		}
 
 		var marksInfo = status.ppe_status_available
-			? _('当前 PPe-first mark：%s（FE IFC %s；已绑定=%s，候选=%s，冲突=%s，回退=%s）')
+			? _('当前 PPe-first mark：%s（FE IFC %s；实时硬件绑定 %s 条，待绑定 %s 条）')
 				.format(status.policy_active_marks || _('无'),
 					status.ifc_enabled ? _('开启（冲突）') : _('关闭'),
-					status.policy_bound || 0, status.policy_candidates || 0,
-					status.policy_collisions || 0, status.policy_fallback || 0)
+					status.policy_bound || 0, status.policy_pending || 0)
 			: _('PPe-first 内核状态不可用，当前使用 Linux ip-rule 回退。');
 		var m = new form.Map('npu_policy', _('策略路由'),
 			_('由精确的 32 位防火墙 mark 选择路由表；PPe-first 模式最多支持 8 条，网关自身出网流量会自动防环放行。') + ' ' + marksInfo);

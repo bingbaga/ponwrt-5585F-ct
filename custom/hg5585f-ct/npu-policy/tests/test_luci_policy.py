@@ -79,14 +79,18 @@ class LuCiPolicyContractTest(unittest.TestCase):
         self.assertNotIn("form.Value, 'name', _('名称')", address)
 
         rules = (views / "mangle_rules.js").read_text()
+        self.assertIn("'require poll'", rules)
+        self.assertIn("poll.add(", rules)
+        self.assertIn("buildSparklineSvg", rules)
         self.assertIn("sortable = true", rules)
         self.assertIn("PPe-first", rules)
         self.assertIn("FE IFC 必须关闭", rules)
         self.assertIn("不可用", rules)
-        self.assertIn("候选", rules)
         self.assertIn("已绑定", rules)
         self.assertIn("冲突", rules)
         self.assertIn("回退", rules)
+        self.assertNotIn("候选=%s", rules)
+        self.assertNotIn("过期=%s", rules)
         self.assertIn("o.depends('engine', 'npu')", rules)
         self.assertNotIn("Direct (Linux only)", rules)
         self.assertNotIn("o.value('linux'", rules)
@@ -169,8 +173,8 @@ class LuCiPolicyContractTest(unittest.TestCase):
 
     def test_custom_luci_changes_bump_package_release_and_assert_acl(self):
         script = (ROOT / "apply-customizations.sh").read_text()
-        self.assertIn("sed -i 's/^PKG_VERSION:=.*/PKG_VERSION:=1.5.5/'", script)
-        self.assertIn("grep -qx 'PKG_VERSION:=1.5.5'", script)
+        self.assertIn("sed -i 's/^PKG_VERSION:=.*/PKG_VERSION:=1.5.6/'", script)
+        self.assertIn("grep -qx 'PKG_VERSION:=1.5.6'", script)
         self.assertIn('"luci.npu_policy"', script)
 
     def test_address_list_preparse_and_ip_segment_search_logic(self):
