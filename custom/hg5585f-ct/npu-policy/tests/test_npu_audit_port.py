@@ -229,6 +229,11 @@ class LuCIAndBuildContractTest(unittest.TestCase):
         self.assertIn("event.qdma === 2", audit)
         self.assertIn("首包通道", audit)
         self.assertEqual(audit.count("eventDpiLabel(event),"), 2)
+        # ALPN, User-Agent and fingerprint appear in the table and the CSV.
+        self.assertIn("function eventHints(event)", audit)
+        self.assertEqual(audit.count("eventHints(event)"), 3)
+        for name in ('TLS without name', 'TLS certificate'):
+            self.assertIn(name, audit)
 
     def test_build_integration_paths_and_assertions(self) -> None:
         config = read(AUDIT_ROOT / "config-patches/hg5585f-ct.config")
@@ -241,7 +246,7 @@ class LuCIAndBuildContractTest(unittest.TestCase):
             "npu_audit_build.sh",
             "npu_audit.bin",
             "+airoha-npu-audit",
-            "npu_luci_release=$((npu_luci_base_release + 5))",
+            "npu_luci_release=$((npu_luci_base_release + 6))",
         ):
             self.assertIn(needle, build)
         self.assertIn('"path": "airoha_npu/audit"', build)

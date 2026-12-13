@@ -309,6 +309,8 @@ function protocolLabel(value) {
 	var labels = {
 		QUIC: _('QUIC'),
 		TLS_SNI: _('TLS SNI'),
+		TLS_NO_SNI: _('TLS without name'),
+		TLS_CERT: _('TLS certificate'),
 		QUIC_SNI: _('QUIC SNI'),
 		QUIC_INIT: _('QUIC Initial'),
 		HTTP_HOST: _('HTTP Host'),
@@ -326,6 +328,8 @@ function engine(event) {
 }
 var engines = [
 	['TLS_SNI', '#2563eb'],
+	['TLS_NO_SNI', '#3b82f6'],
+	['TLS_CERT', '#0891b2'],
 	['QUIC_SNI', '#7c3aed'],
 	['QUIC_INIT', '#5266cb'],
 	['HTTP_HOST', '#0d9488'],
@@ -337,7 +341,7 @@ var otherEngines = [
 	['NONE', '#94a3b8'],
 ];
 var protocolGroups = [
-	['TLS_SNI', _('TLS'), ['TLS_SNI'], '#2563eb'],
+	['TLS_SNI', _('TLS'), ['TLS_SNI', 'TLS_NO_SNI', 'TLS_CERT'], '#2563eb'],
 	['QUIC', _('QUIC'), ['QUIC_SNI', 'QUIC_INIT'], '#7c3aed'],
 	['HTTP_HOST', _('HTTP'), ['HTTP_HOST'], '#0d9488'],
 	['DNS_QUERY', _('DNS'), ['DNS_QUERY'], '#b96b09'],
@@ -1599,6 +1603,16 @@ function eventDpiHardwareLabel(event) {
 	return event.dpi_cleared ? _('DPI cleared') : _('DPI pending');
 }
 
+/* ALPN, the User-Agent family and the handshake fingerprint that Core 5
+ * reports next to the name of a flow. */
+function eventHints(event) {
+	var hints = [];
+	if (event.alpn) hints.push(_('ALPN') + ' ' + event.alpn);
+	if (event.user_agent) hints.push(_('User-Agent') + ' ' + event.user_agent);
+	if (event.tls_fp) hints.push(_('Fingerprint') + ' ' + event.tls_fp);
+	return hints;
+}
+
 function eventEngineLabel(event) {
 	return event.sni_decrypted && engine(event) === 'QUIC_SNI'
 		? _('QUIC SNI · decrypted')
@@ -1643,9 +1657,18 @@ function renderEvents(data, preview) {
 				el(
 					'td',
 					{ class: 'na-host' },
-					event.host
-						? [event.host, el('small', { class: 'na-meta' }, destination)]
-						: destination,
+					[
+						event.host
+							? [event.host, el('small', { class: 'na-meta' }, destination)]
+							: destination,
+						eventHints(event).length
+							? el('div', { class: 'na-pill-line' }, [
+								eventHints(event).map(function (hint) {
+									return badge(hint);
+								}),
+							])
+							: null,
+						],
 				),
 				el('td', {}, [
 					badge(eventEngineLabel(event), protocolClass(engine(event))),
@@ -1699,6 +1722,9 @@ function exportCsv() {
 			_('Destination'),
 			_('Detection engine'),
 			_('DPI state'),
+			_('ALPN'),
+			_('User-Agent'),
+			_('Fingerprint'),
 		],
 	];
 	sortedEvents(state.data)
@@ -1715,6 +1741,9 @@ function exportCsv() {
 				endpoint(event.dst_ip, event.dst_port),
 				eventEngineLabel(event),
 				eventDpiLabel(event),
+				event.alpn || '',
+				event.user_agent || '',
+				event.tls_fp || '',
 			]);
 		});
 	saveDownload(

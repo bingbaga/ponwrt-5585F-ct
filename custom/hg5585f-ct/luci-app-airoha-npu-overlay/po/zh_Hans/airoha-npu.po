@@ -1821,3 +1821,23 @@ msgstr "Core 5 · L7 工作线程"
 #: htdocs/luci-static/resources/view/airoha_npu/audit.js
 msgid "Core 6 · reserved for tunnel offload; audit telemetry is SHM-backed"
 msgstr "Core 6 · 专用于隧道卸载；审计遥测来自 SHM"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "TLS without name"
+msgstr "TLS（无域名）"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "TLS certificate"
+msgstr "TLS 证书"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "ALPN"
+msgstr "ALPN"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "User-Agent"
+msgstr "User-Agent"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Fingerprint"
+msgstr "指纹"
