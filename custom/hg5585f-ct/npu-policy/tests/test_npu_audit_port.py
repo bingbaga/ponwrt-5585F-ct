@@ -191,8 +191,8 @@ class KernelPatchContractTest(unittest.TestCase):
         self.assertIn('"audit_dpi_wlan_skips=%u\\n"', text)
         # A CPU punt is counted only for a flow the kernel did mark.
         self.assertIn("-" + chr(9) + "atomic_inc(&ppe->audit_dpi_punts);" + chr(10) + "-" + chr(10), text)
-        self.assertLess(text.index("			if (!airoha_ppe_should_mark_dpi(ppe, &e->data))"),
-                        text.index("+		atomic_inc(&ppe->audit_dpi_punts);"))
+        self.assertLess(text.index("if (!airoha_ppe_should_mark_dpi(ppe, &e->data))"),
+                        text.index("+" + '\t\t' + "atomic_inc(&ppe->audit_dpi_punts);"))
         validate_hunks(patch)
 
 
