@@ -172,7 +172,8 @@ class ServiceScriptTest(unittest.TestCase):
         # A tap that exits is logged and started again while the service runs.
         self.assertIn('tap exited, restarting', init)
         self.assertIn('logger -t airoha-npu-audit-tap', init)
-        self.assertNotIn('>/dev/null 2>&1 &', init[init.index('start_tap() {'):init.index('load_settings() {')])
+        self.assertIn(') >/dev/null 2>&1 &', init)
+        self.assertIn('| logger -t airoha-npu-audit-tap', init)
 
         # The snapshot exposes the software ring so the tap can be observed.
         cli = (package / 'src/airoha-npu-audit.c').read_text()

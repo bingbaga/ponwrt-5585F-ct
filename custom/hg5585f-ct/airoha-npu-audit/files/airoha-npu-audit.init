@@ -36,7 +36,9 @@ start_tap() {
 			logger -t airoha-npu-audit-tap "tap exited, restarting"
 			sleep 2
 		done
-	) &
+	# Detached from the caller's pipes: a service start from an apk
+	# hook would otherwise wait for the loop forever.
+	) >/dev/null 2>&1 &
 	echo $! > "$TAP_PID"
 }
 
