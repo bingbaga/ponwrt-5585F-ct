@@ -140,6 +140,21 @@ class FirmwareAndCliContractTest(unittest.TestCase):
         self.assertIn(".data", build)
         self.assertIn(".bss", build)
 
+    def test_tap_listens_on_every_interface(self) -> None:
+        tap = read(PACKAGE_ROOT / "src/tap.c")
+        self.assertIn("struct pollfd waiters[16] = {0};", tap)
+        self.assertIn("poll(waiters, sockets, 200)", tap)
+        # Every interface needs its own socket: a second bind() on an
+        # AF_PACKET socket replaces the first interface.
+        loop = tap[tap.index("for (unsigned int index = 0; index < count; index++) {"):]
+        loop = loop[: loop.index("sigaction(SIGINT")]
+        self.assertIn("socket(AF_PACKET", loop)
+        self.assertIn("tap_add_interface(sock, interfaces[index])", loop)
+        self.assertNotIn("close(sock);\n\t\tclose(shm);", tap)
+        init = read(PACKAGE_ROOT / "files/airoha-npu-audit.init")
+        for name in ("br-lan", "lan4", "phy0-ap0", "phy1-ap0"):
+            self.assertIn(name, init)
+
     def test_cli_never_controls_core6(self) -> None:
         source = read(PACKAGE_ROOT / "src/airoha-npu-audit.c")
         self.assertNotRegex(source, r"run\s+6(?:\\n|'|\"|\s)")

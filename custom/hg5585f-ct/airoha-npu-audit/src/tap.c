@@ -258,6 +258,8 @@ static int tap_add_interface(int fd, const char *name)
 
 	if (!index)
 		return 1;	/* optional port: not present on every board */
+	/* One socket per interface: binding an AF_PACKET socket again
+	 * replaces the previous interface instead of adding one. */
 	memset(&address, 0, sizeof(address));
 	address.sll_family = AF_PACKET;
 	address.sll_protocol = htons(ETH_P_ALL);
@@ -270,9 +272,10 @@ int run_tap(int argc, char **argv)
 	const char *interfaces[16];
 	unsigned int count = 0, seen = 0, forwarded = 0, budget_drops = 0;
 	struct npu_audit_sw_meta meta;
+	struct pollfd waiters[16] = {0};
 	uint8_t frame[TAP_FRAME_MAX];
 	struct sigaction action;
-	int shm, sock, result = 0, rcvbuf = 262144;
+	int shm, sockets = 0, result = 0, rcvbuf = 262144;
 
 	for (unsigned int index = 0; index + 1 < (unsigned int)argc; index += 2) {
 		if (strcmp(argv[index], "--ifname") || count >= 16) {
@@ -309,20 +312,23 @@ int run_tap(int argc, char **argv)
 		}
 	}
 
-	sock = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, htons(ETH_P_ALL));
-	if (sock < 0) {
-		perror("tap: packet socket");
-		close(shm);
-		return 1;
-	}
-	setsockopt(sock, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
 	for (unsigned int index = 0; index < count; index++) {
-		int bound = tap_add_interface(sock, interfaces[index]);
+		int sock = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK,
+				  htons(ETH_P_ALL));
 
-		if (bound < 0) {
-			close(sock);
-			close(shm);
-			return 1;
+		if (sock < 0) {
+			perror("tap: packet socket");
+			result = 1;
+			goto out;
+		}
+		sockets++;
+		setsockopt(sock, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+		waiters[index].fd = sock;
+		waiters[index].events = POLLIN;
+		if (tap_add_interface(sock, interfaces[index]) < 0) {
+			perror(interfaces[index]);
+			result = 1;
+			goto out;
 		}
 	}
 
@@ -332,60 +338,66 @@ int run_tap(int argc, char **argv)
 	sigaction(SIGTERM, &action, NULL);
 
 	while (!tap_stop) {
-		struct pollfd waiter = { .fd = sock, .events = POLLIN };
-		int ready = poll(&waiter, 1, 200);
-		unsigned int budget = TAP_BUDGET;
-		ssize_t length;
+		int ready = poll(waiters, sockets, 200);
 
 		if (ready < 0 && errno != EINTR)
 			break;
-		while (budget-- && !tap_stop) {
-			uint8_t proto, flow_count = 0;
-			uint16_t dport = 0, sport = 0;
-			uint32_t key, flow, l4;
+		for (int index = 0; index < sockets && !tap_stop; index++) {
+			unsigned int budget = TAP_BUDGET;
 
-			length = recv(sock, frame, sizeof(frame), MSG_DONTWAIT);
-			if (length < 0)
-				break;
-			seen++;
-			l4 = (uint32_t)tap_l4_offset(frame, (uint32_t)length, &proto, &dport, &sport);
-			if (!l4)
+			if (!(waiters[index].revents & POLLIN))
 				continue;
-			key = tap_packet_key(frame, l4, proto);
-			if (tap_packet_duplicate(key, tap_now_ms()))
-				continue;
-			flow = tap_flow_key(frame, l4, proto);
-			if (!tap_flow_allow(flow, tap_now_ms(), &flow_count)) {
-				budget_drops++;
-				continue;
-			}
-			if (tap_transfer(shm, &meta, sizeof(meta), NPU_AUDIT_OFF_SW_META, 0)) {
-				result = 1;
-				goto out;
-			}
-			if (meta.magic != NPU_AUDIT_SW_MAGIC) {
-				result = 1;
-				goto out;
-			}
-			if ((uint32_t)(meta.write_idx - meta.read_idx) >= NPU_AUDIT_SW_RAW_CAP) {
-				meta.dropped++;
-				if (tap_transfer(shm, &meta, sizeof(meta), NPU_AUDIT_OFF_SW_META, 1)) {
+			while (budget-- && !tap_stop) {
+				uint8_t proto, flow_count = 0;
+				uint16_t dport = 0, sport = 0;
+				uint32_t key, flow, l4;
+				ssize_t length = recv(waiters[index].fd, frame, sizeof(frame),
+						      MSG_DONTWAIT);
+
+				if (length < 0)
+					break;
+				seen++;
+				l4 = (uint32_t)tap_l4_offset(frame, (uint32_t)length, &proto,
+							     &dport, &sport);
+				if (!l4)
+					continue;
+				key = tap_packet_key(frame, l4, proto);
+				if (tap_packet_duplicate(key, tap_now_ms()))
+					continue;
+				flow = tap_flow_key(frame, l4, proto);
+				if (!tap_flow_allow(flow, tap_now_ms(), &flow_count)) {
+					budget_drops++;
+					continue;
+				}
+				if (tap_transfer(shm, &meta, sizeof(meta), NPU_AUDIT_OFF_SW_META, 0)) {
 					result = 1;
 					goto out;
 				}
-				continue;
+				if (meta.magic != NPU_AUDIT_SW_MAGIC) {
+					result = 1;
+					goto out;
+				}
+				if ((uint32_t)(meta.write_idx - meta.read_idx) >= NPU_AUDIT_SW_RAW_CAP) {
+					meta.dropped++;
+					if (tap_transfer(shm, &meta, sizeof(meta), NPU_AUDIT_OFF_SW_META, 1)) {
+						result = 1;
+						goto out;
+					}
+					continue;
+				}
+				if (tap_publish(shm, &meta, frame, (uint32_t)length)) {
+					result = 1;
+					goto out;
+				}
+				forwarded++;
 			}
-			if (tap_publish(shm, &meta, frame, (uint32_t)length)) {
-				result = 1;
-				goto out;
-			}
-			forwarded++;
 		}
 	}
 out:
 	printf("{\"seen\":%u,\"forwarded\":%u,\"flow_budget_drops\":%u,\"ring_dropped\":%u}\n",
 	       seen, forwarded, budget_drops, meta.dropped);
-	close(sock);
+	while (sockets > 0)
+		close(waiters[--sockets].fd);
 	close(shm);
 	return result;
 }
