@@ -174,6 +174,27 @@ class KernelPatchContractTest(unittest.TestCase):
         self.assertIn('debugfs_create_file("audit_dpi_punt_limit"', text)
         validate_hunks(patch)
 
+    def test_wifi_learned_flows_are_not_dpi_marked(self) -> None:
+        patch = PATCH_ROOT / "999-07-net-airoha-ppe-wifi-dpi-skip-mark.patch"
+        text = read(patch)
+        commit = text[
+            text.index("if (mark_dpi && airoha_ppe_should_mark_dpi(ppe, e)) {"):
+            text.index("wmb();")
+        ]
+        # A flow learned from Wi-Fi must never get the mark, and the skip is
+        # counted so it can be verified on the device.
+        self.assertIn("if (rx_wlan)", commit)
+        self.assertIn("atomic_inc(&ppe->audit_dpi_wlan_skips);", commit)
+        self.assertLess(commit.index("if (rx_wlan)"),
+                        commit.index("hwe->ipv4.data |= AIROHA_FOE_DPI;"))
+        self.assertIn("else if (!punt_limit || dpi_punts < punt_limit)", commit)
+        self.assertIn('"audit_dpi_wlan_skips=%u\\n"', text)
+        # A CPU punt is counted only for a flow the kernel did mark.
+        self.assertIn("-" + chr(9) + "atomic_inc(&ppe->audit_dpi_punts);" + chr(10) + "-" + chr(10), text)
+        self.assertLess(text.index("			if (!airoha_ppe_should_mark_dpi(ppe, &e->data))"),
+                        text.index("+		atomic_inc(&ppe->audit_dpi_punts);"))
+        validate_hunks(patch)
+
 
 class FirmwareAndCliContractTest(unittest.TestCase):
     def test_core4_owns_merged_core6_engine_and_core6_is_refused(self) -> None:
@@ -360,6 +381,11 @@ class LuCIAndBuildContractTest(unittest.TestCase):
         build = read(AUDIT_ROOT / "apply-customizations.sh")
         self.assertIn("999-06-net-airoha-ppe-audit-dpi-punt-bound.patch", build)
         self.assertIn("NPU_PPE_AUDIT_PUNT_PATCH_DST", build)
+
+    def test_build_installs_wifi_dpi_skip_mark_patch(self) -> None:
+        build = read(AUDIT_ROOT / "apply-customizations.sh")
+        self.assertIn("999-07-net-airoha-ppe-wifi-dpi-skip-mark.patch", build)
+        self.assertIn("NPU_PPE_WIFI_DPI_FIX_PATCH_DST", build)
 
 
 if __name__ == "__main__":

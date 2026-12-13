@@ -1,0 +1,99 @@
+From: HG5585F-CT Maintainer <hg5585f-ct@local>
+Subject: [PATCH] net: airoha: keep Wi-Fi learned flows off the DPI mark path
+
+A packet of a Wi-Fi client that hits a bound entry carrying AIROHA_FOE_DPI is
+delivered to the host through the mt7915 NPU RX path. It is never copied to
+the audit RX16 ring, so the NPU cannot clear the mark and every packet of the
+flow stays on the CPU for the lifetime of the flow.
+
+Do not mark flows learned from Wi-Fi (rx_wlan); the audit tap still reports
+their first packets. Count the skipped marks through debugfs. Also count a
+CPU punt only for a flow the kernel did mark.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -875,6 +875,7 @@
+ 	unsigned int audit_dpi_punt_limit;
+ 	unsigned int audit_dpi_punts;
+ 	unsigned int audit_dpi_sw_clears;
++	unsigned int audit_dpi_wlan_skips;
+ };
+ 
+ struct airoha_ppe {
+@@ -902,6 +903,7 @@
+ 	u32 audit_dpi_punt_limit;
+ 	atomic_t audit_dpi_punts;
+ 	atomic_t audit_dpi_sw_clears;
++	atomic_t audit_dpi_wlan_skips;
+ 	struct airoha_ppe_policy_probe policy_probe;
+ 	struct airoha_ppe_policy_flow policy_flow;
+ 	bool hw_initialized;
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -1184,9 +1184,19 @@
+ 
+ 	memcpy(&hwe->d, &e->d, sizeof(*hwe) - sizeof(hwe->ib1));
+ 	punt_limit = READ_ONCE(ppe->audit_dpi_punt_limit);
+-	if (mark_dpi && (!punt_limit || dpi_punts < punt_limit) &&
+-	    airoha_ppe_should_mark_dpi(ppe, e))
+-		hwe->ipv4.data |= AIROHA_FOE_DPI;
++	if (mark_dpi && airoha_ppe_should_mark_dpi(ppe, e)) {
++		/* A Wi-Fi client packet that hits a DPI-marked entry is delivered to
++		 * the host through the mt7915 NPU RX path instead of being copied to
++		 * the audit RX16 ring. The NPU never sees it, the mark is never
++		 * cleared and the whole flow stays on the CPU, so flows learned from
++		 * Wi-Fi keep their hardware forwarding and are not marked. The audit
++		 * tap still reports their first packets.
++		 */
++		if (rx_wlan)
++			atomic_inc(&ppe->audit_dpi_wlan_skips);
++		else if (!punt_limit || dpi_punts < punt_limit)
++			hwe->ipv4.data |= AIROHA_FOE_DPI;
++	}
+ 	wmb();
+ 
+ 	e->ib1 &= ~AIROHA_FOE_IB1_BIND_TIMESTAMP;
+@@ -1244,14 +1254,13 @@
+ 	    hash >= airoha_ppe_get_total_num_entries(ppe))
+ 		return;
+ 
+-	atomic_inc(&ppe->audit_dpi_punts);
+-
+ 	spin_lock_bh(&ppe_lock);
+ 	hlist_for_each_entry(e, &ppe->foe_flow[hash], list) {
+ 		if (e->type == FLOW_TYPE_L2_SUBFLOW || e->hash != hash)
+ 			continue;
+ 		if (!airoha_ppe_should_mark_dpi(ppe, &e->data))
+ 			continue;
++		atomic_inc(&ppe->audit_dpi_punts);
+ 		if (++e->audit_dpi_punts < limit)
+ 			break;
+ 		e->audit_dpi_punts = limit;
+@@ -2689,6 +2698,7 @@
+ 	status->audit_dpi_punt_limit = READ_ONCE(ppe->audit_dpi_punt_limit);
+ 	status->audit_dpi_punts = atomic_read(&ppe->audit_dpi_punts);
+ 	status->audit_dpi_sw_clears = atomic_read(&ppe->audit_dpi_sw_clears);
++	status->audit_dpi_wlan_skips = atomic_read(&ppe->audit_dpi_wlan_skips);
+ 	spin_unlock_bh(&ppe->policy_flow.lock);
+ }
+ 
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+@@ -569,6 +569,7 @@
+ 		   "audit_dpi_punt_limit=%u\n"
+ 		   "audit_dpi_punts=%u\n"
+ 		   "audit_dpi_sw_clears=%u\n"
++		   "audit_dpi_wlan_skips=%u\n"
+ 		   "rx17_dma=%u\n",
+ 		   ifc_enabled, ifc_enabled, status.generation, status.marks,
+ 		   status.candidates, status.bound, status.pending,
+@@ -578,7 +579,7 @@
+ 		   READ_ONCE(ppe->audit_dpi_mode),
+ 		   READ_ONCE(ppe->audit_sram_sync),
+ 		   status.audit_dpi_punt_limit, status.audit_dpi_punts,
+-		   status.audit_dpi_sw_clears,
++		   status.audit_dpi_sw_clears, status.audit_dpi_wlan_skips,
+ 		   (u32)FIELD_GET(RX_RING_DMA_IDX_MASK, rx17_dma));
+ 	return 0;
+ }
