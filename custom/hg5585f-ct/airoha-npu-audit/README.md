@@ -68,8 +68,15 @@ raw frames of TCP/UDP payloads to ports 53, 80, 443, 8080 and 8443 into a
 64-slot software ring in shared memory, and Core 5 parses them with the RX16
 engine. The tap performs no protocol parsing, deduplicates the copies seen on
 several interfaces and allows at most six payload frames per flow and window.
+Each interface has its own packet socket with a classic BPF prefilter
+(`tools/gen_tap_filter.py`) that keeps only payload-bearing packets to those
+destination ports, so ICMP floods, pure ACKs and download data never reach the
+tap process. Replies from servers are therefore not captured; every parser
+works on client requests.
 The service starts and stops it together with the auditor. `snapshot`
 reports the ring as `sw`: injected, dropped, pending, parsed and events.
+Core 5 discards frames left over from a previous run and zeroes these
+counters whenever the auditor starts, including at boot.
 
 ## External OAF Database
 
