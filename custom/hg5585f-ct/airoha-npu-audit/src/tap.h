@@ -21,6 +21,10 @@ int tap_attach_filter(int fd);
 int tap_l4_offset(const uint8_t *frame, uint32_t len, uint8_t *proto,
 		  uint16_t *dport, uint16_t *sport);
 
+/* tap_l4_offset for frames that also fit a software ring slot. */
+int tap_audited_frame(const uint8_t *frame, uint32_t len, uint8_t *proto,
+		      uint16_t *dport, uint16_t *sport);
+
 /* Per-flow budget: at most TAP_FLOW_MAX_PKTS frames per flow and window. */
 int tap_flow_allow(uint32_t key, uint32_t now_ms, uint8_t *count);
 

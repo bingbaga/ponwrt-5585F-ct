@@ -15,6 +15,7 @@ MAIN = r"""
 #include <stdio.h>
 #include <string.h>
 #include "tap.h"
+#include "npu_audit_abi.h"
 
 static uint32_t frame(uint8_t *buf, int v6, int tcp, uint16_t dport, int payload)
 {
@@ -65,6 +66,12 @@ int main(void)
 	memmove(buf + 18, buf + 14, len - 14);
 	buf[12] = 0x81; buf[13] = 0x00; buf[16] = 0x08; buf[17] = 0x00;
 	assert(tap_l4_offset(buf, len + 4, &proto, &dport, &sport) > 0 && dport == 8080);
+
+	/* GRO super-frames do not fit a ring slot and must not shadow the
+	 * wire-sized copies of the same segments. */
+	uint32_t whole = frame(buf, 0, 1, 443, 517);
+	assert(tap_audited_frame(buf, whole, &proto, &dport, &sport) > 0);
+	assert(tap_audited_frame(buf, NPU_AUDIT_SW_FRAME_MAX + 1, &proto, &dport, &sport) == 0);
 
 	uint8_t count = 0;
 	assert(tap_flow_allow(0x12345678, 1000, &count));
@@ -236,6 +243,250 @@ static void check(struct vector v, uint8_t *buf, uint32_t *len)
 	/* Whatever the kernel keeps must also be accepted by the tap. */
 	if (v.keep) {
 		assert(tap_l4_offset(buf, *len, &proto, &dport, &sport) > 0);
+		assert(dport == v.dport && sport == v.sport);
+		assert(proto == (v.tcp ? 6 : 17));
+	}
+}
+
+int main(void)
+{
+	uint8_t buf[2048], proto;
+	uint16_t dport, sport;
+	uint32_t len, seed = 0x9e3779b9U;
+
+	assert(tap_filter_len > 0 && tap_filter_len < 512);
+	for (size_t index = 0; index < sizeof(vectors) / sizeof(vectors[0]); index++)
+		check(vectors[index], buf, &len);
+	/* Every audited port, both directions of TCP and UDP. */
+	const uint16_t ports[] = { 53, 80, 443, 8080, 8443 };
+	for (size_t index = 0; index < sizeof(ports) / sizeof(ports[0]); index++) {
+		for (int tcp = 0; tcp < 2; tcp++) {
+			struct vector v = { 0, 0, tcp, 5, 40000, ports[index], 10, 1 };
+			check(v, buf, &len);
+			v.sport = ports[index]; v.dport = 40000; v.keep = 0;
+			check(v, buf, &len);
+		}
+	}
+	/* ARP, ICMP and IPv6 extension headers are not TCP or UDP to a port. */
+	memset(buf, 0, sizeof(buf));
+	put16(buf + 12, 0x0806);
+	assert(run(buf, 60) == 0);
+	build(buf, 0, 0, 1, 5, 40000, 443, 100);
+	buf[23] = 1;
+	assert(run(buf, 54 + 100) == 0);
+	build(buf, 1, 0, 1, 0, 40000, 443, 100);
+	buf[20] = 0;
+	assert(run(buf, 74 + 100) == 0);
+	/* Runts, truncated headers and truncated payloads never match. */
+	/* A frame cut before the last header byte the filter reads (the TCP
+	 * data offset) is dropped by the kernel. Beyond that the filter cannot
+	 * see the missing payload and the tap rejects the truncated frame. */
+	len = build(buf, 0, 1, 1, 5, 40000, 443, 100);
+	for (uint32_t cut = 0; cut < 51; cut++)
+		assert(run(buf, (int)cut) == 0);
+	for (uint32_t cut = 51; cut < len; cut++)
+		assert(tap_l4_offset(buf, cut, &proto, &dport, &sport) == 0);
+	assert(run(buf, (int)len) == 0xffffffffU);
+	assert(tap_l4_offset(buf, len, &proto, &dport, &sport) > 0);
+	/* Consistent frames: random ports, tags, options, lengths and families. */
+	for (int iteration = 0; iteration < 20000; iteration++) {
+		struct vector v;
+		seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+		v.v6 = seed & 1; v.tags = (seed >> 1) % 4; v.tcp = (seed >> 3) & 1;
+		v.ihl_words = 5 + (seed >> 4) % 11;
+		v.sport = (uint16_t)(seed >> 9); v.dport = (uint16_t)(seed >> 25);
+		v.payload = (seed >> 20) % 300;
+		v.keep = 0;
+		for (size_t index = 0; index < sizeof(ports) / sizeof(ports[0]); index++)
+			if (v.dport == ports[index] && v.payload && v.tags < 3)
+				v.keep = 1;
+		check(v, buf, &len);
+	}
+	/* Arbitrary bytes: the filter never crashes and only answers keep/drop. */
+	for (int iteration = 0; iteration < 20000; iteration++) {
+		seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+		uint32_t size = seed % sizeof(buf);
+		for (uint32_t index = 0; index < size; index++) {
+			seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+			buf[index] = (uint8_t)seed;
+		}
+		uint32_t verdict = run(buf, (int)size);
+		assert(verdict == 0 || verdict == 0xffffffffU);
+		if (verdict)
+			assert(tap_l4_offset(buf, size, &proto, &dport, &sport) == 0 ||
+			       tap_l4_offset(buf, size, &proto, &dport, &sport) > 0);
+	}
+	puts("tap filter tests passed");
+	return 0;
+}
+"""
+
+
+class TapFilterTest(unittest.TestCase):
+    def test_generated_array_matches_tap_c(self):
+        source = (SRC / "tap.c").read_text()
+        generated = subprocess.run(
+            ["python3", str(SRC.parent / "tools/gen_tap_filter.py")],
+            capture_output=True, text=True, check=True).stdout.strip().replace(chr(9), "").replace(chr(9), ).replace(chr(9), "")
+        start = source.index("const struct sock_filter tap_filter[] = {")
+        array = source[start:source.index("};", start)]
+        body = chr(10).join(line.strip() for line in array.splitlines()[1:])
+        self.assertEqual(body, generated)
+
+    def test_filter_keeps_only_client_requests_to_audited_ports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            main = pathlib.Path(tmp) / "filter_main.c"
+            main.write_text(FILTER_MAIN)
+            binary = pathlib.Path(tmp) / "tap_filter_test"
+            build = subprocess.run(
+                ["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                 "-D_GNU_SOURCE", "-I", str(SRC), "-I", str(ABI),
+                 str(SRC / "tap.c"), str(main), "-o", str(binary)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(build.returncode, 0, build.stderr)
+            run = subprocess.run([str(binary)], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
+FILTER_MAIN = r"""
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "tap.h"
+
+static int load(const uint8_t *p, int len, int off, int size, uint32_t *value)
+{
+	if (off < 0 || off + size > len)
+		return -1;
+	*value = 0;
+	for (int i = 0; i < size; i++)
+		*value = (*value << 8) | p[off + i];
+	return 0;
+}
+
+/* Classic BPF with socket semantics: an out-of-range load makes the kernel
+ * return 0, which drops the frame. Only opcodes that exist in classic BPF
+ * are accepted here. */
+static uint32_t run(const uint8_t *p, int len)
+{
+	uint32_t a = 0, x = 0, mem[16] = {0}, v;
+
+	for (int pc = 0; pc < tap_filter_len; pc++) {
+		const struct sock_filter *i = &tap_filter[pc];
+		uint32_t k = i->k;
+
+		switch (i->code) {
+		case BPF_LD|BPF_W|BPF_IMM: a = k; break;
+		case BPF_LD|BPF_W|BPF_MEM: assert(k < 16); a = mem[k]; break;
+		case BPF_LD|BPF_H|BPF_IND:
+			if (load(p, len, (int)x + (int)k, 2, &v)) return 0;
+			a = v; break;
+		case BPF_LD|BPF_B|BPF_IND:
+			if (load(p, len, (int)x + (int)k, 1, &v)) return 0;
+			a = v; break;
+		case BPF_LDX|BPF_W|BPF_IMM: x = k; break;
+		case BPF_ST: assert(k < 16); mem[k] = a; break;
+		case BPF_ALU|BPF_ADD|BPF_K: a += k; break;
+		case BPF_ALU|BPF_ADD|BPF_X: a += x; break;
+		case BPF_ALU|BPF_AND|BPF_K: a &= k; break;
+		case BPF_ALU|BPF_LSH|BPF_K: a <<= k; break;
+	case BPF_ALU|BPF_RSH|BPF_K: a >>= k; break;
+		case BPF_ALU|BPF_NEG: a = 0U - a; break;
+		case BPF_MISC|BPF_TAX: x = a; break;
+		case BPF_MISC|BPF_TXA: a = x; break;
+		case BPF_JMP|BPF_JA: pc += (int32_t)k; break;
+		case BPF_JMP|BPF_JEQ|BPF_K: pc += (a == k) ? i->jt : i->jf; break;
+		case BPF_JMP|BPF_JGT|BPF_K: pc += (a > k) ? i->jt : i->jf; break;
+		case BPF_RET|BPF_K: return k;
+		default: assert(!"unsupported classic BPF opcode"); return 0;
+		}
+		assert(pc >= 0 && pc < tap_filter_len);
+	}
+	return 0;
+}
+
+static void put16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
+
+/* Ethernet frame with "tags" VLAN tags (0x88a8 outermost), IPv4 with ihl
+ * words or IPv6, and a TCP or UDP header followed by "payload" bytes. All
+ * length fields describe the frame exactly. */
+static uint32_t build(uint8_t *buf, int v6, int tags, int tcp, int ihl_words,
+		      uint16_t sport, uint16_t dport, uint32_t payload)
+{
+	uint32_t l2 = 12, ip, l4, header = tcp ? 20 : 8;
+
+	memset(buf, 0, 2048);
+	for (int tag = tags - 1; tag >= 0; tag--) {
+		put16(buf + l2, tag ? 0x88a8 : 0x8100);
+		put16(buf + l2 + 2, 100 + tag);
+		l2 += 4;
+	}
+	put16(buf + l2, v6 ? 0x86dd : 0x0800);
+	ip = l2 + 2;
+	l4 = ip + (v6 ? 40 : (uint32_t)ihl_words * 4);
+	if (v6) {
+		buf[ip + 6] = tcp ? 6 : 17;
+		put16(buf + ip + 4, header + payload);
+	} else {
+		buf[ip] = (uint8_t)(0x40 | ihl_words);
+		buf[ip + 9] = tcp ? 6 : 17;
+		put16(buf + ip + 2, l4 - ip + header + payload);
+	}
+	put16(buf + l4, sport);
+	put16(buf + l4 + 2, dport);
+	if (tcp) {
+		buf[l4 + 12] = 0x50;
+	} else {
+		put16(buf + l4 + 4, header + payload);
+	}
+	memset(buf + l4 + header, 0x01, payload);
+	return l4 + header + payload;
+}
+
+struct vector {
+	int v6, tags, tcp, ihl_words;
+	uint16_t sport, dport;
+	uint32_t payload;
+	int keep;
+};
+
+static const struct vector vectors[] = {
+	{ 0, 0, 1, 5, 40000, 443, 517, 1 },	/* TLS ClientHello */
+	{ 0, 0, 1, 5, 40000, 443, 0, 0 },	/* SYN, pure ACK */
+	{ 0, 0, 1, 5, 443, 51000, 1400, 0 },	/* download data, server to client */
+	{ 0, 0, 1, 5, 40000, 22, 100, 0 },	/* not an audited port */
+	{ 0, 0, 1, 5, 40000, 853, 100, 0 },	/* DoQ on 853 is not audited */
+	{ 0, 0, 1, 6, 40000, 443, 100, 1 },	/* IPv4 options */
+	{ 0, 0, 0, 5, 40000, 443, 0, 0 },	/* UDP without payload */
+	{ 0, 0, 0, 5, 53, 40000, 60, 0 },	/* DNS reply */
+	{ 0, 0, 0, 5, 40000, 53, 40, 1 },	/* DNS query */
+	{ 0, 1, 1, 5, 40000, 8080, 30, 1 },	/* 802.1Q */
+	{ 0, 2, 0, 5, 40000, 53, 40, 1 },	/* 802.1ad + 802.1Q */
+	{ 0, 3, 1, 5, 40000, 443, 30, 0 },	/* three tags */
+	{ 1, 0, 0, 0, 53000, 443, 1230, 1 },	/* QUIC Initial */
+	{ 1, 0, 0, 0, 53000, 443, 0, 0 },
+	{ 1, 0, 1, 0, 40000, 443, 517, 1 },
+	{ 1, 1, 0, 0, 53000, 443, 1230, 1 },
+};
+
+static void check(struct vector v, uint8_t *buf, uint32_t *len)
+{
+	uint8_t proto;
+	uint16_t dport = 0, sport = 0;
+	uint32_t verdict;
+
+	*len = build(buf, v.v6, v.tags, v.tcp, v.ihl_words, v.sport, v.dport, v.payload);
+	verdict = run(buf, (int)*len);
+	if (verdict != (v.keep ? 0xffffffffU : 0U)) {
+		fprintf(stderr, "mismatch v6=%d tags=%d tcp=%d ihl=%d %u->%u payload=%u len=%u keep=%d verdict=%08x",
+		       v.v6, v.tags, v.tcp, v.ihl_words, v.sport, v.dport, v.payload, *len, v.keep, verdict);
+		assert(0);
+	}
+	/* Whatever the kernel keeps must also be accepted by the tap. */
+	if (v.keep) {
+		assert(tap_l4_offset(buf, *len, &proto, &dport, &sport) > 0);
+	assert(tap_l4_offset(buf, *len, &proto, &dport, &sport) > 0);assert(tap_audited_frame(buf, *len, &proto, &dport, &sport) > 0);
 		assert(dport == v.dport && sport == v.sport);
 		assert(proto == (v.tcp ? 6 : 17));
 	}

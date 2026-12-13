@@ -170,6 +170,18 @@ int tap_flow_allow(uint32_t key, uint32_t now_ms, uint8_t *count)
 	return 1;
 }
 
+/* Frames the ring can hold and that carry an audited payload. GRO and GSO
+ * hand over super-frames larger than a ring slot; they are skipped before
+ * the duplicate check so that the wire-sized copies of the same segments,
+ * which fit, are still forwarded. */
+int tap_audited_frame(const uint8_t *frame, uint32_t len, uint8_t *proto,
+		      uint16_t *dport, uint16_t *sport)
+{
+	if (len > NPU_AUDIT_SW_FRAME_MAX)
+		return 0;
+	return tap_l4_offset(frame, len, proto, dport, sport);
+}
+
 int tap_packet_duplicate(uint32_t key, uint32_t now_ms)
 {
 	struct tap_packet *packet = &packets[key % TAP_PACKET_CAP];
@@ -505,8 +517,8 @@ int run_tap(int argc, char **argv)
 				if (length < 0)
 					break;
 				seen++;
-				l4 = (uint32_t)tap_l4_offset(frame, (uint32_t)length, &proto,
-							     &dport, &sport);
+				l4 = (uint32_t)tap_audited_frame(frame, (uint32_t)length, &proto,
+								 &dport, &sport);
 				if (!l4)
 					continue;
 				key = tap_packet_key(frame, l4, proto);
