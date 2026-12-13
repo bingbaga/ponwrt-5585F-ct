@@ -104,6 +104,41 @@ class KernelPatchContractTest(unittest.TestCase):
             self.assertIn(marker, text)
         validate_hunks(patch)
 
+    def test_sram_lock_is_gated_by_audit_sync(self) -> None:
+        patch = PATCH_ROOT / "999-05-net-airoha-ppe-audit-lock-gate.patch"
+        text = read(patch)
+        lock = text[
+            text.index("airoha_ppe_sram_npu_lock"):
+            text.index("@@ -333")
+        ]
+        self.assertIn("!READ_ONCE(ppe->audit_sram_sync)", lock)
+        self.assertIn("!READ_ONCE(ppe->eth->qdma[0].npu_rx16_owned)", lock)
+        validate_hunks(patch)
+
+    def test_disable_clears_sync_after_dpi_cleanup(self) -> None:
+        patch = PATCH_ROOT / "999-05-net-airoha-ppe-audit-lock-gate.patch"
+        text = read(patch)
+        disable = text[
+            text.index("int airoha_ppe_set_audit_dpi_mode"):
+            text.index("void airoha_ppe_deinit")
+        ]
+        self.assertIn("airoha_ppe_clear_all_dpi(ppe)", disable)
+        self.assertIn("WRITE_ONCE(ppe->audit_sram_sync, false)", disable)
+        self.assertLess(
+            disable.index("airoha_ppe_clear_all_dpi(ppe)"),
+            disable.index("WRITE_ONCE(ppe->audit_sram_sync, false)"),
+        )
+        validate_hunks(patch)
+
+    def test_policy_status_reports_audit_lock_state(self) -> None:
+        patch = PATCH_ROOT / "999-05-net-airoha-ppe-audit-lock-gate.patch"
+        text = read(patch)
+        self.assertIn('audit_dpi_mode=%u\\n', text)
+        self.assertIn('audit_sram_sync=%u\\n', text)
+        self.assertIn("READ_ONCE(ppe->audit_dpi_mode)", text)
+        self.assertIn("READ_ONCE(ppe->audit_sram_sync)", text)
+        validate_hunks(patch)
+
 
 class FirmwareAndCliContractTest(unittest.TestCase):
     def test_core4_owns_merged_core6_engine_and_core6_is_refused(self) -> None:
@@ -280,6 +315,11 @@ class LuCIAndBuildContractTest(unittest.TestCase):
             self.assertIn(needle, build)
         self.assertIn('"path": "airoha_npu/audit"', build)
         self.assertIn("getAuditSnapshot", build)
+
+    def test_build_installs_audit_lock_gate_patch(self) -> None:
+        build = read(AUDIT_ROOT / "apply-customizations.sh")
+        self.assertIn("999-05-net-airoha-ppe-audit-lock-gate.patch", build)
+        self.assertIn("NPU_PPE_AUDIT_LOCK_PATCH_DST", build)
 
 
 if __name__ == "__main__":

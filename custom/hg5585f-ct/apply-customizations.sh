@@ -21,6 +21,8 @@ NPU_AUDIT_RX16_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-03-net-airoha-npu-exclu
 NPU_AUDIT_RX16_PATCH_DST=target/linux/airoha/patches-6.18/999-03-net-airoha-npu-exclusive-rx16.patch
 NPU_PPE_AUDIT_DPI_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-04-net-airoha-ppe-audit-dpi-mark.patch"
 NPU_PPE_AUDIT_DPI_PATCH_DST=target/linux/airoha/patches-6.18/999-04-net-airoha-ppe-audit-dpi-mark.patch
+NPU_PPE_AUDIT_LOCK_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-05-net-airoha-ppe-audit-lock-gate.patch"
+NPU_PPE_AUDIT_LOCK_PATCH_DST=target/linux/airoha/patches-6.18/999-05-net-airoha-ppe-audit-lock-gate.patch
 NPU_PPE_POLICY_DSA_SRC="$SCRIPT_DIR/npu-policy/airoha_policy_dsa.h"
 NPU_PPE_POLICY_DSA_DST=target/linux/airoha/files-6.18/drivers/net/ethernet/airoha/airoha_policy_dsa.h
 NPU_POLICY_PACKAGE_SRC="$SCRIPT_DIR/npu-policy"
@@ -375,6 +377,7 @@ log "patched worktree AN7581 PPE default bind_rate to 0x00050005"
 [ -f "$NPU_PPE_POLICY_FLOW_PATCH_SRC" ] || die "missing $NPU_PPE_POLICY_FLOW_PATCH_SRC"
 [ -f "$NPU_AUDIT_RX16_PATCH_SRC" ] || die "missing $NPU_AUDIT_RX16_PATCH_SRC"
 [ -f "$NPU_PPE_AUDIT_DPI_PATCH_SRC" ] || die "missing $NPU_PPE_AUDIT_DPI_PATCH_SRC"
+[ -f "$NPU_PPE_AUDIT_LOCK_PATCH_SRC" ] || die "missing $NPU_PPE_AUDIT_LOCK_PATCH_SRC"
 [ -f "$NPU_PPE_POLICY_DSA_SRC" ] || die "missing $NPU_PPE_POLICY_DSA_SRC"
 [ -f "$NPU_AUX_FW_GEN" ] || die "missing $NPU_AUX_FW_GEN"
 [ -f "$NPU_AUX_VERIFY_SRC" ] || die "missing $NPU_AUX_VERIFY_SRC"
@@ -393,6 +396,7 @@ cp -f "$NPU_PPE_POLICY_PROBE_PATCH_SRC" "$NPU_PPE_POLICY_PROBE_PATCH_DST"
 cp -f "$NPU_PPE_POLICY_FLOW_PATCH_SRC" "$NPU_PPE_POLICY_FLOW_PATCH_DST"
 cp -f "$NPU_AUDIT_RX16_PATCH_SRC" "$NPU_AUDIT_RX16_PATCH_DST"
 cp -f "$NPU_PPE_AUDIT_DPI_PATCH_SRC" "$NPU_PPE_AUDIT_DPI_PATCH_DST"
+cp -f "$NPU_PPE_AUDIT_LOCK_PATCH_SRC" "$NPU_PPE_AUDIT_LOCK_PATCH_DST"
 mkdir -p "$(dirname "$NPU_PPE_POLICY_DSA_DST")"
 cp -f "$NPU_PPE_POLICY_DSA_SRC" "$NPU_PPE_POLICY_DSA_DST"
 mkdir -p files/usr/share/airoha-npu-poc files/lib/firmware/airoha files/usr/libexec
@@ -525,6 +529,7 @@ grep -q 'airoha_fe_wr(eth, REG_PPE_BIND_RATE(i), 0x00050005);' "$PPE_BIND_PATCH"
 [ -f "$NPU_PPE_POLICY_FLOW_PATCH_DST" ] || die "NPU production PPe policy flow patch missing"
 [ -f "$NPU_AUDIT_RX16_PATCH_DST" ] || die "NPU audit RX16 patch missing"
 [ -f "$NPU_PPE_AUDIT_DPI_PATCH_DST" ] || die "PPe audit DPI marking patch missing"
+[ -f "$NPU_PPE_AUDIT_LOCK_PATCH_DST" ] || die "PPe audit SRAM lock gate patch missing"
 grep -q 'AIROHA_NPU_AUDIT_RX16_SIZE.*0xd0000' "$NPU_AUDIT_RX16_PATCH_DST" || die "NPU audit RX16 slice is not 0xd0000"
 [ -f "$NPU_PPE_POLICY_DSA_DST" ] || die "NPU DSA tag parser header missing"
 [ -s "$NPU_AUX_FW_DST" ] || die "NPU AMP Tunnel PoC RV32 binary missing"

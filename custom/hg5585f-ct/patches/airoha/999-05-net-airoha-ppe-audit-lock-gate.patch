@@ -1,0 +1,55 @@
+From: Enceka <enceka@yeah.net>
+Subject: [PATCH] net: airoha: gate audit SRAM lock on sync state
+
+The audit SRAM lock currently depends only on RX16 ownership, which remains
+set for the lifetime of the interface. Check audit_sram_sync as well so PPe
+SRAM accesses skip the Peterson lock after audit DPI is disabled. Keep the
+lock active while existing DPI bits are cleared, then clear the sync flag
+after cleanup and CDM queue restoration. Expose both states in policy_status
+for live comparison tests.
+
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -82,8 +82,9 @@ airoha_ppe_sram_npu_lock(struct airoha_ppe *ppe)
+ 	struct airoha_npu_sram_lock __iomem *lock;
+ 	struct airoha_npu *npu;
+ 	int i;
+ 
+-	if (!READ_ONCE(ppe->eth->qdma[0].npu_rx16_owned))
++	if (!READ_ONCE(ppe->audit_sram_sync) ||
++	    !READ_ONCE(ppe->eth->qdma[0].npu_rx16_owned))
+ 		return NULL;
+ 
+ 	rcu_read_lock();
+@@ -333,12 +334,13 @@ int airoha_ppe_set_audit_dpi_mode(struct airoha_ppe *ppe, u32 mode)
+ 	if (prev != AIROHA_PPE_AUDIT_DPI_OFF)
+ 		airoha_ppe_clear_all_dpi(ppe);
+ 
+ 	spin_lock_bh(&ppe_lock);
+ 	if (ppe->audit_qsel_saved) {
+ 		ppe->audit_qsel_saved = false;
+ 	}
++	WRITE_ONCE(ppe->audit_sram_sync, false);
+ 	spin_unlock_bh(&ppe_lock);
+ 	return 0;
+ }
+ 
+ void airoha_ppe_deinit(struct airoha_eth *eth)
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+@@ -1120,4 +1120,6 @@ static int airoha_ppe_policy_status_show(struct seq_file *m, void *private)
+ 		   "policy_fallback=%u\n"
+ 		   "policy_flushes=%u\n"
+ 		   "policy_max_flows=%u\n"
++		   "audit_dpi_mode=%u\n"
++		   "audit_sram_sync=%u\n"
+ 		   "rx17_dma=%u\n",
+@@ -1126,4 +1128,6 @@ static int airoha_ppe_policy_status_show(struct seq_file *m, void *private)
+ 		   status.commit_errors, status.removed, status.collisions,
+ 		   status.stale, status.fallback, status.flushes,
+ 		   AIROHA_PPE_POLICY_MAX_FLOWS,
++		   READ_ONCE(ppe->audit_dpi_mode),
++		   READ_ONCE(ppe->audit_sram_sync),
+ 		   (u32)FIELD_GET(RX_RING_DMA_IDX_MASK, rx17_dma));
