@@ -1,6 +1,6 @@
 {
 	"luci-app-airoha-npu": {
-		"description": "Airoha SoC status and PPe-first NPU policy management",
+		"description": "Airoha SoC status and PPe-first policy routing management",
 		"read": {
 			"ubus": {
 				"luci.airoha_npu": [ "getStatus", "getPpeEntries", "getTokenInfo", "getFrameEngine" ],

@@ -3,7 +3,6 @@ set -eu
 
 CONFIG_FILE=${NPU_POLICY_CONFIG:-/etc/config/npu_policy}
 CONFIG_DIR=${CONFIG_FILE%/*}
-NETLINK=${NPU_NETLINK:-/usr/sbin/npu-policy-netlink}
 STATE_DIR=${NPU_POLICY_STATE:-/var/run/npu-policy}
 LIST_DIR=${NPU_POLICY_LIST_DIR:-/etc/npu-policy/lists}
 SYS_CLASS_NET=${NPU_SYS_CLASS_NET:-/sys/class/net}
@@ -25,19 +24,8 @@ UCI_SHOW_FILE="$STATE_DIR/uci.show"
 ROUTE_STATE_FILE="$STATE_DIR/routes.state"
 ROUTE_STATE_NEW="$STATE_DIR/routes.new"
 ROUTE_USED_FILE="$STATE_DIR/routes.used"
-NPU_ARGS_FILE="$STATE_DIR/npu.args"
-NPU_SNAPSHOT_FILE="$STATE_DIR/npu.snapshot"
-NPU_ACTION_MAP="$STATE_DIR/npu.actions.map"
-NPU_LIST_MAP="$STATE_DIR/npu.lists.map"
-SRC_PREFIXES_FILE="$STATE_DIR/src.prefixes"
-DST_PREFIXES_FILE="$STATE_DIR/dst.prefixes"
 RULE_BASE_PRIORITY=100
-POLICY_ENGINE=ppe
 MAX_POLICY_ROUTES=8
-
-uci_get() {
-	uci -q -c "$CONFIG_DIR" get "npu_policy.main.$1"
-}
 
 valid_ipv4() {
 	printf '%s\n' "$1" | awk -F. '
@@ -48,19 +36,6 @@ valid_ipv4() {
 					exit 1
 			}
 		}'
-}
-
-split_cidr() {
-	cidr=$1
-	ip=${cidr%/*}
-	plen=${cidr#*/}
-	[ "$ip" != "$cidr" ] || return 1
-	valid_ipv4 "$ip" || return 1
-	case "$plen" in
-		''|*[!0-9]*) return 1 ;;
-	esac
-	[ "$plen" -ge 0 ] && [ "$plen" -le 32 ] || return 1
-	printf '%s %s\n' "$ip" "$plen"
 }
 
 valid_ifname() {
@@ -181,52 +156,7 @@ section_name() {
 }
 
 load_uci_show() {
-	uci -q -c "$CONFIG_DIR" show npu_policy > "$UCI_SHOW_FILE"
-}
-
-cidr_contains() {
-	printf '%s %s\n' "$1" "$2" | awk '
-		function addr(s, a) {
-			split(s, a, ".")
-			return a[1] * 16777216 + a[2] * 65536 + a[3] * 256 + a[4]
-		}
-		{
-			split($1, x, "/"); split($2, y, "/")
-			cp = x[2] + 0; ep = y[2] + 0
-			if (cp > ep) exit 1
-			cb = 2 ^ (32 - cp)
-			cn = int(addr(x[1]) / cb); en = int(addr(y[1]) / cb)
-			if (cn == en)
-				exit 0
-			exit 1
-		}'
-}
-
-cidr_file_contained() {
-	capture=$1
-	file=$2
-	awk -v capture="$capture" '
-		function addr(s, a) {
-			split(s, a, ".")
-			return a[1] * 16777216 + a[2] * 65536 + a[3] * 256 + a[4]
-		}
-		BEGIN {
-			split(capture, c, "/")
-			cplen = c[2] + 0
-			csize = 2 ^ (32 - cplen)
-			cstart = int(addr(c[1]) / csize) * csize
-			cend = cstart + csize - 1
-		}
-		{
-			split($0, p, "/")
-			plen = p[2] + 0
-			size = 2 ^ (32 - plen)
-			start = int(addr(p[1]) / size) * size
-			if (plen < cplen || start < cstart || start + size - 1 > cend)
-				failed = 1
-		}
-		END { exit failed }
-	' "$file"
+	uci -q -c "$CONFIG_DIR" show npu_policy > "$UCI_SHOW_FILE" || true
 }
 
 list_source_file() {
@@ -470,14 +400,7 @@ reset_outputs() {
 	: > "$REDIRECT_IFACES_FILE"
 	: > "$ROUTE_STATE_NEW"
 	: > "$ROUTE_USED_FILE"
-	: > "$NPU_ARGS_FILE"
-	: > "$NPU_SNAPSHOT_FILE"
-	: > "$NPU_ACTION_MAP"
-	: > "$NPU_LIST_MAP"
 	: > "$FALLBACK_FILE"
-	NPU_CANDIDATE=0
-	NPU_LIST_COUNT=0
-	FIRST_RULE_SEEN=0
 	ENABLED_ROUTE_RULES=0
 	HAS_BRIDGE_RULES=0
 	HAS_INET_RULES=0
@@ -492,11 +415,10 @@ compile_routes() {
 	gw_count=0
 	for sid in $(show_sections policy_route); do
 		route_count=$((route_count + 1))
-		if [ "$POLICY_ENGINE" = ppe ] && [ "$route_count" -gt "$MAX_POLICY_ROUTES" ]; then
-			fail_policy "at most $MAX_POLICY_ROUTES policy routes are supported in engine=ppe"
+		if [ "$route_count" -gt "$MAX_POLICY_ROUTES" ]; then
+			fail_policy "at most $MAX_POLICY_ROUTES policy routes are supported in PPe-first mode"
 			return 1
 		fi
-		name=$(section_name "$sid")
 		mark_text=$(show_get "$sid" mark)
 		table_text=$(show_get "$sid" table)
 		gateway=$(show_get "$sid" gateway)
@@ -583,7 +505,6 @@ compile_rules() {
 		action=$(show_get "$sid" action)
 		[ -n "$action" ] || action=direct
 		route=$(show_get "$sid" route)
-		ingress_temp=''
 		valid_ifname "$ingress" || {
 			echo "npu-policy: rule $sid has invalid ingress" >&2
 			return 1
@@ -602,13 +523,10 @@ compile_rules() {
 		fi
 		case "$action" in
 			direct|route) ;;
-			linux)
-				if [ "$POLICY_ENGINE" = ppe ]; then
-					echo "npu-policy: rule $sid action=linux is unsupported in engine=ppe" >&2
-					return 1
-				fi
+			*)
+				echo "npu-policy: rule $sid has unsupported action: $action (only direct and route are supported in PPe-first mode)" >&2
+				return 1
 				;;
-			*) echo "npu-policy: rule $sid has invalid action" >&2; return 1 ;;
 		esac
 		if [ "$action" = route ]; then
 			is_section_type "$route" policy_route || {
@@ -645,10 +563,8 @@ compile_rules() {
 		build_list_match saddr "$src_list" "$src_invert" "$rule_family" || return 1
 		src_expr=$MATCH_EXPR
 		src_rhs=$MATCH_LIST_RHS
-		src_count=$MATCH_LIST_COUNT
 		build_list_match daddr "$dst_list" "$dst_invert" "$rule_family" || return 1
 		dst_expr=$MATCH_EXPR
-		dst_count=$MATCH_LIST_COUNT
 
 		bypass_private=$(show_get "$sid" bypass_private)
 		if [ -z "$bypass_private" ] && [ "$action" = route ] && [ "$dst_invert" = 1 ]; then
@@ -692,7 +608,7 @@ compile_rules() {
 					classify="$classify ip protocol $proto_name"
 				fi
 			fi
-			if [ "$action" = direct ] || [ "$action" = linux ]; then
+			if [ "$action" = direct ]; then
 				printf '\t\t# %s\n\t\t%s return\n' "$name" "$classify" >> "$BR_RULES_FILE"
 			else
 				printf '\t\t# %s\n\t\t%s notrack meta mark set 0x%x return\n' "$name" "$classify" "$mark_num" >> "$BR_RULES_FILE"
@@ -718,7 +634,7 @@ compile_rules() {
 					classify="$classify ip protocol $proto_name"
 				fi
 			fi
-			if [ "$action" = direct ] || [ "$action" = linux ]; then
+			if [ "$action" = direct ]; then
 				# Direct rules stop evaluation in both raw and mangle without notrack,
 				# so CN/direct flows remain conntrack-tracked for normal PPe offload.
 				printf '\t\t# %s\n\t\t%s return\n' "$name" "$classify" >> "$STATE_DIR/raw.rules"
@@ -728,122 +644,7 @@ compile_rules() {
 				printf '\t\t# %s\n\t\t%s meta mark set 0x%x return\n' "$name" "$classify" "$mark_num" >> "$STATE_DIR/mangle.rules"
 			fi
 		fi
-
-		if [ "$FIRST_RULE_SEEN" = 0 ]; then
-			FIRST_RULE_SEEN=1
-			FIRST_RULE_SID=$sid
-			FIRST_RULE_ACTION=$action
-			FIRST_RULE_INGRESS=$ingress
-			FIRST_RULE_SRC_LIST=$src_list
-			FIRST_RULE_SRC_INVERT=$src_invert
-			FIRST_RULE_DST_LIST=$dst_list
-			FIRST_RULE_DST_INVERT=$dst_invert
-			FIRST_RULE_PROTO=$proto
-			FIRST_RULE_DPORT_MIN=$dport_min
-			FIRST_RULE_DPORT_MAX=$dport_max
-			FIRST_RULE_ROUTE=$route
-			FIRST_RULE_SRC_COUNT=$src_count
-			FIRST_RULE_DST_COUNT=$dst_count
-			FIRST_RULE_CAPTURE=$(show_get "$sid" npu_capture)
-			[ -n "$FIRST_RULE_CAPTURE" ] || FIRST_RULE_CAPTURE=$GLOBAL_CAPTURE
-			FIRST_RULE_DEC_TTL=$(show_get "$sid" dec_ttl)
-			[ -n "$FIRST_RULE_DEC_TTL" ] || FIRST_RULE_DEC_TTL=1
-		fi
 	done
-}
-
-snapshot_add_list() {
-	section=$1
-	is_section_type "$section" address_list || return 1
-	list_file="$STATE_DIR/npu-list.$section"
-	list_entries "$section" > "$list_file" || return 1
-	[ -s "$list_file" ] || return 2
-	if ! grep -qx "$section" "$NPU_LIST_MAP"; then
-		[ "$NPU_LIST_COUNT" -lt 10 ] || return 2
-		printf 'list %s %s\n' "$section" "$list_file" >> "$NPU_SNAPSHOT_FILE"
-		printf '%s\n' "$section" >> "$NPU_LIST_MAP"
-		NPU_LIST_COUNT=$((NPU_LIST_COUNT + 1))
-	fi
-	return 0
-}
-
-snapshot_action_id() {
-	route=$1
-	id=$(awk -v sid="$route" '$1 == sid { print $2; exit }' "$NPU_ACTION_MAP")
-	printf '%s\n' "${id:-}"
-}
-
-compile_npu_snapshot() {
-	capture=$GLOBAL_CAPTURE
-	split_cidr "$capture" >/dev/null || return 0
-	printf 'capture %s\n' "$capture" > "$NPU_SNAPSHOT_FILE"
-	: > "$NPU_ACTION_MAP"
-	: > "$NPU_LIST_MAP"
-	next_action=1
-	rule_index=0
-	for sid in $(show_sections rule); do
-		[ "$rule_index" -lt 8 ] || break
-		enabled=$(show_get "$sid" enabled)
-		[ "$enabled" = 0 ] && continue
-		ingress=$(show_get "$sid" ingress)
-		src_list=$(show_get "$sid" src_list)
-		src_invert=$(show_get "$sid" src_invert)
-		dst_list=$(show_get "$sid" dst_list)
-		dst_invert=$(show_get "$sid" dst_invert)
-		[ -n "$src_invert" ] || src_invert=0
-		[ -n "$dst_invert" ] || dst_invert=0
-		proto_name=$(show_get "$sid" protocol); [ -n "$proto_name" ] || proto_name=any
-		dport_min=$(show_get "$sid" dport_min); [ -n "$dport_min" ] || dport_min=0
-		dport_max=$(show_get "$sid" dport_max); [ -n "$dport_max" ] || dport_max=65535
-		action=$(show_get "$sid" action); [ -n "$action" ] || action=direct
-		route=$(show_get "$sid" route)
-		dec_ttl=$(show_get "$sid" dec_ttl); [ -n "$dec_ttl" ] || dec_ttl=1
-		valid_ifname "$ingress" || break
-		proto=$(protocol_number "$proto_name") || break
-		port_range_valid "$dport_min" "$dport_max" || break
-		if [ "$proto" = 0 ] && { [ "$dport_min" -ne 0 ] || [ "$dport_max" -ne 65535 ]; }; then
-			break
-		fi
-		action_id=0
-		direct_mode=0
-		if [ "$action" = route ]; then
-			is_section_type "$route" policy_route || break
-			gateway=$(show_get "$route" gateway)
-			egress=$(show_get "$route" device)
-			mark=$(show_get "$route" mark)
-			[ -n "$gateway" ] && [ -n "$egress" ] && valid_ipv4 "$gateway" && valid_ifname "$egress" || break
-			action_id=$(snapshot_action_id "$route")
-			if [ -z "$action_id" ]; then
-				[ "$next_action" -le 7 ] || break
-				action_id=$next_action
-				next_action=$((next_action + 1))
-				printf 'action %s %s %s %s\n' "$action_id" "$((mark))" "$gateway" "$egress" >> "$NPU_SNAPSHOT_FILE"
-				printf '%s %s\n' "$route" "$action_id" >> "$NPU_ACTION_MAP"
-			fi
-		elif [ "$action" = linux ]; then
-			direct_mode=1
-		elif [ "$action" != direct ]; then
-			break
-		fi
-		if [ -n "$src_list" ]; then
-			snapshot_add_list "$src_list" || break
-		else
-			src_list=-
-		fi
-		if [ -n "$dst_list" ]; then
-			snapshot_add_list "$dst_list" || break
-			cidr_file_contained "$capture" "$STATE_DIR/npu-list.$dst_list" || break
-		else
-			dst_list=-
-		fi
-		printf 'rule %s %s %s %s %s %s %s %s %s %s %s %s %s\n' \
-			"$rule_index" "$action_id" "$ingress" "$src_list" "$src_invert" \
-			"$dst_list" "$dst_invert" "$proto" "$dport_min" "$dport_max" \
-			"$dec_ttl" "$direct_mode" >> "$NPU_SNAPSHOT_FILE"
-		rule_index=$((rule_index + 1))
-	done
-	[ "$rule_index" -gt 0 ] || return 0
-	NPU_CANDIDATE=1
 }
 
 kv_from_file() {
@@ -872,7 +673,7 @@ verify_fe_ifc_disabled() {
 		ifc_rules=$(kv_from_file "$TUNNEL_STATUS_FILE" ifc_rules || true)
 		if [ -n "$ifc_active" ]; then
 			if [ "$ifc_active" != 0 ] || { [ -n "$ifc_rules" ] && [ "$ifc_rules" != 0 ]; }; then
-				fail_policy "FE IFC is active (ifc_active=$ifc_active ifc_rules=${ifc_rules:-0}); overlapping NPU tunnel IFC capture conflicts with engine=ppe; nftables policy remains active"
+				fail_policy "FE IFC is active (ifc_active=$ifc_active ifc_rules=${ifc_rules:-0}); overlapping NPU tunnel IFC capture conflicts with PPe-first; nftables policy remains active"
 				return 1
 			fi
 			verified=1
@@ -882,14 +683,14 @@ verify_fe_ifc_disabled() {
 		ifc_enabled=$(kv_from_file "$PPE_STATUS_FILE" ifc_enabled || true)
 		if [ -n "$ifc_enabled" ]; then
 			if [ "$ifc_enabled" != 0 ]; then
-				fail_policy "FE IFC hardware bit is enabled (ifc_enabled=$ifc_enabled); engine=ppe refused; nftables policy remains active"
+				fail_policy "FE IFC hardware bit is enabled (ifc_enabled=$ifc_enabled); PPe-first refused; nftables policy remains active"
 				return 1
 			fi
 			verified=1
 		fi
 	fi
 	if [ "$verified" != 1 ]; then
-		fail_policy "cannot verify FE IFC is disabled ($TUNNEL_STATUS_FILE / $PPE_STATUS_FILE unavailable); nftables policy remains active"
+		fail_policy "cannot verify FE IFC is disabled ($PPE_STATUS_FILE unavailable); nftables policy remains active"
 		return 1
 	fi
 	return 0
@@ -918,26 +719,13 @@ register_ppe_policy_marks() {
 	return 0
 }
 
-build_ordered_policy() {
+build_policy() {
 	load_uci_show
 	reset_outputs
 	enabled=$(show_get settings enabled)
 	[ "$enabled" = 1 ] || return 0
-	POLICY_ENGINE=$(show_get settings engine)
-	[ -n "$POLICY_ENGINE" ] || POLICY_ENGINE=ppe
-	case "$POLICY_ENGINE" in
-		ppe|npu) ;;
-		*)
-			fail_policy "invalid engine: $POLICY_ENGINE"
-			return 1
-			;;
-	esac
-	GLOBAL_CAPTURE=$(show_get settings npu_capture)
 	compile_routes || return 1
 	compile_rules || return 1
-	if [ "$POLICY_ENGINE" = npu ]; then
-		compile_npu_snapshot || return 1
-	fi
 	if [ "$HAS_BRIDGE_RULES" = 1 ]; then
 		collect_local_ipv4_bypass
 	fi
@@ -1034,8 +822,8 @@ clear_owned_routes() {
 	done < "$ROUTE_STATE_FILE"
 }
 
-apply_ordered_policy() {
-	build_ordered_policy
+apply_policy() {
+	build_policy
 	if [ "$(show_get settings enabled)" != 1 ]; then
 		clear_all
 		return 0
@@ -1060,110 +848,17 @@ apply_ordered_policy() {
 		fi
 	done < "$ROUTE_STATE_NEW"
 	cp "$ROUTE_STATE_NEW" "$ROUTE_STATE_FILE"
-	"$NETLINK" clear >/dev/null 2>&1 || true
-	if [ "$POLICY_ENGINE" = ppe ]; then
-		if ! verify_fe_ifc_disabled; then
-			ppe_flush >/dev/null 2>&1 || true
-			return 1
-		fi
-		register_ppe_policy_marks || return 1
-		clear_last_error
-		return 0
+	if ! verify_fe_ifc_disabled; then
+		ppe_flush >/dev/null 2>&1 || true
+		return 1
 	fi
-	if [ "$NPU_CANDIDATE" = 1 ]; then
-		if ! "$NETLINK" set --snapshot-file "$NPU_SNAPSHOT_FILE"; then
-			fail_policy "NPU install failed; nftables policy remains active"
-			return 1
-		fi
-	fi
+	register_ppe_policy_marks || return 1
 	clear_last_error
-}
-
-# Legacy single-policy compiler retained for upgrades and fixtures.
-write_legacy_fallback() {
-	mark=$1 ingress=$2 source=$3 destination=$4 proto_name=$5 dport_min=$6 dport_max=$7
-	mkdir -p "$STATE_DIR"
-	classify="iifname \"$ingress\" ip saddr $source ip daddr $destination"
-	if [ "$proto_name" = tcp ] || [ "$proto_name" = udp ]; then
-		if [ "$dport_min" != 0 ] || [ "$dport_max" != 65535 ]; then
-			classify="$classify $proto_name dport $dport_min-$dport_max"
-		fi
-	fi
-	cat > "$FALLBACK_FILE" <<EOF
-table inet npu_policy {
-	chain raw {
-		type filter hook prerouting priority raw; policy accept;
-		$classify notrack
-	}
-	chain mangle {
-		type filter hook prerouting priority mangle; policy accept;
-		$classify meta mark set $mark
-	}
-}
-EOF
-}
-
-install_legacy_fallback() {
-	egress=$1 next_hop=$2 mark=$3
-	nft delete table inet npu_policy >/dev/null 2>&1 || true
-	nft -f "$FALLBACK_FILE"
-	ip rule del priority 100 fwmark "$mark"/0xffffffff table 100 >/dev/null 2>&1 || true
-	ip rule add priority 100 fwmark "$mark"/0xffffffff table 100
-	ip route replace default via "$next_hop" dev "$egress" table 100
-}
-
-clear_legacy() {
-	"$NETLINK" clear >/dev/null 2>&1 || true
-	mark=$(cat "$STATE_DIR/last_mark" 2>/dev/null || true)
-	[ -n "$mark" ] || mark=$(uci_get mark || echo 0x100)
-	ip rule del priority 100 fwmark "$mark"/0xffffffff table 100 >/dev/null 2>&1 || true
-	ip route flush table 100 >/dev/null 2>&1 || true
-	nft delete table inet npu_policy >/dev/null 2>&1 || true
-}
-
-apply_legacy_policy() {
-	enabled=$(uci_get enabled || echo 0)
-	if [ "$enabled" != 1 ]; then
-		clear_legacy
-		return 0
-	fi
-	ingress=$(uci_get ingress || true) source=$(uci_get source || true)
-	destination=$(uci_get destination || true) proto_name=$(uci_get protocol || echo any)
-	dport_min=$(uci_get dst_port_min || echo 0) dport_max=$(uci_get dst_port_max || echo 65535)
-	mark=$(uci_get mark || true) egress=$(uci_get egress || true)
-	next_hop=$(uci_get next_hop || true) dee_tll=$(uci_get dec_ttl || echo 1)
-	for value in "$ingress" "$egress" "$next_hop"; do
-		[ -n "$value" ] || { echo "npu-policy: missing interface or next-hop" >&2; return 1; }
-	done
-	[ "${#ingress}" -le 15 ] && [ "${#egress}" -le 15 ] || {
-		echo "npu-policy: interface name exceeds IFNAMSIZ" >&2
-		return 1
-	}
-	src=$(split_cidr "$source") || return 1
-	dst=$(split_cidr "$destination") || return 1
-	set -- $src $dst
-	src_ip=$1 src_plen=$2 dst_ip=$3 dst_plen=$4
-	valid_ipv4 "$next_hop" || return 1
-	proto=$(protocol_number "$proto_name") || return 1
-	port_range_valid "$dport_min" "$dport_max" || return 1
-	if [ "$proto" = 0 ] &&
-	   { [ "$dport_min" -ne 0 ] || [ "$dport_max" -ne 65535 ]; }; then
-		echo "npu-policy: destination ports require tcp or udp" >&2
-		return 1
-	fi
-	mark_num=$((mark)); [ "$mark_num" -gt 0 ] || return 1
-	printf '%s\n' "$mark_num" > "$STATE_DIR/last_mark"
-	write_legacy_fallback "$mark" "$ingress" "$source" "$destination" "$proto_name" "$dport_min" "$dport_max"
-	install_legacy_fallback "$egress" "$next_hop" "$mark"
-	args="set --ingress $ingress --egress $egress --src-ip $src_ip --src-plen $src_plen --dst-ip $dst_ip --dst-plen $dst_plen --next-hop $next_hop --mark $mark_num --dport-min $dport_min --dport-max $dport_max"
-	[ "$proto" = 0 ] || args="$args --protocol $proto"
-	[ "$dee_tll" = 1 ] || args="$args --no-dec-ttl"
-	"$NETLINK" $args
+	return 0
 }
 
 clear_all() {
 	ppe_flush >/dev/null 2>&1 || true
-	"$NETLINK" clear >/dev/null 2>&1 || true
 	clear_owned_routes
 	nft delete table inet npu_policy >/dev/null 2>&1 || true
 	nft delete table bridge npu_policy >/dev/null 2>&1 || true
@@ -1174,15 +869,10 @@ clear_all() {
 	clear_last_error
 }
 
-is_ordered_config() {
-	mkdir -p "$STATE_DIR"
-	uci -q -c "$CONFIG_DIR" show npu_policy 2>/dev/null | grep -q '=settings'
-}
-
 case "${1:-}" in
 	apply)
 		mkdir -p "$STATE_DIR"
-		if is_ordered_config; then apply_ordered_policy; else apply_legacy_policy; fi
+		apply_policy
 		;;
 	clear)
 		mkdir -p "$STATE_DIR"
@@ -1197,31 +887,22 @@ case "${1:-}" in
 	status)
 		if [ -r "$PPE_STATUS_FILE" ]; then
 			cat "$PPE_STATUS_FILE"
+		else
+			echo "policy_engine=ppe ppe_status_available=0"
 		fi
-		exec "$NETLINK" status
 		;;
 	probe)
 		shift
-		case "${1:-}" in
-			ppe-one-way)
-				shift
-				exec "${NPU_PPE_ONE_WAY_PROBE:-/usr/libexec/npu-policy/ppe-one-way-probe.sh}" "$@"
-				;;
-			*)
-				exec "${NPU_PPE_PROBE:-/usr/libexec/npu-policy/ppe-probe.sh}" "$@"
-				;;
-		esac
+		[ "${1:-}" = ppe-one-way ] && shift
+		exec "${NPU_PPE_ONE_WAY_PROBE:-/usr/libexec/npu-policy/ppe-one-way-probe.sh}" "$@"
 		;;
 	render-nft)
 		mkdir -p "$STATE_DIR"
-		if is_ordered_config; then build_ordered_policy; else
-			source=$(uci_get source || true); destination=$(uci_get destination || true)
-			write_legacy_fallback "$(uci_get mark)" "$(uci_get ingress)" "$source" "$destination" "$(uci_get protocol || echo any)" "$(uci_get dst_port_min || echo 0)" "$(uci_get dst_port_max || echo 65535)"
-		fi
+		build_policy
 		cat "$FALLBACK_FILE"
 		;;
 	*)
-		echo "usage: npu-policyctl {apply|clear|ppe-flush|status|render-nft|probe}" >&2
+		echo "usage: npu-policyctl {apply|clear|ppe-flush|ppe-flush-flows|status|render-nft|probe}" >&2
 		exit 2
 		;;
 esac

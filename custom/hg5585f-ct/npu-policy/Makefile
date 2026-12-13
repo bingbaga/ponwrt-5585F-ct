@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=npu-policy
-PKG_RELEASE:=4
+PKG_RELEASE:=5
 
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)
 
@@ -10,25 +10,20 @@ include $(INCLUDE_DIR)/package.mk
 define Package/npu-policy
   SECTION:=net
   CATEGORY:=Network
-  TITLE:=AN7581 stateless NPU policy PoC
+  TITLE:=AN7581 PPe-first policy routing
   DEPENDS:=+nftables-json +ip-full
   DEFAULT:=y
 endef
 
 define Package/npu-policy/description
-Declarative destination-prefix policy for AN7581 NPU Core 6 with nftables fail-open.
+Declarative IPv4 policy routing with nftables first-packet classification and AN7581 PPe-first one-way hardware FOE offload.
 endef
 
 define Build/Prepare
 	mkdir -p $(PKG_BUILD_DIR)
-	$(CP) ./npu-policy-netlink.c $(PKG_BUILD_DIR)/
-	$(CP) ./npu_policy_abi.h $(PKG_BUILD_DIR)/
 endef
 
 define Build/Compile
-	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_CPPFLAGS) -I$(PKG_BUILD_DIR) \
-		-Wall -Wextra -Werror \
-		$(PKG_BUILD_DIR)/npu-policy-netlink.c -o $(PKG_BUILD_DIR)/npu-policy-netlink
 endef
 
 define Package/npu-policy/conffiles
@@ -37,7 +32,6 @@ endef
 
 define Package/npu-policy/install
 	$(INSTALL_DIR) $(1)/usr/sbin
-	$(INSTALL_BIN) $(PKG_BUILD_DIR)/npu-policy-netlink $(1)/usr/sbin/npu-policy-netlink
 	$(INSTALL_BIN) ./files/usr/sbin/npu-policyctl $(1)/usr/sbin/npu-policyctl
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) ./files/etc/init.d/npu-policy $(1)/etc/init.d/npu-policy
@@ -49,7 +43,6 @@ define Package/npu-policy/install
 	$(INSTALL_DIR) $(1)/usr/libexec/rpcd
 	$(INSTALL_BIN) ./files/usr/libexec/rpcd/luci.npu_policy $(1)/usr/libexec/rpcd/luci.npu_policy
 	$(INSTALL_DIR) $(1)/usr/libexec/npu-policy
-	$(INSTALL_BIN) ./probes/ppe-probe.sh $(1)/usr/libexec/npu-policy/ppe-probe.sh
 	$(INSTALL_BIN) ./probes/ppe-one-way-probe.sh $(1)/usr/libexec/npu-policy/ppe-one-way-probe.sh
 endef
 

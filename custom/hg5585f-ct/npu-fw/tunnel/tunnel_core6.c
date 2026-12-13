@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * AN7581 NPU Core 6 Multi-Tunnel Zero-Copy Pipelined Data-Plane Firmware (TUN3 ABI v6)
+ * AN7581 NPU Core 6 Multi-Tunnel Zero-Copy Pipelined Data-Plane Firmware (TUN3 ABI v3)
  *
  * Driven by Linux kernel control plane (airoha_npu_tunnel.c):
  *   - Up to 16 simultaneous tunnels: VXLAN (any custom UDP port + VNI),
@@ -14,7 +14,6 @@
  */
 
 #include "tunnel_core6_abi.h"
-#include "tunnel_core6_policy.h"
 
 #define QDMA0_BASE         0x1FB54000U
 #define QDMA0_RX17_BASE    (QDMA0_BASE + 0x0E20U)
@@ -35,7 +34,6 @@
 #define QDMA1_IRQ1_MASKS   0x00000030U /* IRQ1_INT_MASK | IRQ1_FULL_INT_MASK */
 #define QDMA_DESC_DONE     0x80000000U
 #define CDM1_TX_MSG1       0x7F000000U /* fport=0 (CDM1), meter=0x7f */
-#define TUN3_CONFIG_WAIT_CYCLES 88000000U /* 100 ms at the 880 MHz NPU clock */
 
 struct airoha_npu_aux_slot {
 	uint32_t magic;
@@ -90,13 +88,6 @@ struct local_tables {
 	uint32_t tunnel_count;
 	uint32_t encap_route_count;
 	uint32_t decap_host_count;
-	uint32_t policy_rule_count;
-	uint32_t policy_action_count;
-	uint32_t policy_list_count;
-	uint32_t policy_fallback_epoch;
-	uint32_t cfg_seq;
-	struct tun3_policy_rule policy_rules[TUN3_MAX_POLICIES];
-	struct tun3_policy_action policy_actions[TUN3_MAX_POLICY_ACTIONS];
 	struct local_tunnel     tunnels[TUN3_MAX_TUNNELS];
 	struct tun3_encap_route encap_routes[TUN3_MAX_ENCAP_ROUTES];
 	struct tun3_decap_host  decap_hosts[TUN3_MAX_DECAP_HOSTS];
@@ -179,27 +170,6 @@ static void copy_bytes_local(volatile uint8_t *dst, const uint8_t *src, uint32_t
 {
 	for (uint32_t i = 0; i < n; i++)
 		dst[i] = src[i];
-}
-
-static void copy_policy_rule(struct tun3_policy_rule *dst,
-			     const volatile struct tun3_policy_rule *src)
-{
-	volatile uint32_t *from = (volatile uint32_t *)src;
-	uint32_t *to = (uint32_t *)dst;
-
-	for (uint32_t word = 0;
-	     word < sizeof(*dst) / sizeof(uint32_t); word++)
-		to[word] = from[word];
-}
-
-static void copy_policy_words(void *dst, const volatile void *src, uint32_t size)
-{
-	volatile uint32_t *from = (volatile uint32_t *)src;
-	uint32_t *to = (uint32_t *)dst;
-	uint32_t words = size / sizeof(uint32_t);
-
-	for (uint32_t word = 0; word < words; word++)
-		to[word] = from[word];
 }
 
 static inline void drain_qdma1_irq1(void)
@@ -314,13 +284,8 @@ static inline void write_gre_ipip_hdr(volatile uint8_t *out,
 static void reload_tables(struct local_tables *lt, volatile struct tun3_shm *shm)
 {
 	uint32_t seq1, seq2;
-	uint32_t started = read_mcycle();
 
 	do {
-		if ((uint32_t)(read_mcycle() - started) > TUN3_CONFIG_WAIT_CYCLES) {
-			lt->policy_rule_count = 0;
-			return;
-		}
 		seq1 = shm->cfg_seq;
 		if (seq1 & 1U)
 			continue;
@@ -338,22 +303,6 @@ static void reload_tables(struct local_tables *lt, volatile struct tun3_shm *shm
 		uint32_t dc = shm->decap_host_count;
 		if (dc > TUN3_MAX_DECAP_HOSTS) dc = TUN3_MAX_DECAP_HOSTS;
 		lt->decap_host_count = dc;
-
-		uint32_t pc = shm->policy_rule_count;
-		if (pc > TUN3_MAX_POLICIES) pc = TUN3_MAX_POLICIES;
-		lt->policy_rule_count = pc;
-		uint32_t ac = shm->policy_action_count;
-		if (ac > TUN3_MAX_POLICY_ACTIONS) ac = TUN3_MAX_POLICY_ACTIONS;
-		lt->policy_action_count = ac;
-		uint32_t lc = shm->policy_list_count;
-		if (lc > TUN3_MAX_POLICY_LISTS) lc = TUN3_MAX_POLICY_LISTS;
-		lt->policy_list_count = lc;
-		lt->policy_fallback_epoch = shm->policy_epoch;
-		for (uint32_t i = 0; i < pc; i++)
-			copy_policy_rule(&lt->policy_rules[i], &shm->policies[i]);
-		for (uint32_t i = 0; i < ac; i++)
-			copy_policy_words(&lt->policy_actions[i], &shm->policy_actions[i],
-					  sizeof(lt->policy_actions[i]));
 
 		for (uint32_t i = 0; i < tc; i++) {
 			volatile struct tun3_tunnel *st = &shm->tunnels[i];
@@ -409,7 +358,6 @@ static void reload_tables(struct local_tables *lt, volatile struct tun3_shm *shm
 		seq2 = shm->cfg_seq;
 	} while (seq1 != seq2);
 
-	lt->cfg_seq = seq1;
 	shm->applied_cfg_seq = seq1;
 }
 
@@ -433,12 +381,7 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 	uint32_t shm_addr = arg_addr ? arg_addr : TUN3_SHM_NPU;
 	volatile struct tun3_shm *shm = (volatile struct tun3_shm *)shm_addr;
 	struct local_tables lt;
-	struct tun3_policy_flow_entry flow_cache[TUN3_POLICY_FLOW_CACHE_ENTRIES];
-	uint32_t flow_age = 1U;
 	uint32_t local_tx_pool[TUN3_RING_NDESC];
-
-	for (uint32_t i = 0; i < TUN3_POLICY_FLOW_CACHE_ENTRIES; i++)
-		flow_cache[i].valid = 0U;
 
 	uint32_t rx_base_phys = rd32(QDMA0_RX17_BASE);
 	uint32_t rx_ndesc = rd32(QDMA0_RX17_SIZE) & 0xFFFFU;
@@ -480,11 +423,6 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 	shm->busy_cycles_lo = 0U;
 	shm->busy_cycles_hi = 0U;
 	shm->max_burst = 0U;
-	shm->flow_cache_hits = 0U;
-	shm->flow_cache_misses = 0U;
-	shm->flow_cache_inserts = 0U;
-	shm->flow_cache_evictions = 0U;
-	shm->flow_cache_stale = 0U;
 
 	if (!own_mode) {
 		shm->state = 0xDEAD0002U;
@@ -552,8 +490,6 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 		uint32_t burst = 0U;
 		uint32_t b_tx = 0U, b_dec_vx = 0U, b_dec_gt = 0U, b_dec_gre = 0U, b_dec_ip = 0U;
 		uint32_t b_enc = 0U, b_cdm = 0U, b_drop = 0U, b_rxb = 0U, b_txb = 0U;
-		uint32_t b_ppe_direct = 0U, b_ppe_unavailable = 0U;
-		uint32_t b_linux_direct = 0U;
 		uint32_t b_rx_tun = 0xFFU, b_rx_tp = 0U, b_rx_tb = 0U;
 		uint32_t b_tx_tun = 0xFFU, b_tx_tp = 0U, b_tx_tb = 0U;
 		int do_fallback = (lt.ctrl_flags & TUN3_F_CDM_FALLBACK) ? 1 : 0;
@@ -571,7 +507,7 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 			uint32_t rx_slot_base = pkt_phys & ~(TUN3_BUF_STRIDE - 1U);
 			uint32_t refill_base = rx_slot_base;
 			uint32_t tx_phys = 0U, tx_len = 0U, tx_msg0 = 0U, tx_msg1 = 0U;
-			int matched = 0, tx_is_ppe_direct = 0;
+			int matched = 0;
 
 			b_rxb += len;
 
@@ -582,171 +518,9 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 					volatile uint8_t *pkt = (volatile uint8_t *)pw;
 					uint8_t ip_proto = (uint8_t)(pw[5] >> 24);
 					uint32_t tc = lt.tunnel_count;
-					uint32_t ihl = (uint32_t)(pkt[14] & 0x0FU) * 4U;
-					uint32_t total_len = get_be16(pkt + 16U);
 
-				/*
-				 * ABI v8: PPe direct handoff with exact-flow memoization.
-				 * The cache is only a hint; cfg_seq and rule-prefix epochs
-				 * decide whether an entry can execute.
-				 */
-				if (lt.policy_rule_count && !(pkt[0] & 1U) &&
-				    tun3_policy_ipv4_header_valid(ihl, total_len, len) &&
-				    (get_be16(pkt + 20U) & 0x3FFFU) == 0U) {
-					uint32_t src_ip = get_be32(pkt + 26U);
-					uint32_t dst_ip = get_be32(pkt + 30U);
-					uint32_t dport = 0U;
-					int dport_valid = 0;
-					uint32_t ingress_port = (rd->msg1 >> 21U) & 0x1FU;
-					uint32_t policy_seq = shm->cfg_seq;
-					struct tun3_policy_flow_key key = {
-						.src_ip = src_ip,
-						.dst_ip = dst_ip,
-						.ingress_port = (uint8_t)ingress_port,
-						.proto = ip_proto,
-					};
-
-					if (total_len >= ihl + 4U &&
-					    (ip_proto == 6U || ip_proto == 17U)) {
-						dport = get_be16(pkt + 14U + ihl + 2U);
-						dport_valid = 1;
-					}
-					key.dport = (uint16_t)dport;
-					key.dport_valid = (uint8_t)dport_valid;
-
-					if (tun3_policy_snapshot_valid(policy_seq, lt.cfg_seq)) {
-						struct tun3_policy_flow_entry *flow = 0;
-						int lookup = tun3_policy_flow_lookup(flow_cache, &key,
-								lt.policy_rules,
-								lt.policy_rule_count,
-								lt.policy_fallback_epoch,
-								&flow);
-						int match;
-						uint32_t rule_idx;
-						uint32_t action_id;
-						uint32_t prefix_epoch;
-
-						if (lookup == 1) {
-							flow_age++;
-							if (!flow_age)
-								flow_age = 1U;
-							flow->lru = flow_age;
-							rule_idx = flow->rule_idx;
-							action_id = flow->action_id;
-							shm->flow_cache_hits++;
-						} else {
-							if (lookup == 2)
-								shm->flow_cache_stale++;
-							shm->flow_cache_misses++;
-							match = tun3_policy_first_match(
-								lt.policy_rules,
-								lt.policy_rule_count,
-								shm->policy_lists,
-								shm->policy_ranges,
-								shm->policy_list_class_states[0],
-								src_ip, dst_ip, ip_proto,
-								dport, dport_valid,
-								ingress_port);
-							if (match >= 0) {
-								rule_idx = (uint32_t)match;
-								action_id = lt.policy_rules[match].action_id;
-								prefix_epoch = lt.policy_rules[match].prefix_epoch;
-							} else {
-								rule_idx = TUN3_POLICY_FLOW_NO_RULE;
-								action_id = TUN3_POLICY_ACTION_DIRECT;
-								prefix_epoch = lt.policy_fallback_epoch;
-							}
-						}
-
-						io_fence();
-						if (policy_seq == shm->cfg_seq) {
-							if (lookup != 1) {
-								if (tun3_policy_flow_store(flow_cache, &key,
-											   (uint8_t)action_id,
-											   (uint8_t)rule_idx,
-											   prefix_epoch,
-											   &flow_age))
-									shm->flow_cache_evictions++;
-								shm->flow_cache_inserts++;
-							}
-							if (action_id == TUN3_POLICY_ACTION_DIRECT) {
-								uint32_t direct_mode =
-									TUN3_POLICY_DIRECT_AUTO_PPE;
-								uint32_t effective_flags;
-
-								if (rule_idx < lt.policy_rule_count)
-									direct_mode =
-										lt.policy_rules[rule_idx].direct_mode;
-								effective_flags =
-									tun3_policy_effective_direct_flags(
-										direct_mode, lt.ctrl_flags);
-								if (effective_flags & TUN3_POLICY_ACTION_PPE_LOOKUP) {
-									const struct tun3_policy_action *ppe_action =
-										&lt.policy_actions[0];
-
-									if (lt.policy_action_count <= 0U ||
-									    (ppe_action->flags &
-									     (TUN3_POLICY_ACTION_VALID |
-									      TUN3_POLICY_ACTION_PPE_LOOKUP)) !=
-									    (TUN3_POLICY_ACTION_VALID |
-									     TUN3_POLICY_ACTION_PPE_LOOKUP)) {
-										b_ppe_unavailable++;
-										b_linux_direct++;
-										goto cdm_fallback;
-									}
-									tx_phys = pkt_phys;
-									tx_len = len;
-									tx_msg0 = ppe_action->tx_msg0;
-									tx_msg1 = ppe_action->tx_msg1;
-									tx_is_ppe_direct = 1;
-									if (rule_idx < lt.policy_rule_count) {
-										shm->policies[rule_idx].rx_pkts++;
-										shm->policies[rule_idx].tx_pkts++;
-										add64(&shm->policies[rule_idx].rx_bytes_lo,
-										      &shm->policies[rule_idx].rx_bytes_hi, len);
-										add64(&shm->policies[rule_idx].tx_bytes_lo,
-										      &shm->policies[rule_idx].tx_bytes_hi, len);
-									}
-									matched = 1;
-								} else {
-									b_linux_direct++;
-									goto cdm_fallback;
-								}
-							} else if (action_id >= lt.policy_action_count ||
-								   rule_idx >= lt.policy_rule_count) {
-								goto cdm_fallback;
-							} else {
-								const struct tun3_policy_rule *policy_rule =
-									&lt.policy_rules[rule_idx];
-								const struct tun3_policy_action *action =
-									&lt.policy_actions[action_id];
-
-								if (!(action->flags & TUN3_POLICY_ACTION_VALID))
-									goto cdm_fallback;
-								if ((policy_rule->flags & TUN3_POLICY_DEC_TTL) &&
-								    !dec_ipv4_ttl(pkt + 14U))
-									goto cdm_fallback;
-								if (action->flags & TUN3_POLICY_ACTION_REWRITE_L2)
-									copy_bytes_local(pkt, action->eth_hdr, 14U);
-								tx_phys = pkt_phys;
-								tx_len = len;
-								tx_msg0 = action->tx_msg0;
-								tx_msg1 = action->tx_msg1;
-								shm->policies[rule_idx].rx_pkts++;
-								shm->policies[rule_idx].tx_pkts++;
-								add64(&shm->policies[rule_idx].rx_bytes_lo,
-								      &shm->policies[rule_idx].rx_bytes_hi, len);
-								add64(&shm->policies[rule_idx].tx_bytes_lo,
-								      &shm->policies[rule_idx].tx_bytes_hi, len);
-								matched = 1;
-							}
-						}
-					}
-				}
 					/* 1. Try DECAP match across configured tunnels */
-					if (!matched) {
-					if (ip_proto == 17U && len >= 64U &&
-					    ((pw[10] >> 16) & 0x08U)) {
+					if (ip_proto == 17U && len >= 64U && ((pw[10] >> 16) & 0x08U)) {
 						uint16_t dport_be = (uint16_t)(pw[9] & 0xFFFFU);
 						uint32_t w11 = pw[11];
 						uint32_t vni = (((w11 >> 16) & 0xFFU) << 16) |
@@ -911,7 +685,6 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 							break;
 						}
 					}
-					}
 
 					/* 2. If not decapsulated, check ENCAP routes (LPM on inner dst IP) */
 					if (!matched && len <= 1500U && lt.encap_route_count) {
@@ -989,7 +762,6 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 			}
 
 			/* 3. Slow-path fallback to CDM1 (fport=0) for unmatched/local/ARP/Wi-Fi packets */
-cdm_fallback:
 			if (!matched) {
 				if (do_fallback && len >= 14U && len <= 1600U) {
 					tx_phys = pkt_phys;
@@ -1011,8 +783,6 @@ cdm_fallback:
 					while (!(td->ctrl & QDMA_DESC_DONE)) {
 						if ((uint32_t)(read_mcycle() - wt0) > 8800000U) {
 							shm->tx_err++;
-								if (tx_is_ppe_direct)
-									shm->ppe_direct_tx_timeout++;
 							ok = 0;
 							break;
 						}
@@ -1034,8 +804,6 @@ cdm_fallback:
 				td->ctrl = tx_len & 0xFFFFU;
 
 				tx_idx = next_tx;
-					if (tx_is_ppe_direct)
-						b_ppe_direct++;
 				b_tx++;
 				b_txb += tx_len;
 			}
@@ -1077,11 +845,6 @@ do_refill:
 		if (b_dec_ip)  shm->decap_ipip += b_dec_ip;
 		if (b_enc)     shm->encap_ok += b_enc;
 		if (b_cdm)     shm->cdm_fallback += b_cdm;
-			if (b_ppe_direct) shm->ppe_direct_ok += b_ppe_direct;
-			if (b_ppe_unavailable)
-				shm->ppe_direct_unavailable += b_ppe_unavailable;
-			if (b_linux_direct)
-				shm->linux_direct_fallback += b_linux_direct;
 		if (b_rx_tp) {
 			shm->tunnels[b_rx_tun].rx_pkts += b_rx_tp;
 			add64(&shm->tunnels[b_rx_tun].rx_bytes_lo,

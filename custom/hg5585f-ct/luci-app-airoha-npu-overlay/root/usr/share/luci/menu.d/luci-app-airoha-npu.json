@@ -11,7 +11,7 @@
 		}
 	},
 	"admin/network/npu_policy": {
-		"title": "NPU 策略",
+		"title": "PPE 策略",
 		"order": 55,
 		"action": {
 			"type": "firstchild"

@@ -306,7 +306,6 @@ return view.extend({
 	render: function(data) {
 		var initialStatus = data[1] || {};
 		var devices = data[2] || [];
-		var engine = uci.get('npu_policy', 'settings', 'engine') || initialStatus.engine || 'ppe';
 		var rules = uci.sections('npu_policy', 'rule');
 		var configuredIngress = [];
 		var configuredSrc = [];
@@ -388,7 +387,6 @@ return view.extend({
 			if (!st || typeof st !== 'object')
 				return;
 			var now = Date.now();
-			var curEngine = st.engine || engine || 'ppe';
 			var maxFlows = Number(st.policy_max_flows) || 2048;
 			var bound = Number(st.policy_bound) || 0;
 			var pending = Number(st.policy_pending) || 0;
@@ -436,28 +434,22 @@ return view.extend({
 				dotEl.className = 'npup-dot npup-dot-off';
 				mainBadgeEl.className = 'npup-badge npup-badge-off';
 				mainBadgeEl.textContent = _('策略服务已关闭');
-			} else if (curEngine == 'ppe') {
-				if (!st.ppe_status_available) {
-					dotEl.className = 'npup-dot npup-dot-err';
-					mainBadgeEl.className = 'npup-badge npup-badge-warn';
-					mainBadgeEl.textContent = _('PPe-first 不可用（Linux 回退）');
-				} else if (st.ifc_enabled) {
-					dotEl.className = 'npup-dot npup-dot-err';
-					mainBadgeEl.className = 'npup-badge npup-badge-err';
-					mainBadgeEl.textContent = _('FE IFC 必须关闭（冲突回退）');
-				} else if (st.ppe_policy_active) {
-					dotEl.className = 'npup-dot npup-dot-live';
-					mainBadgeEl.className = 'npup-badge npup-badge-ok';
-					mainBadgeEl.textContent = _('PPe-first 硬件加速运行中');
-				} else {
-					dotEl.className = 'npup-dot npup-dot-off';
-					mainBadgeEl.className = 'npup-badge npup-badge-warn';
-					mainBadgeEl.textContent = _('PPe-first 待命（无活跃 mark）');
-				}
+			} else if (!st.ppe_status_available) {
+				dotEl.className = 'npup-dot npup-dot-err';
+				mainBadgeEl.className = 'npup-badge npup-badge-warn';
+				mainBadgeEl.textContent = _('PPe-first 不可用（Linux 回退）');
+			} else if (st.ifc_enabled) {
+				dotEl.className = 'npup-dot npup-dot-err';
+				mainBadgeEl.className = 'npup-badge npup-badge-err';
+				mainBadgeEl.textContent = _('FE IFC 必须关闭（冲突回退）');
+			} else if (st.ppe_policy_active) {
+				dotEl.className = 'npup-dot npup-dot-live';
+				mainBadgeEl.className = 'npup-badge npup-badge-ok';
+				mainBadgeEl.textContent = _('PPe-first 硬件加速运行中');
 			} else {
-				dotEl.className = st.npu_enabled ? 'npup-dot npup-dot-live' : 'npup-dot npup-dot-off';
-				mainBadgeEl.className = st.npu_enabled ? 'npup-badge npup-badge-pri' : 'npup-badge npup-badge-off';
-				mainBadgeEl.textContent = st.npu_enabled ? _('旧版 NPU 模式运行中') : _('Linux 回退');
+				dotEl.className = 'npup-dot npup-dot-off';
+				mainBadgeEl.className = 'npup-badge npup-badge-warn';
+				mainBadgeEl.textContent = _('PPe-first 待命（无活跃 mark）');
 			}
 
 			ifcBadgeEl.className = st.ifc_enabled ? 'npup-badge npup-badge-err' : 'npup-badge npup-badge-off';
@@ -619,21 +611,10 @@ return view.extend({
 		/* --- Configuration Map --- */
 		var m = new form.Map('npu_policy', _('PPe-first 路由标记规则'),
 			_('PPe-first 模式保持 FE IFC 关闭，仅在新流首包由 Linux nftables 判断 CN 等地址列表。直连规则保持 conntrack 与双向 PPe flowtable；策略路由规则自动绑定去程及 Wi-Fi / 跨 GDM 回程单向 PPe FOE，并自动放行本机管理与旁路由回源防环。拖拽行可调整规则顺序。'));
-		var banner = m.section(form.NamedSection, 'settings', 'settings', _('全局策略引擎'));
-		var o = banner.option(form.Flag, 'enabled', _('启用策略服务'));
+		var banner = m.section(form.NamedSection, 'settings', 'settings', _('全局策略开关'));
+		var o = banner.option(form.Flag, 'enabled', _('启用策略服务'),
+			_('固定采用 PPe-first 硬件加速引擎：仅新流首包由 Linux nftables 判断地址列表，成熟流自动由 PPE 硬件直通，零 NPU 核心占用。'));
 		o.rmempty = false;
-
-		o = banner.option(form.ListValue, 'engine', _('策略引擎'));
-		o.value('ppe', _('PPe 优先（PPe-first，单向 FOE，推荐）'));
-		o.value('npu', _('旧版 NPU Core 6 快照（研究模式）'));
-		o.default = 'ppe';
-		o.rmempty = false;
-		o.description = _('推荐选择 PPe 优先：CN 列表不灌入 NPU Core 6，首包在 Linux 判断，后续包由 PPe 硬件转发。');
-
-		o = banner.option(form.Value, 'npu_capture', _('全局 NPU 捕获前缀（已弃用）'),
-			_('PPe-first 模式不会下发该前缀；仅旧版 NPU Core 6 研究模式使用。'));
-		o.datatype = 'cidr4';
-		o.depends('engine', 'npu');
 
 		var s = m.section(form.GridSection, 'rule', _('策略标记规则'),
 			_('按从上到下顺序首条命中生效；拖拽行可调整顺序，点击“详情”编辑完整条件与动作。'));
@@ -787,14 +768,6 @@ return view.extend({
 			return detail ? '%s（%s）'.format(title, detail) : title;
 		}));
 
-		if (engine == 'npu') {
-			o = s.taboption('action', form.Flag, 'dec_ttl', _('为策略路由递减 TTL'),
-				_('仅旧版 NPU Core 6 模式生效；PPe-first 模式下硬件与内核始终自动递减 TTL。'));
-			o.modalonly = true;
-			o.default = '1';
-			o.depends('action', 'route');
-		}
-
 		o = s.taboption('action', form.DummyValue, '_offload', _('卸载行为'));
 		o.modalonly = true;
 		o.cfgvalue = function(sid) {
@@ -802,7 +775,7 @@ return view.extend({
 				return _('已禁用');
 			var selectedAction = uci.get('npu_policy', sid, 'action') || 'direct';
 			if (selectedAction == 'direct')
-				return _('直连：不做 notrack，保持正常路由和双向 PPe flowtable，不上传 Core 6');
+				return _('直连：不做 notrack，保持正常路由和双向 PPe flowtable');
 			var route = uci.get('npu_policy', sid, 'route');
 			if (!route)
 				return _('仅回退：未选择策略路由');

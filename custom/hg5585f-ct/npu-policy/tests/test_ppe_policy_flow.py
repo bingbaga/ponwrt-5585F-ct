@@ -178,10 +178,6 @@ class PpePolicyCtlFlowIntegrationTest(unittest.TestCase):
                 #!/bin/sh
                 printf 'ip %s\\n' "$*" >> "$NPU_TEST_LOG"
             """),
-            ("npu-policy-netlink", """
-                #!/bin/sh
-                printf 'netlink %s\\n' "$*" >> "$NPU_TEST_LOG"
-            """),
         ):
             p = self.bin / name
             p.write_text(textwrap.dedent(body).lstrip())
@@ -195,7 +191,6 @@ class PpePolicyCtlFlowIntegrationTest(unittest.TestCase):
         env.update({
             "PATH": f"{self.bin}:/usr/bin:/bin",
             "NPU_POLICY_CONFIG": str(self.root / "npu_policy"),
-            "NPU_NETLINK": str(self.bin / "npu-policy-netlink"),
             "NPU_TEST_LOG": str(self.log),
             "NPU_TEST_UCI_SHOW": str(self.uci_show),
             "NPU_POLICY_STATE": str(self.root / "state"),

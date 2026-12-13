@@ -24,7 +24,7 @@ class LuCiPolicyContractTest(unittest.TestCase):
         self.assertIn("admin/network/npu_policy/address-lists", menu)
         self.assertIn("admin/network/npu_policy/mangle-rules", menu)
         self.assertIn("admin/network/npu_policy/policy-routes", menu)
-        self.assertEqual(menu["admin/network/npu_policy"]["title"], "NPU 策略")
+        self.assertEqual(menu["admin/network/npu_policy"]["title"], "PPE 策略")
         self.assertEqual(
             menu["admin/network/npu_policy/address-lists"]["title"],
             "地址列表",
@@ -91,7 +91,11 @@ class LuCiPolicyContractTest(unittest.TestCase):
         self.assertIn("回退", rules)
         self.assertNotIn("候选=%s", rules)
         self.assertNotIn("过期=%s", rules)
-        self.assertIn("o.depends('engine', 'npu')", rules)
+        self.assertNotIn("form.ListValue, 'engine'", rules)
+        self.assertNotIn("npu_capture", rules)
+        self.assertNotIn("dec_ttl", rules)
+        self.assertNotIn("Core 6", rules)
+        self.assertNotIn("旧版 NPU", rules)
         self.assertNotIn("Direct (Linux only)", rules)
         self.assertNotIn("o.value('linux'", rules)
         self.assertIn("form.ListValue, 'ingress'", rules)
@@ -136,8 +140,12 @@ class LuCiPolicyContractTest(unittest.TestCase):
             "policy_collisions",
             "policy_stale",
             "policy_fallback",
+            "policy_max_flows",
         ):
             self.assertIn(key, text)
+        self.assertNotIn("npu-policy-netlink", text)
+        self.assertNotIn("airoha_npu_tunnel", text)
+        self.assertNotIn("ppe_direct_ok", text)
 
     def test_status_rpc_never_claims_active_when_ppe_status_missing(self):
         rpc = ROOT / "npu-policy/files/usr/libexec/rpcd/luci.npu_policy"
@@ -160,7 +168,10 @@ class LuCiPolicyContractTest(unittest.TestCase):
             self.assertEqual(payload["ppe_status_available"], 0)
             self.assertEqual(payload["ppe_policy_active"], 0)
             self.assertEqual(payload["engine"], "ppe")
+            self.assertEqual(payload["policy_max_flows"], 2048)
             self.assertEqual(payload["last_error"], "")
+            self.assertNotIn("npu_enabled", payload)
+            self.assertNotIn("ppe_direct_ok", payload)
 
     def test_package_preserves_lists_and_uses_procd_trigger(self):
         makefile = (ROOT / "npu-policy/Makefile").read_text()
@@ -176,6 +187,10 @@ class LuCiPolicyContractTest(unittest.TestCase):
         self.assertIn("sed -i 's/^PKG_VERSION:=.*/PKG_VERSION:=1.5.6/'", script)
         self.assertIn("grep -qx 'PKG_VERSION:=1.5.6'", script)
         self.assertIn('"luci.npu_policy"', script)
+        self.assertNotIn("NPU_POLICY_PATCH_SRC", script)
+        self.assertNotIn("npu-policy-netlink.c", script)
+        self.assertIn("rm -f target/linux/airoha/patches-6.18/998-net-airoha-npu-aux-core5-firmware.patch", script)
+        self.assertIn("998-93-net-airoha-npu-policy-netlink.patch", script)
 
     def test_address_list_preparse_and_ip_segment_search_logic(self):
         js_path = OVERLAY / "htdocs/luci-static/resources/view/airoha_npu/address_lists.js"

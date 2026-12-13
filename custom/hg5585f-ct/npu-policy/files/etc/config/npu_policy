@@ -1,7 +1,5 @@
 config settings 'settings'
 	option enabled '0'
-	option engine 'ppe'
-	option npu_capture '192.168.0.0/16'
 
 config address_list 'lan_clients'
 	option name 'LAN Clients'
@@ -31,5 +29,3 @@ config rule 'side_router_rule'
 	option dport_max '65535'
 	option action 'route'
 	option route 'side_router'
-	option npu_capture '192.168.199.0/24'
-	option dec_ttl '1'
