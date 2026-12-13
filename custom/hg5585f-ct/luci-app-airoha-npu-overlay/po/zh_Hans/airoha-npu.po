@@ -933,11 +933,11 @@ msgstr "已观测"
 
 #: htdocs/luci-static/resources/view/airoha_npu/audit.js:1090
 msgid "DPI cleared"
-msgstr "已自动清除"
+msgstr "采样完成"
 
 #: htdocs/luci-static/resources/view/airoha_npu/audit.js:1090
 msgid "DPI pending"
-msgstr "DPI 待处理"
+msgstr "采样中"
 
 #: htdocs/luci-static/resources/view/airoha_npu/audit.js:1099
 #: htdocs/luci-static/resources/view/airoha_npu/audit.js:1286

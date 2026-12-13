@@ -148,7 +148,7 @@ npu_luci_base_release=$(sed -n 's/^PKG_RELEASE:=//p' package/luci-app-airoha-npu
 case "$npu_luci_base_release" in
     ''|*[!0-9]*) die "invalid luci-app-airoha-npu PKG_RELEASE: $npu_luci_base_release" ;;
 esac
-npu_luci_release=$((npu_luci_base_release + 4))
+npu_luci_release=$((npu_luci_base_release + 5))
 sed -i "s/^PKG_RELEASE:=.*/PKG_RELEASE:=$npu_luci_release/" package/luci-app-airoha-npu/Makefile
 rm -rf -- "$npu_clone"
 printf "%s\n" "$NPU_COMMIT" > package/luci-app-airoha-npu/.hg5585f-source-commit

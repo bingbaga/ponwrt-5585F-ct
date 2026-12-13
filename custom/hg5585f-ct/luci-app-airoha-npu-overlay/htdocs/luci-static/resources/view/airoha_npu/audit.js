@@ -1589,10 +1589,10 @@ function eventTime(data, event) {
 		state.lastTime - Math.max(0, n(stats(data).uptime_ms) - n(event.ts_ms)),
 	).toLocaleTimeString();
 }
-/* First-packet events (qdma_id 2) have no hardware FOE entry, so the RX16
+/* First-packet events (qdma 2) have no hardware FOE entry, so the RX16
  * DPI clearing state does not apply to them. */
 function eventDpiLabel(event) {
-	return event.qdma_id === 2 ? _('首包通道') : eventDpiHardwareLabel(event);
+	return event.qdma === 2 ? _('首包通道') : eventDpiHardwareLabel(event);
 }
 
 function eventDpiHardwareLabel(event) {
@@ -1653,7 +1653,7 @@ function renderEvents(data, preview) {
 				el('td', {}, [
 					badge(
 						eventDpiLabel(event),
-						event.qdma_id === 2 ? 'ok' : event.dpi_cleared ? 'ok' : 'warn',
+						event.qdma === 2 ? 'ok' : event.dpi_cleared ? 'ok' : 'warn',
 					),
 				]),
 			]);

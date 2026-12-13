@@ -226,7 +226,7 @@ class LuCIAndBuildContractTest(unittest.TestCase):
         # First-packet events have no hardware FOE entry, so "DPI pending"
         # would stay on screen forever.
         self.assertIn("function eventDpiLabel(event)", audit)
-        self.assertIn("event.qdma_id === 2", audit)
+        self.assertIn("event.qdma === 2", audit)
         self.assertIn("首包通道", audit)
         self.assertEqual(audit.count("eventDpiLabel(event),"), 2)
 
@@ -241,7 +241,7 @@ class LuCIAndBuildContractTest(unittest.TestCase):
             "npu_audit_build.sh",
             "npu_audit.bin",
             "+airoha-npu-audit",
-            "npu_luci_release=$((npu_luci_base_release + 4))",
+            "npu_luci_release=$((npu_luci_base_release + 5))",
         ):
             self.assertIn(needle, build)
         self.assertIn('"path": "airoha_npu/audit"', build)
