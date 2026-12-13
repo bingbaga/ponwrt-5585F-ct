@@ -1,0 +1,1823 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: luci-app-airoha-npu 1.3.1\n"
+"Report-Msgid-Bugs-To: https://github.com/luanmuc/luci-app-airoha-npu/issues\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"PO-Revision-Date: 2026-11-29 12:00+0800\n"
+"Last-Translator: luanmuc <luanmuc@users.noreply.github.com>\n"
+"Language: zh_Hans\n"
+"Language-Team: Chinese (Simplified)\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:63
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:257
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:290
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:303
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:439
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:453
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:483
+msgid "N/A"
+msgstr "不可用"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:88
+msgid "devmem is not available on this build"
+msgstr "此固件未启用 devmem"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:104
+msgid "TX"
+msgstr "发送"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:105
+msgid "RX"
+msgstr "接收"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:107
+msgid "TX Drop"
+msgstr "发送丢弃"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:109
+msgid "RX Drop"
+msgstr "接收丢弃"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:126
+#, javascript-format
+msgid "HW Offload: %s%%"
+msgstr "硬件卸载：%s%%"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:131
+#, javascript-format
+msgid "CPU: %s"
+msgstr "CPU：%s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:132
+#, javascript-format
+msgid "HWF: %s"
+msgstr "硬件转发：%s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:133
+#, javascript-format
+msgid "TX: %s"
+msgstr "发送：%s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:149
+#, javascript-format
+msgid "Drop %s"
+msgstr "丢弃 %s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:158
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:450
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:486
+msgid "Active"
+msgstr "运行中"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:158
+msgid "Off"
+msgstr "关闭"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:160
+msgid "8x RISC-V via PCIe RAM"
+msgstr "8 核 RISC-V（PCIe RAM）"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:162
+msgid "Manages:"
+msgstr "负责："
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:163
+msgid "PPE init, WDMA rings, flow stats"
+msgstr "PPE 初始化、WDMA 环、流统计"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:170
+msgid "PPE Engines"
+msgstr "PPE 引擎"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:175
+msgid "Bound"
+msgstr "已绑定"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:179
+msgid "Total"
+msgstr "总数"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:208
+msgid "PSE Shared Buffer"
+msgstr "PSE 共享缓冲区"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:209
+#, javascript-format
+msgid "%d used / %d free (%s%%)"
+msgstr "已用 %d / 空闲 %d（%s%%）"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:217
+msgid "Internal Switch (1G LAN3/4)"
+msgstr "内部交换（1G LAN3/4）"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:218
+msgid "WAN (USXGMII 10G)"
+msgstr "WAN（USXGMII 10G）"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:219
+msgid "LAN2 (USXGMII 10G)"
+msgstr "LAN2（USXGMII 10G）"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:223
+msgid "CPU DMA 1"
+msgstr "CPU DMA 1"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:224
+msgid "CPU DMA 2"
+msgstr "CPU DMA 2"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:233
+msgid "PSE Port Queue Status"
+msgstr "PSE 端口队列状态"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:294
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:315
+#, javascript-format
+msgid "Error: %s"
+msgstr "错误：%s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:296
+#, javascript-format
+msgid "Could not set the governor: %s"
+msgstr "无法设置调频策略：%s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:301
+#, javascript-format
+msgid "Could not set the minimum frequency: %s"
+msgstr "无法设置最低频率：%s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:329
+#, javascript-format
+msgid "Could not set the maximum frequency: %s"
+msgstr "无法设置最高频率：%s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:325
+msgid "Unknown"
+msgstr "未知"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:338
+msgid "Confirm overclock"
+msgstr "确认超频"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:341
+msgid "Cancel"
+msgstr "取消"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:343
+msgid "Continue"
+msgstr "继续"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:351
+msgid "Applying..."
+msgstr "应用中..."
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:354
+#, javascript-format
+msgid "Failed: %s"
+msgstr "失败：%s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:356
+#, javascript-format
+msgid "CPU set to %d MHz"
+msgstr "CPU 已设为 %d MHz"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:358
+#, javascript-format
+msgid "Overclock request failed: %s"
+msgstr "超频请求失败：%s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:361
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:384
+msgid "Apply"
+msgstr "应用"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:369
+msgid "Not available: unrecognised SoC"
+msgstr "不可用：无法识别的 SoC"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:379
+#, javascript-format
+msgid "The frequency must be between %d and %d MHz"
+msgstr "频率必须在 %d 到 %d MHz 之间"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:387
+#, javascript-format
+msgid "Direct PLL write, %d-%d MHz. Tested up to %d MHz; not re-applied after reboot."
+msgstr "直接写 PLL，%d-%d MHz。实测最高 %d MHz；重启后不会自动恢复。"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:428
+msgid "Airoha SoC Status"
+msgstr "Airoha 芯片状态"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:432
+msgid "CPU Frequency"
+msgstr "CPU 频率"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:434
+msgid "Current Frequency"
+msgstr "当前频率"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:435
+msgid "Governor"
+msgstr "调频策略"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:436
+msgid "Min Frequency"
+msgstr "最低频率"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:437
+msgid "Max Frequency"
+msgstr "最高频率"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:446
+msgid "Governor and frequency limits are saved to /etc/config/cpufreq and re-applied at boot."
+msgstr "调频策略和频率上下限会保存到 /etc/config/cpufreq，并在开机时重新应用。"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:437
+msgid "Overclock"
+msgstr "超频"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:438
+msgid "CPU Cores"
+msgstr "CPU 核心数"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:439
+msgid "CPU Temperature"
+msgstr "CPU 温度"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:440
+msgid "SoC"
+msgstr "SoC"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:446
+msgid "NPU & Offload Engine"
+msgstr "NPU 与卸载引擎"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:448
+msgid "NPU Status"
+msgstr "NPU 状态"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:450
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:486
+#, javascript-format
+msgid "Active (%s)"
+msgstr "运行中（%s）"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:451
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:486
+msgid "Not Active"
+msgstr "未运行"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:452
+msgid "Firmware / Clock / Cores"
+msgstr "固件 / 时钟 / 核心"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:453
+#, javascript-format
+msgid "%s | %s | %d cores"
+msgstr "%s | %s | %d 核"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:454
+msgid "Reserved Memory"
+msgstr "保留内存"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:455
+#, javascript-format
+msgid "%s (%d regions)"
+msgstr "%s（%d 个区域）"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:459
+msgid "Frame Engine"
+msgstr "帧转发引擎"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:465
+msgid "PPE Flow Offload Entries"
+msgstr "PPE 硬件流表"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:468
+msgid "Index"
+msgstr "索引"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:468
+msgid "State"
+msgstr "状态"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:468
+msgid "Type"
+msgstr "类型"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:469
+msgid "Original Flow"
+msgstr "原始流"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:469
+msgid "New Flow"
+msgstr "新流"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js:469
+msgid "Ethernet"
+msgstr "以太网"
+
+msgid "Bound only (BND)"
+msgstr "仅显示已绑定 (BND)"
+
+msgid "CDM channel only; direct PPE/WED hardware bypass is not counted here"
+msgstr "仅统计经由 CDM 通道的流量，硬件内部 PPE/WED 直通转发不计入此比例"
+
+#, javascript-format
+msgid "Errors: %d"
+msgstr "错误：%d"
+
+msgid "Filter IP / port / MAC / type..."
+msgstr "筛选 IP / 端口 / MAC / 类型..."
+
+#, javascript-format
+msgid "Frame Engine register view is not enabled on this SoC (%s)"
+msgstr "当前芯片平台（%s）未启用帧转发引擎寄存器视图"
+
+msgid "Frame Engine status unavailable"
+msgstr "无法获取帧转发引擎状态"
+
+#, javascript-format
+msgid "Free: %d / %d"
+msgstr "空闲：%d / %d"
+
+#, javascript-format
+msgid "HW Offload: %s%% (live) · total %s%%"
+msgstr "硬件卸载：%s%%（实时）· 累计 %s%%"
+
+#, javascript-format
+msgid "Installed: %d"
+msgstr "已安装：%d"
+
+msgid "Intra-BSS Wi-Fi Offload"
+msgstr "同 BSS 无线直通卸载"
+
+#, javascript-format
+msgid "Min Free: %d"
+msgstr "最低空闲：%d"
+
+msgid "No matching PPE entries"
+msgstr "无匹配的 PPE 流表项"
+
+msgid "Packets / Bytes"
+msgstr "包数 / 流量"
+
+msgid "STALL"
+msgstr "停滞"
+
+#, javascript-format
+msgid "Showing %d / %d (Bound %d, Total %d)"
+msgstr "显示 %d / %d（已绑定 %d，总计 %d）"
+
+msgid "Unbound IPv6 candidate slot"
+msgstr "未绑定的 IPv6 候选槽位"
+
+msgid "orig"
+msgstr "原MAC"
+
+msgid "preserve original source MAC"
+msgstr "保持原始源 MAC"
+
+msgid "Grant access to Airoha SoC status (NPU + CPU + Overclock)"
+msgstr "授予 Airoha 芯片状态访问权限（NPU + CPU + 超频）"
+
+msgid "OK"
+msgstr "正常"
+
+msgid "SoC Status"
+msgstr "芯片状态"
+
+msgid "NPU Traffic Audit"
+msgstr "NPU 流量审计"
+
+msgid "This view requires the AN7581 AMP idle-core kernel and the airoha-npu-audit package."
+msgstr "此页面需要 AN7581 AMP 空闲核心内核和 airoha-npu-audit 软件包。"
+
+msgid "Wi-Fi TDMA / NPU Ring"
+msgstr "Wi-Fi TDMA / NPU 环"
+
+msgid "resolved via IPv6 neighbor table"
+msgstr "通过 IPv6 邻居表解析"
+
+msgid "WRED On"
+msgstr "WRED 已启用"
+
+msgid "WRED Off"
+msgstr "WRED 已关闭"
+
+#, javascript-format
+msgid "%d clients"
+msgstr "%d 个终端"
+
+#, javascript-format
+msgid "%d cores"
+msgstr "%d 核"
+
+#, javascript-format
+msgid "%d online clients"
+msgstr "%d 台在线终端"
+
+msgid "Access"
+msgstr "接入方式"
+
+msgid "All"
+msgstr "全部"
+
+msgid "All Healthy"
+msgstr "全部正常"
+
+msgid "Buffer %"
+msgstr "缓冲水位 (%)"
+
+msgid "CPU Path"
+msgstr "CPU 慢路径"
+
+msgid "CPU Slow Lane"
+msgstr "CPU 慢车道"
+
+msgid "CPU SoftIRQ"
+msgstr "CPU 软中断"
+
+msgid "Click any client to highlight its forwarding lane across PPE, Wi-Fi WED/NPU, or CPU."
+msgstr "点击任意终端可单独高亮其经由 PPE、Wi-Fi WED/NPU 或 CPU 的完整转发路径。"
+
+msgid "Client / IP · MAC"
+msgstr "终端 / IP · MAC"
+
+msgid "Client Flow View"
+msgstr "终端流量走向"
+
+msgid "Client Live Traffic"
+msgstr "终端实时流量"
+
+msgid "Client Traffic Path"
+msgstr "终端流量走向"
+
+msgid "Congestion / Drops"
+msgstr "拥塞 / 丢包"
+
+#, javascript-format
+msgid "Drops: %s"
+msgstr "丢包：%s"
+
+msgid "Fair"
+msgstr "一般"
+
+msgid "First packet / fallback"
+msgstr "首包建链 / 未卸载回落"
+
+msgid "Flows / Bytes"
+msgstr "流数 / 累计流量"
+
+msgid "Free"
+msgstr "空闲"
+
+msgid "Good"
+msgstr "良好"
+
+msgid "HW"
+msgstr "硬件"
+
+msgid "HW Forward"
+msgstr "硬件转发"
+
+msgid "Hardware Offload"
+msgstr "硬件卸载"
+
+msgid "Hardware counters read directly from AN7581 Frame Engine registers and sysfs 64-bit MIBs."
+msgstr "硬件计数直接来自 AN7581 帧转发引擎寄存器与 sysfs 64 位 MIB。"
+
+msgid "Idle"
+msgstr "待机"
+
+msgid "Intra-BSS"
+msgstr "同 BSS"
+
+msgid "Intra-BSS Offload"
+msgstr "同 BSS 直通"
+
+#, javascript-format
+msgid "Intra-BSS: %d"
+msgstr "同 BSS 直通：%d"
+
+msgid "LAN"
+msgstr "局域网"
+
+msgid "LAN / Intra-BSS"
+msgstr "内网 / 同 BSS 直通"
+
+msgid "Live"
+msgstr "实时"
+
+msgid "Live Down / Up"
+msgstr "实时下行 / 上行"
+
+msgid "Live Forwarding Path"
+msgstr "实时转发通路"
+
+msgid "Live Rate"
+msgstr "实时速率"
+
+msgid "Local direct switching"
+msgstr "芯片内直通 · 不经外网"
+
+msgid "NPU Device"
+msgstr "NPU 设备"
+
+msgid "No active LAN clients detected"
+msgstr "暂无活跃局域网终端"
+
+msgid "No clients"
+msgstr "无终端"
+
+msgid "No matching online clients"
+msgstr "无匹配的在线终端"
+
+msgid "Offload Path"
+msgstr "卸载通路"
+
+msgid "PPE Fast Lane"
+msgstr "PPE 硬件快车道"
+
+msgid "PPE Hardware"
+msgstr "PPE 硬件直通"
+
+msgid "Packet Rate"
+msgstr "包速率 (Kpps)"
+
+msgid "Pause"
+msgstr "暂停"
+
+msgid "Paused"
+msgstr "已暂停"
+
+#, javascript-format
+msgid "Peak: %s %s"
+msgstr "峰值：%s %s"
+
+msgid "Poor"
+msgstr "较差"
+
+msgid "Real-Time Forwarding Trend"
+msgstr "实时转发趋势"
+
+msgid "Resume"
+msgstr "继续"
+
+msgid "SoC Port View"
+msgstr "芯片端口视图"
+
+msgid "SoftIRQ"
+msgstr "软中断"
+
+msgid "Switch between end-to-end client traffic flow and hardware GDM/CDM architecture."
+msgstr "支持在端到端终端流量走向与硬件 GDM/CDM 端口架构视图之间一键切换。"
+
+msgid "Throughput"
+msgstr "吞吐 (Mbps)"
+
+msgid "Throughput / Offload"
+msgstr "总吞吐 / 卸载率"
+
+msgid "WAN / Upstream"
+msgstr "外网 / 上游"
+
+msgid "Wired"
+msgstr "有线"
+
+msgid "Filter PPE flows by MAC (IPv4 & IPv6)"
+msgstr "按 MAC 过滤该终端的全部 PPE 流（含 IPv4 与 IPv6）"
+
+msgid "Hardware Interfaces"
+msgstr "硬件接口"
+
+msgid "Hardware Ports"
+msgstr "硬件端口状态"
+
+msgid "LAN Switching"
+msgstr "内网直通"
+
+msgid "Click any client to highlight its forwarding lane across PPE or CPU."
+msgstr "点击任意终端可单独高亮其经由 PPE 或 CPU 的完整转发路径。"
+
+#, javascript-format
+msgid "%d active"
+msgstr "%d 活动"
+
+msgid "Reset"
+msgstr "恢复默认"
+
+msgid "Resetting..."
+msgstr "正在恢复..."
+
+msgid "Restore stock governor, frequency limits, and exit overclock"
+msgstr "恢复默认调频策略与频率上下限，并退出超频状态"
+
+#, javascript-format
+msgid "CPU restored to defaults (%s, %s–%s)"
+msgstr "CPU 已恢复默认设置（%s，%s–%s）"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:136
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:141
+msgid "Unsaved changes"
+msgstr "有未保存的更改"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:211
+msgid "RUNNING"
+msgstr "运行中"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:211
+msgid "STOPPED"
+msgstr "已停止"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:211
+msgid "UNAVAILABLE"
+msgstr "不可用"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:217
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:862
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1789
+msgid "TLS SNI"
+msgstr "TLS SNI"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:218
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:863
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1790
+msgid "QUIC SNI"
+msgstr "QUIC SNI"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:219
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:864
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1791
+msgid "QUIC Initial"
+msgstr "QUIC Initial"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:220
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:865
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1792
+msgid "HTTP Host"
+msgstr "HTTP 域名"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:221
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:866
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1793
+msgid "DNS"
+msgstr "DNS"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:222
+msgid "Packet sample"
+msgstr "数据包样本"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:223
+msgid "Not decoded"
+msgstr "未解码"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:237
+msgid "No matching records"
+msgstr "没有匹配记录"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:312
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1611
+msgid "Stop Auditor"
+msgstr "停止审计器"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:312
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1611
+msgid "Start Auditor"
+msgstr "启动审计器"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:317
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1599
+msgid "Live · 2s"
+msgstr "实时 · 2 秒"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:317
+msgid "Waiting for auditor"
+msgstr "等待审计器"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:343
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1678
+msgid "Real-time hardware pipeline"
+msgstr "实时硬件流水线"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:348
+msgid "GDM1–4 Hardware Ports"
+msgstr "GDM1–4 硬件口"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:349
+#, javascript-format
+msgid "Throughput: %s Mbps"
+msgstr "吞吐：%s Mbps"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:350
+msgid "Unsigned 32-bit byte delta"
+msgstr "无符号 32 位字节增量"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:354
+msgid "PPE Hardware Flow Table"
+msgstr "PPE 硬件流表"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:355
+#, javascript-format
+msgid "Bound flows: %s"
+msgstr "绑定流：%s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:356
+#, javascript-format
+msgid "IPv4 %s · IPv6 %s"
+msgstr "IPv4 %s · IPv6 %s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:363
+msgid "PCE Bypass Copy · CRSN 0x1b"
+msgstr "PCE 旁路复制 · CRSN 0x1b"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:364
+#, javascript-format
+msgid "Sampling: %s pkt/s"
+msgstr "采样：%s 包/秒"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:365
+#, javascript-format
+msgid "DPI auto-cleared: %s"
+msgstr "DPI 自动清除：%s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:367
+msgid "QDMA0/1 RX16 Exclusive Ring"
+msgstr "QDMA0/1 RX16 独占环"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:367
+msgid "0 ARM IRQ"
+msgstr "0 次 ARM 中断"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:432
+#, javascript-format
+msgid "Residual marks: %s"
+msgstr "残余标记：%s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:449
+#, javascript-format
+msgid "QDMA %s · %s/%s"
+msgstr "QDMA %s · %s/%s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:479
+msgid "Core 4 · FOE + OAF/risk engine"
+msgstr "Core 4 · FOE + OAF/风险引擎"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:481
+msgid "FOE scans/s"
+msgstr "FOE 扫描/秒"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:481
+msgid "Active clients"
+msgstr "活跃终端数"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:481
+msgid "Anomaly alerts"
+msgstr "异常告警数"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:490
+msgid "Core 5 · L7 + QUIC dual-core worker"
+msgstr "Core 5 · L7 + QUIC 双核工作线程"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:492
+msgid "RX16 packets"
+msgstr "RX16 处理包数"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:492
+msgid "Decoded L7 flows"
+msgstr "已解码 L7 流数"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:492
+msgid "Auto-clears"
+msgstr "自动清除数"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:497
+msgid "Core 4 · FOE + OAF/risk"
+msgstr "Core 4 · FOE + OAF/风险"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:499
+msgid "Active rules"
+msgstr "生效规则数"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:499
+msgid "Rule hits"
+msgstr "规则命中数"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:499
+msgid "Highest risk"
+msgstr "最高终端风险分"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:588
+msgid "Collecting the first telemetry sample…"
+msgstr "正在采集首个遥测样本…"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:642
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1700
+msgid "Real-time throughput and bypass sampling trend"
+msgstr "实时吞吐与旁路采集趋势"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:752
+msgid "−120s"
+msgstr "−120 秒"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:753
+msgid "−60s"
+msgstr "−60 秒"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:754
+msgid "Now"
+msgstr "现在"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:767
+msgid "Mbps"
+msgstr "Mbps"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:770
+msgid "Packets/s"
+msgstr "包/秒"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:777
+msgid "Flows"
+msgstr "流数"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:796
+msgid "Current"
+msgstr "当前"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:797
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:803
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:814
+#, javascript-format
+msgid "%s Mbps"
+msgstr "%s Mbps"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:802
+msgid "Peak"
+msgstr "峰值"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:812
+msgid "Hardware forwarding throughput"
+msgstr "硬件转发吞吐"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:817
+msgid "RX16 bypass sampling"
+msgstr "RX16 旁路采集"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:819
+#, javascript-format
+msgid "%s pkt/s"
+msgstr "%s 包/秒"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:822
+msgid "DPI auto-clear rate"
+msgstr "DPI 自动清除速率"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:824
+#, javascript-format
+msgid "%s /s"
+msgstr "%s 次/秒"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:826
+msgid "PPE bound flows"
+msgstr "PPE 绑定流数"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:871
+msgid "L7 protocol distribution"
+msgstr "L7 协议分布"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:911
+msgid "decoded events"
+msgstr "已解码事件"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:972
+msgid "No domains decoded yet"
+msgstr "尚未解码域名"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:987
+msgid "Filter by domain"
+msgstr "按域名筛选"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1038
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1100
+msgid "Client"
+msgstr "终端"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1039
+msgid "Domain"
+msgstr "域名"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1041
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1102
+msgid "Protocol"
+msgstr "协议"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1047
+msgid "Clear filter"
+msgstr "清除筛选"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1077
+msgid "QUIC SNI · decrypted"
+msgstr "QUIC SNI · 已解密"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1085
+msgid "Decrypted"
+msgstr "已解密"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1085
+msgid "Observed"
+msgstr "已观测"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1090
+msgid "DPI cleared"
+msgstr "已自动清除"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1090
+msgid "DPI pending"
+msgstr "DPI 待处理"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1099
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1286
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1312
+msgid "Sequence"
+msgstr "序号"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1101
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1316
+msgid "Destination"
+msgstr "目的地"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1103
+msgid "Domain / Host"
+msgstr "域名 / 主机"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1104
+msgid "Inspection state"
+msgstr "检测状态"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1120
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1165
+msgid "Risk score"
+msgstr "风险分"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1164
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1288
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1314
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1359
+msgid "Client IP"
+msgstr "终端 IP"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1166
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1223
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1291
+msgid "Active flows"
+msgstr "活跃流"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1167
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1227
+msgid "5s new"
+msgstr "5 秒新建"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1168
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1231
+msgid "Unique ports"
+msgstr "独立端口"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1169
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1235
+msgid "Unique IPs"
+msgstr "独立目标 IP"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1201
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1271
+msgid "Port scan"
+msgstr "端口扫描"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1202
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1272
+msgid "High fanout"
+msgstr "高扇出"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1204
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1273
+msgid "Connection flood"
+msgstr "连接洪泛"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1205
+msgid "Rule hit"
+msgstr "规则命中"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1215
+#, javascript-format
+msgid "Risk %s"
+msgstr "风险 %s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1266
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1367
+msgid "High"
+msgstr "高"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1266
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1366
+msgid "Medium"
+msgstr "中"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1266
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1365
+msgid "Low"
+msgstr "低"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1287
+msgid "Alert type"
+msgstr "告警类型"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1289
+msgid "Metric / threshold"
+msgstr "指标 / 阈值"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1290
+msgid "Sample target"
+msgstr "采样目标"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1313
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1871
+msgid "Severity"
+msgstr "严重性"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1315
+msgid "Matched host"
+msgstr "匹配主机"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1317
+msgid "Rule"
+msgstr "规则"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1357
+msgid "Domain suffix"
+msgstr "域名后缀"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1358
+msgid "Exact domain"
+msgstr "精确域名"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1360
+msgid "Destination port"
+msgstr "目的端口"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1391
+msgid "Delete"
+msgstr "删除"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1478
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1490
+msgid "Could not apply settings. Check the auditor service and try again."
+msgstr "无法应用设置。请检查审计服务后重试。"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1485
+msgid "Auditor settings applied"
+msgstr "审计器设置已应用"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1519
+msgid "Could not change auditor state. Please try again."
+msgstr "无法切换审计器状态，请重试。"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1542
+msgid "Rules saved and hot-reloaded"
+msgstr "规则已保存并热更新"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1543
+msgid "Rules saved"
+msgstr "规则已保存"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1549
+msgid "Could not save rules. Check each rule value and try again."
+msgstr "无法保存规则。请检查各条规则的值后重试。"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1576
+msgid "Snapshot unavailable. Retrying in 2 seconds…"
+msgstr "暂时无法获取快照，2 秒后重试…"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1592
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1904
+msgid "NPU Traffic Behavior Audit"
+msgstr "NPU 流量行为审计"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1617
+msgid "Enable Auditor"
+msgstr "启用审计器"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1626
+msgid "DPI Mode"
+msgstr "DPI 模式"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1630
+msgid "L7 ports: 53/80/443/8080/8443"
+msgstr "L7 端口：53/80/443/8080/8443"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1633
+msgid "All bound flows"
+msgstr "全部绑定流"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1639
+msgid "Port scan threshold"
+msgstr "端口扫描阈值"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1645
+msgid "Fanout threshold"
+msgstr "扇出阈值"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1651
+msgid "Flow flood threshold"
+msgstr "流洪泛阈值"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1657
+msgid "Maximum sample packets"
+msgstr "最大采样包数"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1670
+msgid "Save and apply"
+msgstr "保存并应用"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1682
+msgid "AN7581 pure-NPU dual-core telemetry; Core 6 is reserved for tunnel offload"
+msgstr "AN7581 纯 NPU 双核遥测；Core 6 专用于隧道卸载"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1688
+msgid "Animated flow indicates active processing"
+msgstr "动态连线表示正在处理"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1705
+msgid "Rolling 60 samples · approximately two minutes"
+msgstr "滚动保留 60 个样本 · 约两分钟"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1717
+msgid "L7 protocol distribution and top domains"
+msgstr "L7 协议分布与热门域名"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1722
+msgid "Select a protocol or domain to filter the live stream"
+msgstr "选择协议或域名筛选实时事件流"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1734
+msgid "Active client risk profiles"
+msgstr "终端风险画像"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1738
+msgid "Click a client card to filter events and alerts"
+msgstr "点击终端卡片筛选事件和告警"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1753
+msgid "Compact table"
+msgstr "紧凑表格"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1761
+msgid "Live L7 domain event stream"
+msgstr "实时 L7 与特征签名事件"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1765
+msgid "Search, filter, and inspect decoded traffic"
+msgstr "搜索、筛选并检查已解码流量"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1771
+msgid "Search IP or domain"
+msgstr "搜索 IP 或域名"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1788
+msgid "All protocols"
+msgstr "全部协议"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1802
+msgid "Security alerts and rule hits"
+msgstr "安全告警与规则命中"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1805
+msgid "OAF/risk rule hits (computed on Core 4)"
+msgstr "OAF/风险规则命中（由 Core 4 计算）"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1809
+msgid "Core 4 anomaly alerts"
+msgstr "Core 4 异常告警"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1817
+msgid "Hot-update monitoring rules"
+msgstr "热更新监测规则"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1821
+msgid "SHM-compatible Core 6 match counters update from the Core 4 OAF/risk engine; Core 6 remains reserved for tunnel offload"
+msgstr "兼容 SHM 的 Core 6 匹配计数由 Core 4 OAF/风险引擎更新；Core 6 仍专用于隧道卸载"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1833
+msgid "Maximum 64 rules"
+msgstr "最多 64 条规则"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1847
+msgid "Add rule"
+msgstr "添加规则"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1858
+msgid "Save and hot-reload rules"
+msgstr "保存并热更新规则"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1869
+msgid "Enabled"
+msgstr "已启用"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1872
+msgid "Value"
+msgstr "值"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1873
+msgid "Matches"
+msgstr "命中次数"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1874
+msgid "Action"
+msgstr "操作"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "DHCP"
+msgstr "DHCP"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "%s GiB"
+msgstr "%s GiB"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "%s MiB"
+msgstr "%s MiB"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "%s KiB"
+msgstr "%s KiB"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "%s B"
+msgstr "%s 字节"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Regular web / Other"
+msgstr "常规网页 / 其他"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Signature"
+msgstr "特征签名"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Refresh paused"
+msgstr "刷新已暂停"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "OAF classified events"
+msgstr "OAF 已分类事件"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Events"
+msgstr "事件"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "%s hits · %s devices"
+msgstr "%s 次 · %s 设备"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "OAF category distribution"
+msgstr "OAF 应用分类占比"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Category"
+msgstr "分类"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Event hits"
+msgstr "命中事件数"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Estimated traffic"
+msgstr "流量估算"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Share"
+msgstr "占比"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Application"
+msgstr "应用名称"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Application ID"
+msgstr "应用 ID"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "No client flows yet"
+msgstr "暂无终端行为流向"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Client to application Sankey"
+msgstr "终端 ↔ 应用/分类 行为流向桑基图"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "LAN client"
+msgstr "局域网终端"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Application / Category"
+msgstr "应用 / 分类"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "%s hits"
+msgstr "%s 次命中"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Stacked event timeline"
+msgstr "行为事件堆叠时间轴"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "−%s s"
+msgstr "−%s 秒"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "All categories"
+msgstr "全部分类"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Time / Sequence"
+msgstr "时间 / 序号"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Domain / Address"
+msgstr "目标域名 / 地址"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Detection engine"
+msgstr "识别引擎"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "DPI state"
+msgstr "DPI 状态"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Time"
+msgstr "时间"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "DHCP hostname"
+msgstr "DHCP 主机名"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Top application"
+msgstr "最活跃应用"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Visual overview"
+msgstr "可视化总览"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Apps and categories"
+msgstr "应用与分类排行"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Audit stream"
+msgstr "行为审计日志"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Client profiles"
+msgstr "终端行为画像"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Rule import and management"
+msgstr "规则库导入与管理"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Audit views"
+msgstr "审计视图"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "%s categories · %s apps · %s rules"
+msgstr "%s 分类 · %s 应用 · %s 规则"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "RX %s · %s packets"
+msgstr "接收 %s · %s 包"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "TX %s · %s packets"
+msgstr "发送 %s · %s 包"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "0% ARM DPI"
+msgstr "0% ARM DPI"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Core %s"
+msgstr "核心 %s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "%s captured events"
+msgstr "已捕获 %s 条事件"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "%s clients · %s domains"
+msgstr "%s 终端 · %s 域名"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Loaded"
+msgstr "已加载"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Not imported"
+msgstr "未导入"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "No external rules active"
+msgstr "暂无有效的外部规则"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Hardware and audit summary"
+msgstr "硬件与审计摘要"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Hardware throughput and packets"
+msgstr "硬件总吞吐与包量"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "PPE flows and core status"
+msgstr "PPE 流表与三核状态"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Captured behavior events"
+msgstr "行为事件与域名识别"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Active external OAF rules"
+msgstr "外部 OAF 规则库状态"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Resume refresh"
+msgstr "恢复刷新"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Pause refresh"
+msgstr "暂停刷新"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Snapshot unavailable"
+msgstr "暂时无法获取快照"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Invalid oaf.db"
+msgstr "oaf.db 无效"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Invalid custom_oaf.cfg"
+msgstr "custom_oaf.cfg 无效"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "custom_oaf.cfg is missing"
+msgstr "未找到 custom_oaf.cfg"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "OAF file is too large"
+msgstr "OAF 文件超过大小限制"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Could not hot-reload OAF rules"
+msgstr "无法热重载 OAF 规则"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Audit configuration is busy. Try again."
+msgstr "审计配置正在更新，请重试。"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "OAF operation failed"
+msgstr "OAF 操作失败"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "OAF transfer changed. Try again."
+msgstr "OAF 传输期间文件发生变化，请重试。"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Transferred %s / %s"
+msgstr "已传输 %s / %s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "OAF file does not exist"
+msgstr "OAF 文件不存在"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Working…"
+msgstr "处理中…"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Complete"
+msgstr "操作完成"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Discard unsaved custom rule edits?"
+msgstr "放弃尚未保存的自定义规则修改？"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Custom rules must use UTF-8"
+msgstr "自定义规则必须使用 UTF-8 编码"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Loaded: %s · %s"
+msgstr "已加载：%s · %s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "On disk: %s"
+msgstr "已存储：%s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Active generation: %s"
+msgstr "当前生效代次：%s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Loaded: %s"
+msgstr "已加载：%s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Select %s file"
+msgstr "选择 %s 文件"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Upload and hot-load %s"
+msgstr "上传并热加载 %s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Select a file first"
+msgstr "请先选择文件"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Clear %s"
+msgstr "清空 %s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Remove %s and hot-reload the remaining rules?"
+msgstr "清空 %s 并热重载剩余规则？"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Compile oaf.db from custom rules"
+msgstr "从自定义规则编译 oaf.db"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Download oaf.db"
+msgstr "下载 oaf.db"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "UTF-8 rule editor"
+msgstr "UTF-8 规则编辑器"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Load current rules"
+msgstr "加载当前规则"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Save and hot-reload to NPU"
+msgstr "保存并热重载到 NPU"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "External compiled rules (oaf.db)"
+msgstr "外部编译规则库（oaf.db）"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Custom text rules (custom_oaf.cfg)"
+msgstr "自定义文本规则（custom_oaf.cfg）"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Refresh now"
+msgstr "立即刷新"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Export CSV"
+msgstr "导出 CSV"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Auditor controls"
+msgstr "审计控制与阈值"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "No OAF rules imported · Open rule center"
+msgstr "未导入 OAF 规则 · 前往规则库管理"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Top domains"
+msgstr "高频访问域名排行"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Latest audit events"
+msgstr "最新行为事件"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Open audit stream"
+msgstr "打开行为审计日志"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Category breakdown"
+msgstr "应用分类明细"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Top identified apps"
+msgstr "已识别应用排行"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Search client, domain or app"
+msgstr "搜索终端、域名或应用"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Client details"
+msgstr "终端明细"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Firmware ships with no built-in rules. Import an external database or custom rules as needed."
+msgstr "固件默认不内置任何规则，请按需导入外部规则库或自定义规则。"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Core 4 + Core 5 dual-core high-risk watchlist"
+msgstr "Core 4 + Core 5 双核高危监测规则"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "All clients"
+msgstr "全部终端"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "%s identified apps · %s categories"
+msgstr "已识别 %s 应用 · %s 分类"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:310
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:341
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:2998
+msgid "QUIC"
+msgstr "QUIC"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:340
+msgid "TLS"
+msgstr "TLS"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:342
+msgid "HTTP"
+msgstr "HTTP"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:449
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:2770
+msgid "2s"
+msgstr "2 秒"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:490
+#, javascript-format
+msgid "%s bound · v4 %s / v6 %s"
+msgstr "%s 绑定 · v4 %s / v6 %s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:500
+#, javascript-format
+msgid "Residual: %s"
+msgstr "残余 %s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:509
+msgid "0 IRQ"
+msgstr "0 IRQ"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:550
+#, javascript-format
+msgid "%s scans/s"
+msgstr "%s 扫/秒"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:551
+#, javascript-format
+msgid "%s clients"
+msgstr "%s 终端"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:552
+#, javascript-format
+msgid "%s alerts"
+msgstr "%s 告警"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:559
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:2317
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:2318
+#, javascript-format
+msgid "%s packets"
+msgstr "%s 包"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:560
+#, javascript-format
+msgid "%s L7"
+msgstr "%s L7"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:561
+#, javascript-format
+msgid "%s clears"
+msgstr "%s 清除"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:565
+msgid "Core 6 SHM telemetry · OAF/risk on Core 4"
+msgstr "Core 6 SHM 遥测 · OAF/风险计算于 Core 4"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:568
+#, javascript-format
+msgid "%s classified"
+msgstr "%s 已分类"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:569
+#, javascript-format
+msgid "%s rule hits"
+msgstr "%s 规则命中"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1110
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:2350
+#, javascript-format
+msgid "%s events"
+msgstr "%s 条事件"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1111
+#, javascript-format
+msgid "%s flows"
+msgstr "%s 条流"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1211
+msgid "No recent events"
+msgstr "暂无近期事件"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:1600
+msgid "LAN client (DHCP)"
+msgstr "局域网终端 (DHCP)"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:2311
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:2316
+#, javascript-format
+msgid "RX %s · TX %s"
+msgstr "接收 %s · 发送 %s"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:2322
+#, javascript-format
+msgid "%s bound flows"
+msgstr "%s 条绑定流"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:2360
+#, javascript-format
+msgid "%s apps / %s categories"
+msgstr "%s 应用 / %s 分类"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:2364
+#, javascript-format
+msgid "%s apps"
+msgstr "%s 应用"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:2369
+#, javascript-format
+msgid "%s categories · %s rules"
+msgstr "%s 分类 · %s 规则"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:2386
+msgid "Behavior detection"
+msgstr "行为事件识别"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:2387
+msgid "External OAF rule library"
+msgstr "外部 OAF 规则库"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:2742
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:2886
+msgid "Traffic composition"
+msgstr "流量构成分析"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:2745
+msgid "Application categories"
+msgstr "应用分类"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:2746
+msgid "L7 protocols"
+msgstr "L7 协议"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:2912
+msgid "Client → application behavior"
+msgstr "终端 → 应用行为分布"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:2916
+msgid "Click a device or app to filter logs"
+msgstr "点击设备或应用筛选日志"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:2931
+msgid "Event timeline and top domains"
+msgstr "事件时间轴与高频访问域名"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:2944
+msgid "Top 6 domains"
+msgstr "高频访问域名 TOP 6"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:2950
+msgid "Latest activity"
+msgstr "最新行为动态"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js:2952
+msgid "View all logs"
+msgstr "查看全部日志"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Core 5 · L7 worker"
+msgstr "Core 5 · L7 工作线程"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Core 6 · reserved for tunnel offload; audit telemetry is SHM-backed"
+msgstr "Core 6 · 专用于隧道卸载；审计遥测来自 SHM"

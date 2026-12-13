@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Contract tests for the two-core NPU audit port."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[4]
+AUDIT_ROOT = Path(__file__).resolve().parents[2]
+PATCH_ROOT = AUDIT_ROOT / "patches/airoha"
+FIRMWARE_ROOT = AUDIT_ROOT / "npu-fw/audit"
+PACKAGE_ROOT = AUDIT_ROOT / "airoha-npu-audit"
+LUCI_ROOT = AUDIT_ROOT / "luci-app-airoha-npu-overlay"
+
+
+def read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def validate_hunks(path: Path) -> None:
+    """Require explicit hunk ranges and verify both sides of every hunk."""
+    lines = read(path).splitlines()
+    hunks = 0
+    index = 0
+    while index < len(lines):
+        match = re.match(r"^@@ -(\d+),(\d+) \+(\d+),(\d+) @@", lines[index])
+        if not match:
+            index += 1
+            continue
+        hunks += 1
+        old_expected, new_expected = map(int, match.groups()[1::2])
+        old_count = new_count = 0
+        index += 1
+        while index < len(lines) and not lines[index].startswith("@@ "):
+            line = lines[index]
+            if line.startswith("+") and not line.startswith("+++"):
+                new_count += 1
+            elif line.startswith("-") and not line.startswith("---"):
+                old_count += 1
+            elif line.startswith(" "):
+                old_count += 1
+                new_count += 1
+            elif line.startswith("\\"):
+                pass
+            elif line.startswith("diff --git ") or line.startswith("From:") or line.startswith("---"):
+                break
+            index += 1
+            continue
+        assert old_count == old_expected, (
+            f"{path.name}: hunk {hunks} old count {old_count} != {old_expected}"
+        )
+        assert new_count == new_expected, (
+            f"{path.name}: hunk {hunks} new count {new_count} != {new_expected}"
+        )
+    assert hunks, f"{path.name}: no unified diff hunks"
+
+
+class KernelPatchContractTest(unittest.TestCase):
+    def test_rx16_slice_is_bounded_below_core6_tunnel_payload(self) -> None:
+        patch = PATCH_ROOT / "999-03-net-airoha-npu-exclusive-rx16.patch"
+        text = read(patch)
+        self.assertIn("AIROHA_NPU_AUDIT_RX16_SIZE\t0xd0000", text)
+        self.assertIn("0x84700000", text)
+        self.assertIn("Core 6", text)
+        self.assertIn("64 KiB", text)
+        self.assertLess(0xD0000, 0x700000 - 0x620000)
+        self.assertEqual(0x620000 + 0xD0000, 0x6F0000)
+        self.assertEqual(0x700000 - (0x620000 + 0xD0000), 0x10000)
+        self.assertNotIn("AIROHA_NPU_AUDIT_RX16_SIZE\tSZ_1M", text)
+        validate_hunks(patch)
+
+    def test_dpi_patch_reconciles_lock_flow_type_and_hunk_counts(self) -> None:
+        patch = PATCH_ROOT / "999-04-net-airoha-ppe-audit-dpi-mark.patch"
+        text = read(patch)
+        for marker in (
+            "airoha_ppe_foe_get_entry_locked",
+            "airoha_ppe_foe_commit_sram_entry",
+            "AIROHA_FOE_DPI",
+            "FLOW_TYPE_L4_POLICY",
+            "struct airoha_npu_sram_lock",
+            "airoha_ppe_should_mark_dpi",
+        ):
+            self.assertIn(marker, text)
+        validate_hunks(patch)
+
+
+class FirmwareAndCliContractTest(unittest.TestCase):
+    def test_core4_owns_merged_core6_engine_and_core6_is_refused(self) -> None:
+        source = read(FIRMWARE_ROOT / "npu_audit.c")
+        self.assertRegex(source, r"struct c6_ctx\s*\{")
+        self.assertIn("c6_init(", source)
+        self.assertIn("c6_step(", source)
+        self.assertIn("c6_stop(", source)
+        run_core4 = source[
+            source.index("static uint32_t run_core4"):
+            source.index("/* ---------- Core 4 merged engine")
+        ]
+        self.assertIn("c6_init(&c6)", run_core4)
+        self.assertIn("c6_step(&c6", run_core4)
+        self.assertIn("c6_stop(&c6)", run_core4)
+        self.assertIn("batch < 16U", source)
+        self.assertIn("NPU_AUDIT_MAX_RULES", source)
+        self.assertIn("(uint32_t)(now_ms - c6->last_decay_ms) >= 1000U", source)
+        self.assertRegex(source, r"hart_id\s*==\s*6U[\s\S]{0,100}0xdead0006U")
+        self.assertNotRegex(source, r"hart_id\s*==\s*6U[\s\S]{0,100}run_core6")
+        self.assertNotIn("static uint32_t run_core6(", source)
+        self.assertIn("ASSERT(SIZEOF(.rodata) == 0", read(FIRMWARE_ROOT / "npu_audit.ld"))
+        self.assertIn("ASSERT(SIZEOF(.data) == 0", read(FIRMWARE_ROOT / "npu_audit.ld"))
+        self.assertIn("ASSERT(SIZEOF(.bss) == 0", read(FIRMWARE_ROOT / "npu_audit.ld"))
+
+    def test_build_script_uses_clang_first_and_checks_sections(self) -> None:
+        build = read(FIRMWARE_ROOT / "npu_audit_build.sh")
+        self.assertIn("--target=riscv32", build)
+        self.assertIn("-march=rv32imc_zicsr_zifencei", build)
+        self.assertIn("-mabi=ilp32", build)
+        self.assertIn("ld.lld", build)
+        self.assertIn("llvm-objcopy", build)
+        self.assertIn("riscv64", build)
+        self.assertIn("32768", build)
+        self.assertIn(".rodata", build)
+        self.assertIn(".data", build)
+        self.assertIn(".bss", build)
+
+    def test_cli_never_controls_core6(self) -> None:
+        source = read(PACKAGE_ROOT / "src/airoha-npu-audit.c")
+        self.assertNotRegex(source, r"run\s+6(?:\\n|'|\"|\s)")
+        self.assertNotRegex(source, r"stop\s+6(?:\\n|'|\"|\s)")
+        self.assertRegex(source, r"run\s+5\s+[^;\n]+")
+        self.assertRegex(source, r"run\s+4\s+[^;\n]+")
+        self.assertIn('snprintf(command, sizeof(command), "stop %d\\n", core)', source)
+        self.assertIn("for (int core = 5; core >= 4; core--)", source)
+        self.assertIn("engine_mode", source)
+        self.assertIn("dual-core-4-5", source)
+        self.assertIn("/lib/firmware/airoha/npu_audit.bin", source)
+
+    def test_makefile_installs_firmware_at_cli_path(self) -> None:
+        makefile = read(PACKAGE_ROOT / "Makefile")
+        self.assertIn("files/npu_audit.bin", makefile)
+        self.assertIn("$(1)/lib/firmware/airoha", makefile)
+
+
+class LuCIAndBuildContractTest(unittest.TestCase):
+    def test_luci_menu_preserves_policy_and_adds_audit(self) -> None:
+        menu_path = LUCI_ROOT / "root/usr/share/luci/menu.d/luci-app-airoha-npu.json"
+        menu = json.loads(read(menu_path))
+        self.assertIn("admin/status/npu", menu)
+        self.assertIn("admin/status/npu_audit", menu)
+        self.assertIn("admin/network/npu_policy", menu)
+        self.assertEqual(menu["admin/network/npu_policy"]["title"], "PPE 策略")
+        for page in ("address-lists", "mangle-rules", "policy-routes"):
+            self.assertIn(f"admin/network/npu_policy/{page}", menu)
+
+    def test_acl_preserves_policy_and_adds_audit_methods(self) -> None:
+        acl_path = LUCI_ROOT / "root/usr/share/rpcd/acl.d/luci-app-airoha-npu.json"
+        acl = json.loads(read(acl_path))["luci-app-airoha-npu"]
+        self.assertIn("luci.npu_policy", acl["read"]["ubus"])
+        self.assertIn("npu_policy", acl["read"]["uci"])
+        methods = acl["read"]["ubus"]["luci.airoha_npu"]
+        self.assertIn("getAuditSnapshot", methods)
+        self.assertIn("readOafFile", methods)
+        write_methods = acl["write"]["ubus"]["luci.airoha_npu"]
+        for method in ("setAuditConfig", "setAuditRules", "uploadOafFile", "compileOafDb", "clearOafRules"):
+            self.assertIn(method, write_methods)
+        self.assertNotIn("setQdmaPool", write_methods)
+
+    def test_acl_grants_every_method_published_by_rpcd(self) -> None:
+        acl_path = LUCI_ROOT / "root/usr/share/rpcd/acl.d/luci-app-airoha-npu.json"
+        rpcd = read(LUCI_ROOT / "root/usr/libexec/rpcd/luci.airoha_npu")
+        listing = re.search(r"^\t\techo '(\{\"getStatus\".*\})'$", rpcd, re.M)
+        self.assertIsNotNone(listing)
+        published = json.loads(listing.group(1))
+        acl = json.loads(read(acl_path))["luci-app-airoha-npu"]
+        readable = set(acl["read"]["ubus"]["luci.airoha_npu"])
+        writable = set(acl["write"]["ubus"]["luci.airoha_npu"])
+        for method in published:
+            if method.startswith(("get", "read")):
+                self.assertIn(method, readable, method)
+            else:
+                self.assertIn(method, writable, method)
+
+    def test_no_cma_qdma_files_and_audit_view_is_dual_core(self) -> None:
+        self.assertFalse(list(LUCI_ROOT.rglob("*airoha-qdma*")))
+        self.assertFalse(list(LUCI_ROOT.rglob("*qdma*")))
+        audit = read(LUCI_ROOT / "htdocs/luci-static/resources/view/airoha_npu/audit.js")
+        self.assertIn("Core 4 + Core 5", audit)
+        self.assertIn("Core 6", audit)
+        self.assertIn("tunnel offload", audit.lower())
+        self.assertNotIn("Core 4/5/6", audit)
+
+    def test_build_integration_paths_and_assertions(self) -> None:
+        config = read(AUDIT_ROOT / "config-patches/hg5585f-ct.config")
+        build = read(AUDIT_ROOT / "apply-customizations.sh")
+        self.assertIn("CONFIG_PACKAGE_airoha-npu-audit=y", config)
+        for needle in (
+            "999-03-net-airoha-npu-exclusive-rx16.patch",
+            "999-04-net-airoha-ppe-audit-dpi-mark.patch",
+            "airoha-npu-audit",
+            "npu_audit_build.sh",
+            "npu_audit.bin",
+            "+airoha-npu-audit",
+            "npu_luci_release=$((npu_luci_base_release + 3))",
+        ):
+            self.assertIn(needle, build)
+        self.assertIn('"path": "airoha_npu/audit"', build)
+        self.assertIn("getAuditSnapshot", build)
+
+
+if __name__ == "__main__":
+    unittest.main()

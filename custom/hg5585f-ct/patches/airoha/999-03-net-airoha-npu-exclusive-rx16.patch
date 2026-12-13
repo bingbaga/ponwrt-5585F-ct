@@ -1,0 +1,218 @@
+From: Enceka <enceka@yeah.net>
+Subject: [PATCH] net: airoha: reserve an exclusive bounded RX16 audit slice
+
+The audit RX16 ring lives at NPU DRAM +0x620000. Limit it to 0xd0000
+bytes (0x84620000..0x846effff), stopping before the Core 6 tunnel_payload
+slice at 0x84700000 and preserving a 64 KiB guard gap. Reuse the tunnel
+ring memory-region lookup so the two features share one DT mapping path.
+
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
+index 4ae0bbb..4d6dd36 100644
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -27,6 +27,11 @@
+ 
+ static const struct net_device_ops airoha_netdev_ops;
+ 
++static bool npu_audit_rx16 = true;
++module_param(npu_audit_rx16, bool, 0444);
++MODULE_PARM_DESC(npu_audit_rx16,
++		 "Reserve QDMA0/QDMA1 RX16 in NPU DRAM for exclusive NPU polling");
++
+ static bool npu_tunnel_rings = true;
+ module_param(npu_tunnel_rings, bool, 0444);
+ MODULE_PARM_DESC(npu_tunnel_rings,
+@@ -1340,7 +1345,7 @@ static bool airoha_qdma_get_npu_binary_phys(struct airoha_eth *eth,
+ 	struct device_node *npu_np, *mem_np;
+ 	struct resource res;
+ 
+-	if (!npu_tunnel_rings || !airoha_is_7581(eth))
++	if (!airoha_is_7581(eth))
+ 		return false;
+ 
+ 	npu_np = of_parse_phandle(eth->dev->of_node, "airoha,npu", 0);
+@@ -1379,7 +1384,8 @@ static bool airoha_qdma_init_npu_tunnel_rx17(struct airoha_qdma *qdma)
+ 	struct airoha_qdma_desc __iomem *desc;
+ 	int thr, j;
+ 
+-	if (id != 0 || !airoha_qdma_get_npu_binary_phys(eth, &npu_base))
++	if (id != 0 || !npu_tunnel_rings ||
++	    !airoha_qdma_get_npu_binary_phys(eth, &npu_base))
+ 		return false;
+ 
+ 	desc_phys = npu_base + AIROHA_NPU_TUNNEL_RX17_DESC_OFF;
+@@ -1491,6 +1497,98 @@ static bool airoha_qdma_init_npu_tunnel_tx31(struct airoha_qdma *qdma)
+ 	return true;
+ }
+ 
++static bool airoha_qdma_get_npu_rx16_layout(struct airoha_eth *eth, int qdma_id,
++					    phys_addr_t *desc_phys,
++					    phys_addr_t *buf_phys, int *ndesc)
++{
++	phys_addr_t npu_base, base;
++
++	if (!npu_audit_rx16 ||
++	    !airoha_qdma_get_npu_binary_phys(eth, &npu_base))
++		return false;
++
++	base = npu_base + AIROHA_NPU_AUDIT_RX16_OFFSET;
++	if (qdma_id == 0) {
++		*desc_phys = base;
++		*buf_phys = base + 0x8000;
++		*ndesc = 256;
++	} else if (qdma_id == 1) {
++		*desc_phys = base + 0x88000;
++		*buf_phys = base + 0x90000;
++		*ndesc = 128;
++	} else {
++		return false;
++	}
++
++	return true;
++}
++
++static bool airoha_qdma_init_npu_rx16(struct airoha_qdma *qdma)
++{
++	struct airoha_eth *eth = qdma->eth;
++	int id = qdma - &eth->qdma[0];
++	int qid = AIROHA_NPU_AUDIT_RX_RING;
++	phys_addr_t desc_phys, buf_phys;
++	struct airoha_qdma_desc __iomem *desc;
++	int ndesc, thr, j;
++
++	if (!airoha_qdma_get_npu_rx16_layout(eth, id, &desc_phys, &buf_phys,
++					     &ndesc))
++		return false;
++
++	desc = ioremap(desc_phys, ndesc * sizeof(*desc));
++	if (!desc) {
++		dev_warn(eth->dev,
++			 "failed to map NPU RX16 ring for QDMA%d, falling back\n",
++			 id);
++		return false;
++	}
++
++	for (j = 0; j < ndesc; j++) {
++		writel(0, &desc[j].tcp_ts_reply);
++		if (j < ndesc - 1) {
++			writel(FIELD_PREP(QDMA_DESC_LEN_MASK,
++					  AIROHA_NPU_AUDIT_RX_BUF_SIZE),
++			       &desc[j].ctrl);
++			writel(lower_32_bits(buf_phys +
++					     (phys_addr_t)j *
++					     AIROHA_NPU_AUDIT_RX_BUF_SIZE),
++			       &desc[j].addr);
++			writel(FIELD_PREP(QDMA_DESC_NEXT_ID_MASK, j + 1),
++			       &desc[j].data);
++		} else {
++			writel(0, &desc[j].ctrl);
++			writel(0, &desc[j].addr);
++			writel(0, &desc[j].data);
++		}
++		writel(0, &desc[j].msg0);
++		writel(0, &desc[j].msg1);
++		writel(0, &desc[j].msg2);
++		writel(0, &desc[j].msg3);
++	}
++	dma_wmb();
++	iounmap(desc);
++
++	airoha_qdma_wr(qdma, REG_RX_RING_BASE(qid), lower_32_bits(desc_phys));
++	airoha_qdma_rmw(qdma, REG_RX_RING_SIZE(qid), RX_RING_SIZE_MASK,
++			FIELD_PREP(RX_RING_SIZE_MASK, ndesc));
++	thr = clamp(ndesc >> 3, 1, 32);
++	airoha_qdma_rmw(qdma, REG_RX_RING_SIZE(qid), RX_RING_THR_MASK,
++			FIELD_PREP(RX_RING_THR_MASK, thr));
++	airoha_qdma_rmw(qdma, REG_RX_DMA_IDX(qid), RX_RING_DMA_IDX_MASK,
++			FIELD_PREP(RX_RING_DMA_IDX_MASK, 0));
++	airoha_qdma_set(qdma, REG_RX_SCATTER_CFG(qid), RX_RING_SG_EN_MASK);
++	airoha_qdma_rmw(qdma, REG_RX_CPU_IDX(qid), RX_RING_CPU_IDX_MASK,
++			FIELD_PREP(RX_RING_CPU_IDX_MASK, ndesc - 1));
++	airoha_qdma_clear(qdma, REG_RX_DELAY_INT_IDX(qid), RX_DELAY_INT_MASK);
++
++	qdma->npu_rx16_owned = true;
++	dev_info(eth->dev,
++		 "QDMA%d RX16 reserved for NPU audit (desc=%pa buf=%pa ndesc=%d)\n",
++		 id, &desc_phys, &buf_phys, ndesc);
++	return true;
++}
++
+ static int airoha_qdma_init_rx(struct airoha_qdma *qdma)
+ {
+ 	int i;
+@@ -1503,6 +1601,10 @@ static int airoha_qdma_init_rx(struct airoha_qdma *qdma)
+ 			continue;
+ 		}
+ 
++		if (i == AIROHA_NPU_AUDIT_RX_RING &&
++		    airoha_qdma_init_npu_rx16(qdma))
++			continue;
++
+ 		if (i == AIROHA_NPU_TUNNEL_RX_RING &&
+ 		    airoha_qdma_init_npu_tunnel_rx17(qdma))
+ 			continue;
+@@ -2182,6 +2284,16 @@ static int airoha_qdma_hw_init(struct airoha_qdma *qdma)
+ 				  RX_DELAY_INT_MASK);
+ 	}
+ 
++	if (qdma->npu_rx16_owned) {
++		airoha_qdma_rmw(qdma,
++				REG_RX_CPU_IDX(AIROHA_NPU_AUDIT_RX_RING),
++				RX_RING_CPU_IDX_MASK, 0);
++		airoha_qdma_rmw(qdma,
++				REG_RX_DMA_IDX(AIROHA_NPU_AUDIT_RX_RING),
++				RX_RING_DMA_IDX_MASK, 0);
++		qdma->npu_rx16_owned = false;
++	}
++
+ 	if (qdma->npu_tunnel_rx17_owned) {
+ 		for (i = 0; i < ARRAY_SIZE(qdma->irq_banks); i++) {
+ 			airoha_qdma_irq_disable(&qdma->irq_banks[i],
+@@ -2197,6 +2309,21 @@ static int airoha_qdma_hw_init(struct airoha_qdma *qdma)
+ 				  RX_DELAY_INT_MASK);
+ 	}
+ 
++	if (qdma->npu_rx16_owned) {
++		for (i = 0; i < ARRAY_SIZE(qdma->irq_banks); i++) {
++			airoha_qdma_irq_disable(&qdma->irq_banks[i],
++						QDMA_INT_REG_IDX2,
++						RX16_DONE_INT_MASK |
++						RX16_NO_CPU_DSCP_INT_MASK);
++			airoha_qdma_irq_disable(&qdma->irq_banks[i],
++						QDMA_INT_REG_IDX3,
++						RX16_COHERENT_INT_MASK);
++		}
++		airoha_qdma_clear(qdma,
++				  REG_RX_DELAY_INT_IDX(AIROHA_NPU_AUDIT_RX_RING),
++				  RX_DELAY_INT_MASK);
++	}
++
+ 	airoha_qdma_set(qdma, REG_TXQ_CNGST_CFG,
+ 			TXQ_CNGST_DROP_EN | TXQ_CNGST_DEI_DROP_EN);
+ 	airoha_qdma_init_qos_stats(qdma);
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
+index 5a9a100..357b3e3 100644
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -30,6 +30,13 @@
+ #define AIROHA_NUM_QOS_QUEUES		8
+ #define AIROHA_NUM_TX_RING		32
+ #define AIROHA_NUM_RX_RING		32
++#define AIROHA_NPU_AUDIT_RX_RING	16
++#define AIROHA_NPU_AUDIT_RX_BUF_SIZE	2048
++#define AIROHA_NPU_AUDIT_RX16_OFFSET	0x620000
++/* 0x84620000..0x846effff; 0x84700000 begins Core 6 tunnel_payload,
++ * leaving a 64 KiB guard gap before that independently owned slice.
++ */
++#define AIROHA_NPU_AUDIT_RX16_SIZE	0xd0000
+ #define AIROHA_NPU_TUNNEL_RX_RING	17
+ #define AIROHA_NPU_TUNNEL_TX_RING	31
+ #define AIROHA_NPU_TUNNEL_NDESC		256
+@@ -635,6 +642,7 @@ struct airoha_qdma {
+ 
+ 	struct airoha_queue q_tx[AIROHA_NUM_TX_RING];
+ 	struct airoha_queue q_rx[AIROHA_NUM_RX_RING];
++	bool npu_rx16_owned;
+ 	bool npu_tunnel_rx17_owned;
+ 	bool npu_tunnel_tx31_owned;
+ 

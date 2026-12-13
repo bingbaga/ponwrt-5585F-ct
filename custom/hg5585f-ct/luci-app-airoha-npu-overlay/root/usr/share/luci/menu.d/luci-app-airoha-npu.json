@@ -10,6 +10,17 @@
 			"acl": [ "luci-app-airoha-npu" ]
 		}
 	},
+	"admin/status/npu_audit": {
+		"title": "NPU Traffic Audit",
+		"order": 16,
+		"action": {
+			"type": "view",
+			"path": "airoha_npu/audit"
+		},
+		"depends": {
+			"acl": [ "luci-app-airoha-npu" ]
+		}
+	},
 	"admin/network/npu_policy": {
 		"title": "PPE 策略",
 		"order": 55,

@@ -17,10 +17,18 @@ NPU_PPE_POLICY_PROBE_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-01-net-airoha-ppe
 NPU_PPE_POLICY_PROBE_PATCH_DST=target/linux/airoha/patches-6.18/999-01-net-airoha-ppe-policy-probe.patch
 NPU_PPE_POLICY_FLOW_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-02-net-airoha-ppe-policy-flow.patch"
 NPU_PPE_POLICY_FLOW_PATCH_DST=target/linux/airoha/patches-6.18/999-02-net-airoha-ppe-policy-flow.patch
+NPU_AUDIT_RX16_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-03-net-airoha-npu-exclusive-rx16.patch"
+NPU_AUDIT_RX16_PATCH_DST=target/linux/airoha/patches-6.18/999-03-net-airoha-npu-exclusive-rx16.patch
+NPU_PPE_AUDIT_DPI_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-04-net-airoha-ppe-audit-dpi-mark.patch"
+NPU_PPE_AUDIT_DPI_PATCH_DST=target/linux/airoha/patches-6.18/999-04-net-airoha-ppe-audit-dpi-mark.patch
 NPU_PPE_POLICY_DSA_SRC="$SCRIPT_DIR/npu-policy/airoha_policy_dsa.h"
 NPU_PPE_POLICY_DSA_DST=target/linux/airoha/files-6.18/drivers/net/ethernet/airoha/airoha_policy_dsa.h
 NPU_POLICY_PACKAGE_SRC="$SCRIPT_DIR/npu-policy"
 NPU_POLICY_PACKAGE_DST=package/npu-policy
+NPU_AUDIT_PACKAGE_SRC="$SCRIPT_DIR/airoha-npu-audit"
+NPU_AUDIT_PACKAGE_DST=package/network/utils/airoha-npu-audit
+NPU_AUDIT_FW_SRC="$SCRIPT_DIR/npu-fw/audit"
+NPU_AUDIT_BUILD="$NPU_AUDIT_FW_SRC/npu_audit_build.sh"
 NPU_LUCI_OVERLAY="$SCRIPT_DIR/luci-app-airoha-npu-overlay"
 NPU_AUX_FW_GEN="$SCRIPT_DIR/npu-fw/gen_amp_tunnel_poc.py"
 NPU_AUX_FW_SRC="$SCRIPT_DIR/npu-fw/tunnel_poc_rv32.bin"
@@ -134,13 +142,13 @@ rm -rf package/luci-app-airoha-npu
 mkdir -p package/luci-app-airoha-npu
 cp -a "$npu_clone"/. package/luci-app-airoha-npu/
 cp -a "$NPU_LUCI_OVERLAY"/. package/luci-app-airoha-npu/
-sed -i '/^LUCI_DEPENDS:=/s/$/ +npu-policy/' package/luci-app-airoha-npu/Makefile
+sed -i '/^LUCI_DEPENDS:=/s/$/ +npu-policy +airoha-npu-audit/' package/luci-app-airoha-npu/Makefile
 sed -i 's/^PKG_VERSION:=.*/PKG_VERSION:=1.5.6/' package/luci-app-airoha-npu/Makefile
 npu_luci_base_release=$(sed -n 's/^PKG_RELEASE:=//p' package/luci-app-airoha-npu/Makefile)
 case "$npu_luci_base_release" in
     ''|*[!0-9]*) die "invalid luci-app-airoha-npu PKG_RELEASE: $npu_luci_base_release" ;;
 esac
-npu_luci_release=$((npu_luci_base_release + 2))
+npu_luci_release=$((npu_luci_base_release + 3))
 sed -i "s/^PKG_RELEASE:=.*/PKG_RELEASE:=$npu_luci_release/" package/luci-app-airoha-npu/Makefile
 rm -rf -- "$npu_clone"
 printf "%s\n" "$NPU_COMMIT" > package/luci-app-airoha-npu/.hg5585f-source-commit
@@ -365,6 +373,8 @@ log "patched worktree AN7581 PPE default bind_rate to 0x00050005"
 [ -f "$NPU_TUNNEL_CTRL_PATCH_SRC" ] || die "missing $NPU_TUNNEL_CTRL_PATCH_SRC"
 [ -f "$NPU_PPE_POLICY_PROBE_PATCH_SRC" ] || die "missing $NPU_PPE_POLICY_PROBE_PATCH_SRC"
 [ -f "$NPU_PPE_POLICY_FLOW_PATCH_SRC" ] || die "missing $NPU_PPE_POLICY_FLOW_PATCH_SRC"
+[ -f "$NPU_AUDIT_RX16_PATCH_SRC" ] || die "missing $NPU_AUDIT_RX16_PATCH_SRC"
+[ -f "$NPU_PPE_AUDIT_DPI_PATCH_SRC" ] || die "missing $NPU_PPE_AUDIT_DPI_PATCH_SRC"
 [ -f "$NPU_PPE_POLICY_DSA_SRC" ] || die "missing $NPU_PPE_POLICY_DSA_SRC"
 [ -f "$NPU_AUX_FW_GEN" ] || die "missing $NPU_AUX_FW_GEN"
 [ -f "$NPU_AUX_VERIFY_SRC" ] || die "missing $NPU_AUX_VERIFY_SRC"
@@ -381,6 +391,8 @@ cp -f "$NPU_TUNNEL_RING_PATCH_SRC" "$NPU_TUNNEL_RING_PATCH_DST"
 cp -f "$NPU_TUNNEL_CTRL_PATCH_SRC" "$NPU_TUNNEL_CTRL_PATCH_DST"
 cp -f "$NPU_PPE_POLICY_PROBE_PATCH_SRC" "$NPU_PPE_POLICY_PROBE_PATCH_DST"
 cp -f "$NPU_PPE_POLICY_FLOW_PATCH_SRC" "$NPU_PPE_POLICY_FLOW_PATCH_DST"
+cp -f "$NPU_AUDIT_RX16_PATCH_SRC" "$NPU_AUDIT_RX16_PATCH_DST"
+cp -f "$NPU_PPE_AUDIT_DPI_PATCH_SRC" "$NPU_PPE_AUDIT_DPI_PATCH_DST"
 mkdir -p "$(dirname "$NPU_PPE_POLICY_DSA_DST")"
 cp -f "$NPU_PPE_POLICY_DSA_SRC" "$NPU_PPE_POLICY_DSA_DST"
 mkdir -p files/usr/share/airoha-npu-poc files/lib/firmware/airoha files/usr/libexec
@@ -399,7 +411,7 @@ if [ -x "$NPU_TUNNEL_BUILD" ] && command -v clang >/dev/null 2>&1 && command -v 
 fi
 cp -f "$NPU_AUX_VERIFY_SRC" "$NPU_AUX_VERIFY_DST"
 chmod 0755 "$NPU_AUX_VERIFY_DST"
-log "injected NPU AMP Stub (998-90), exclusive Tunnel RX17/TX31 rings (998-91), automatic tunnel control plane (998-92), Core 6 firmware, and verify-npu-amp.sh"
+log "injected NPU AMP Stub (998-90), exclusive Tunnel RX17/TX31 rings (998-91), automatic tunnel control plane (998-92), audit RX16 (999-03), PPE DPI marking (999-04), Core 6 firmware, and verify-npu-amp.sh"
 
 # 4) Declarative PPe-first policy routing: UCI service, nftables first-packet classification,
 # and PPe one-way hardware FOE offload (zero NPU Core 6 policy logic).
@@ -412,6 +424,37 @@ chmod 0755 "$NPU_POLICY_PACKAGE_DST/files/usr/sbin/npu-policyctl" \
 	"$NPU_POLICY_PACKAGE_DST/files/etc/init.d/npu-policy" \
 	"$NPU_POLICY_PACKAGE_DST/files/usr/libexec/rpcd/luci.npu_policy"
 log "injected pure PPe-first npu-policy package (no Core 6 policy path)"
+
+# 5) Native two-core NPU auditor. Core 4 merges the former Core 6 OAF,
+# watchlist and risk workload; Core 5 owns RX16/L7 parsing; Core 6 remains
+# exclusively managed by the tunnel control plane.
+[ -f "$NPU_AUDIT_PACKAGE_SRC/Makefile" ] || die "missing $NPU_AUDIT_PACKAGE_SRC/Makefile"
+[ -f "$NPU_AUDIT_BUILD" ] || die "missing $NPU_AUDIT_BUILD"
+rm -rf -- "$NPU_AUDIT_PACKAGE_DST"
+mkdir -p "$NPU_AUDIT_PACKAGE_DST/files"
+cp -a "$NPU_AUDIT_PACKAGE_SRC"/. "$NPU_AUDIT_PACKAGE_DST"/
+if command -v clang >/dev/null 2>&1 && command -v ld.lld >/dev/null 2>&1 &&
+   command -v llvm-objcopy >/dev/null 2>&1; then
+    command -v llvm-objdump >/dev/null 2>&1 || die "llvm-objdump is required to verify the NPU audit firmware"
+    audit_tmp=$(mktemp -d "${TMPDIR:-/data/tmp}/ponwrt-hg5585f-ct/audit-fw.XXXXXX")
+    sh "$NPU_AUDIT_BUILD" "$audit_tmp"
+    cp -f "$audit_tmp/npu_audit.bin" "$NPU_AUDIT_PACKAGE_DST/files/npu_audit.bin"
+    rm -rf -- "$audit_tmp"
+elif command -v riscv64-unknown-elf-gcc >/dev/null 2>&1 ||
+     command -v riscv32-unknown-elf-gcc >/dev/null 2>&1 ||
+     command -v riscv64-linux-gnu-gcc >/dev/null 2>&1 ||
+     command -v riscv32-linux-gnu-gcc >/dev/null 2>&1; then
+    audit_tmp=$(mktemp -d "${TMPDIR:-/data/tmp}/ponwrt-hg5585f-ct/audit-fw.XXXXXX")
+    sh "$NPU_AUDIT_BUILD" "$audit_tmp"
+    cp -f "$audit_tmp/npu_audit.bin" "$NPU_AUDIT_PACKAGE_DST/files/npu_audit.bin"
+    rm -rf -- "$audit_tmp"
+elif [ -s "$NPU_AUDIT_PACKAGE_SRC/files/npu_audit.bin" ]; then
+    cp -f "$NPU_AUDIT_PACKAGE_SRC/files/npu_audit.bin" "$NPU_AUDIT_PACKAGE_DST/files/npu_audit.bin"
+else
+    die "cannot build a two-core npu_audit.bin (clang/lld missing and no verified fallback binary)"
+fi
+chmod 0755 "$NPU_AUDIT_PACKAGE_DST/files/airoha-npu-audit.init"
+log "injected airoha-npu-audit package and two-core ABI v3 firmware"
 
 stress_maofan() {
     grep -q 'CONFIG_PACKAGE_maofan-data=y' .config || die 'maofan-data is not enabled'
@@ -444,6 +487,7 @@ assert_config 'CONFIG_PACKAGE_kmod-vxlan=y'
 assert_config 'CONFIG_PACKAGE_kmod-gre=y'
 assert_config 'CONFIG_PACKAGE_kmod-ipip=y'
 assert_config 'CONFIG_PACKAGE_npu-policy=y'
+assert_config 'CONFIG_PACKAGE_airoha-npu-audit=y'
 [ -f package/supervisor-go/Makefile ] || die "supervisor-go source was not imported"
 grep -q 'START=95' package/supervisor-go/files/supervisord.init || die "supervisord init script is missing"
 for pkg in tailscale luci-app-tailscale-community luci-theme-vantage luci-app-vantage luci-app-cpufreq luci-i18n-cpufreq-zh-cn cpufreq luci-app-ttyd ttyd; do
@@ -455,10 +499,20 @@ for pkg in tailscale luci-app-tailscale-community luci-theme-vantage luci-app-va
 done
 grep -q 'LUCI_URL:=https://github.com/Enceka/luci-app-airoha-npu' package/luci-app-airoha-npu/Makefile || die "plugin replacement failed"
 grep -q '+npu-policy' package/luci-app-airoha-npu/Makefile || die 'npu-policy LuCI dependency missing'
+grep -q '+airoha-npu-audit' package/luci-app-airoha-npu/Makefile || die 'airoha-npu-audit LuCI dependency missing'
 grep -qx 'PKG_VERSION:=1.5.6' package/luci-app-airoha-npu/Makefile || die 'luci-app-airoha-npu PKG_VERSION update missing'
 grep -qx "PKG_RELEASE:=$npu_luci_release" package/luci-app-airoha-npu/Makefile || die 'luci-app-airoha-npu PKG_RELEASE bump missing'
 grep -q '"luci.npu_policy"' package/luci-app-airoha-npu/root/usr/share/rpcd/acl.d/luci-app-airoha-npu.json || die 'luci.npu_policy ACL entry missing'
 [ -f package/luci-app-airoha-npu/htdocs/luci-static/resources/view/airoha_npu/mangle_rules.js ] || die 'NPU mangle LuCI view missing'
+[ -f package/luci-app-airoha-npu/htdocs/luci-static/resources/view/airoha_npu/audit.js ] || die 'NPU audit LuCI view missing'
+grep -q '"path": "airoha_npu/audit"' package/luci-app-airoha-npu/root/usr/share/luci/menu.d/luci-app-airoha-npu.json || die 'NPU audit LuCI menu missing'
+grep -q 'getAuditSnapshot' package/luci-app-airoha-npu/root/usr/libexec/rpcd/luci.airoha_npu || die 'NPU audit RPC methods missing'
+[ -f "$NPU_AUDIT_PACKAGE_DST/Makefile" ] || die 'airoha-npu-audit Makefile missing'
+[ -s "$NPU_AUDIT_PACKAGE_DST/files/npu_audit.bin" ] || die 'two-core npu_audit.bin missing'
+grep -q 'hart_id == 6U' "$NPU_AUDIT_FW_SRC/npu_audit.c" || die 'NPU audit Core 6 dispatch guard missing'
+grep -q 'return 0xdead0006U' "$NPU_AUDIT_FW_SRC/npu_audit.c" || die 'NPU audit Core 6 refusal missing'
+grep -q 'c6_step(&c6' "$NPU_AUDIT_FW_SRC/npu_audit.c" || die 'Core 4 OAF/risk step missing'
+! grep -Eq 'write_text.*(run|stop) 6' "$NPU_AUDIT_PACKAGE_DST/src/airoha-npu-audit.c" || die 'auditor must never control Core 6'
 [ -f "$FULLCONE_DIR/patches/011-honour-port-range-and-flags.patch" ] || die "fullconenat-nft 011 patch missing"
 [ -f "$FULLCONE_DIR/patches/012-avoid-quadratic-tuple-scans-and-lock-stalls.patch" ] || die "fullconenat-nft 012 patch missing"
 grep -qx 'PKG_RELEASE:=5' "$FULLCONE_DIR/Makefile" || die "fullconenat-nft PKG_RELEASE was not bumped to 5"
@@ -469,6 +523,9 @@ grep -q 'airoha_fe_wr(eth, REG_PPE_BIND_RATE(i), 0x00050005);' "$PPE_BIND_PATCH"
 [ ! -f target/linux/airoha/patches-6.18/998-93-net-airoha-npu-policy-netlink.patch ] || die "obsolete 998-93 policy patch still present"
 [ -f "$NPU_PPE_POLICY_PROBE_PATCH_DST" ] || die "NPU one-way PPe policy probe patch missing"
 [ -f "$NPU_PPE_POLICY_FLOW_PATCH_DST" ] || die "NPU production PPe policy flow patch missing"
+[ -f "$NPU_AUDIT_RX16_PATCH_DST" ] || die "NPU audit RX16 patch missing"
+[ -f "$NPU_PPE_AUDIT_DPI_PATCH_DST" ] || die "PPe audit DPI marking patch missing"
+grep -q 'AIROHA_NPU_AUDIT_RX16_SIZE.*0xd0000' "$NPU_AUDIT_RX16_PATCH_DST" || die "NPU audit RX16 slice is not 0xd0000"
 [ -f "$NPU_PPE_POLICY_DSA_DST" ] || die "NPU DSA tag parser header missing"
 [ -s "$NPU_AUX_FW_DST" ] || die "NPU AMP Tunnel PoC RV32 binary missing"
 if command -v clang >/dev/null 2>&1 && command -v ld.lld >/dev/null 2>&1; then
