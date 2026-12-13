@@ -109,7 +109,7 @@ class KernelPatchContractTest(unittest.TestCase):
         text = read(patch)
         lock = text[
             text.index("airoha_ppe_sram_npu_lock"):
-            text.index("@@ -3733")
+            text.index("@@ -3742")
         ]
         self.assertIn("!READ_ONCE(ppe->audit_sram_sync)", lock)
         self.assertIn("!READ_ONCE(ppe->eth->qdma[0].npu_rx16_owned)", lock)
@@ -120,13 +120,17 @@ class KernelPatchContractTest(unittest.TestCase):
         text = read(patch)
         disable = text[
             text.index("int airoha_ppe_set_audit_dpi_mode"):
-            text.index("void airoha_ppe_deinit")
+            text.index("diff --git a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c")
         ]
-        self.assertIn("airoha_ppe_clear_all_dpi(ppe)", disable)
         self.assertIn("WRITE_ONCE(ppe->audit_sram_sync, false)", disable)
         self.assertLess(
-            disable.index("airoha_ppe_clear_all_dpi(ppe)"),
+            disable.index("ppe->audit_qsel_saved = false;"),
             disable.index("WRITE_ONCE(ppe->audit_sram_sync, false)"),
+        )
+        dpi_patch = read(PATCH_ROOT / "999-04-net-airoha-ppe-audit-dpi-mark.patch")
+        self.assertLess(
+            dpi_patch.index("airoha_ppe_clear_all_dpi(ppe)"),
+            dpi_patch.index("if (ppe->audit_qsel_saved)"),
         )
         validate_hunks(patch)
 
