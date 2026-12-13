@@ -109,7 +109,7 @@ class KernelPatchContractTest(unittest.TestCase):
         text = read(patch)
         lock = text[
             text.index("airoha_ppe_sram_npu_lock"):
-            text.index("@@ -333")
+            text.index("@@ -3733")
         ]
         self.assertIn("!READ_ONCE(ppe->audit_sram_sync)", lock)
         self.assertIn("!READ_ONCE(ppe->eth->qdma[0].npu_rx16_owned)", lock)

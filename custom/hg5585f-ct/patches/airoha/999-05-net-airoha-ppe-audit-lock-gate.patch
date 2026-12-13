@@ -22,7 +22,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/air
  		return NULL;
  
  	rcu_read_lock();
-@@ -333,16 +334,17 @@ int airoha_ppe_set_audit_dpi_mode(struct airoha_ppe *ppe, u32 mode)
+@@ -3733,16 +3734,17 @@ int airoha_ppe_set_audit_dpi_mode(struct airoha_ppe *ppe, u32 mode)
  	if (prev != AIROHA_PPE_AUDIT_DPI_OFF)
  		airoha_ppe_clear_all_dpi(ppe);
  
