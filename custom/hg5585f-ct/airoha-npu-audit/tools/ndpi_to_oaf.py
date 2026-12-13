@@ -99,6 +99,15 @@ CLASS_OF_PROTOCOL = {
     "PERPLEXITY": "人工智能",
 }
 
+# Flows whose name matched no rule are labelled by port, the way nDPI
+# reports a guess by port. They come last so that specific port rules win.
+FALLBACK_CLASS = ("网页资讯", "q3")
+FALLBACK_APPS = [
+    (21001, "TLS 加密连接（按端口）", ["tcp;;443;;;", "tcp;;8443;;;"]),
+    (21002, "QUIC 连接（按端口）", ["udp;;443;;;"]),
+    (21003, "HTTP 明文连接（按端口）", ["tcp;;80;;;", "tcp;;8080;;;"]),
+]
+
 # Classes added to the base library, with the base library's tag scheme.
 NEW_CLASSES = [
     ("CDN 与网络服务", "q3"),
@@ -306,7 +315,15 @@ def convert(base: str, match: str):
                 blocks = "".join(f"[;;;{host};;]" for host in hosts[start:start + 12])
                 out.append(f"{app_id} {app_name}:{blocks}")
                 rules += len(hosts[start:start + 12])
+    fallback = [name for name, _ in NEW_CLASSES if name == FALLBACK_CLASS[0] and name in grouped]
+    out.append("")
+    out.append("# ---- Port fallbacks for flows without a matching name ----")
+    out.append(f"#class {FALLBACK_CLASS[0]} @{FALLBACK_CLASS[1]}")
+    for app_id, name, blocks in FALLBACK_APPS:
+        out.append(f"{app_id} {name}:" + "".join(f"[{block}]" for block in blocks))
+        rules += len(blocks)
     new_apps = {app for by_class in grouped.values() for app, _, _ in by_class.values()} - set(apps)
+    new_apps.update(app_id for app_id, _, _ in FALLBACK_APPS)
     new_names = {name for name, _ in NEW_CLASSES} & set(grouped)
     stats.update(rules=rules, base_rules=base_rules, base_apps=len(apps),
                  new_apps=len(new_apps), new_classes=sorted(new_names))

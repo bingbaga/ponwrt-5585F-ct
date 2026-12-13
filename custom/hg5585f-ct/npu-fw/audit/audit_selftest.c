@@ -119,6 +119,35 @@ static uint32_t build_tls_client_hello(uint8_t *out, const char *sni)
 	return p;
 }
 
+/* ClientHello with a server_name extension (the name may be empty) and ALPN. */
+static uint32_t build_tls_client_hello_alpn(uint8_t *out, const char *sni, const char *alpn)
+{
+	uint32_t slen = (uint32_t)strlen(sni), alen = (uint32_t)strlen(alpn);
+	uint32_t sni_body = 2 + 1 + 2 + slen, alpn_body = 2 + 1 + alen;
+	uint32_t exts_len = 8 + sni_body + alpn_body;
+	uint32_t hs_body = 2 + 32 + 1 + 2 + 2 + 1 + 1 + 2 + exts_len;
+	uint32_t rec_len = 4 + hs_body;
+	uint32_t p = 0;
+
+	out[p++] = 0x16; out[p++] = 0x03; out[p++] = 0x01;
+	out[p++] = (uint8_t)(rec_len >> 8); out[p++] = (uint8_t)rec_len;
+	out[p++] = 0x01; out[p++] = 0; out[p++] = (uint8_t)(hs_body >> 8); out[p++] = (uint8_t)hs_body;
+	out[p++] = 0x03; out[p++] = 0x03;
+	memset(out + p, 0xaa, 32); p += 32;
+	out[p++] = 0;
+	out[p++] = 0; out[p++] = 2; out[p++] = 0x13; out[p++] = 0x01;
+	out[p++] = 1; out[p++] = 0;
+	out[p++] = (uint8_t)(exts_len >> 8); out[p++] = (uint8_t)exts_len;
+	out[p++] = 0x00; out[p++] = 0x00; out[p++] = (uint8_t)(sni_body >> 8); out[p++] = (uint8_t)sni_body;
+	out[p++] = 0; out[p++] = (uint8_t)(3 + slen); out[p++] = 0;
+	out[p++] = (uint8_t)(slen >> 8); out[p++] = (uint8_t)slen;
+	memcpy(out + p, sni, slen); p += slen;
+	out[p++] = 0x00; out[p++] = 0x10; out[p++] = (uint8_t)(alpn_body >> 8); out[p++] = (uint8_t)alpn_body;
+	out[p++] = 0; out[p++] = (uint8_t)(1 + alen); out[p++] = (uint8_t)alen;
+	memcpy(out + p, alpn, alen); p += alen;
+	return p;
+}
+
 static uint32_t unhex(const char *hex, uint8_t *out)
 {
 	uint32_t count = 0;
@@ -164,7 +193,7 @@ static void test_rfc9001(void)
 	assert(memcmp(plain, expected, sizeof(plain)) == 0);
 	char host[96]; uint16_t version = 0; uint32_t flags = 0;
 	assert(parse_quic_initial_sni(packet, sizeof(packet), host, sizeof(host), &version, &flags) == 11U);
-	assert(strcmp(host, "example.com") == 0 && flags == NPU_AUDIT_L7_FLAG_SNI_DECRYPTED);
+	assert(strcmp(host, "example.com") == 0 && (flags & NPU_AUDIT_L7_FLAG_SNI_DECRYPTED));
 	quic_keys(dcid, 8, 1, key, iv, hp);
 	assert_hex(key, "8b1a0bc121284290a29e0971b5cd045d");
 	assert_hex(iv, "91f73e2351d8fa91660e909f");
@@ -279,7 +308,7 @@ static void test_quic_packets(void)
 		build_eth_ipv4_udp(packet, &packet_len, 0xc0a80578U, 0x01010101U, 52000, 443, quic, size);
 		assert(parse_packet(packet, packet_len, &parsed));
 		assert(parsed.l7_type == NPU_AUDIT_L7_QUIC_SNI);
-		assert(parsed.flags == NPU_AUDIT_L7_FLAG_SNI_DECRYPTED);
+		assert((parsed.flags & NPU_AUDIT_L7_FLAG_SNI_DECRYPTED));
 		assert(strcmp(parsed.host, v2 ? "quic.v2.audit.test" : "quic.v1.audit.test") == 0);
 	}
 	uint32_t size = build_quic(quic, 0, 4, 1, 1);
@@ -305,7 +334,7 @@ static void test_quic_packets(void)
 		}
 		char host[96]; uint32_t flags = 0; uint16_t version = 0;
 		parse_quic_initial_sni(input, length, host, sizeof(host), &version, &flags);
-		parse_tls_sni(input, length, host, sizeof(host));
+		parse_tls_sni(input, length, host, sizeof(host), 0);
 		parse_tls_client_hello(input, length, host, sizeof(host));
 		free(input);
 	}
@@ -384,7 +413,7 @@ static void test_quic_split_hello(void)
 		build_eth_ipv4_udp(packet, &packet_len, 0xc0a80578U, 0x01010101U, 52000, 443, quic, size);
 		assert(parse_packet(packet, packet_len, &parsed));
 		assert(parsed.l7_type == NPU_AUDIT_L7_QUIC_SNI);
-		assert(parsed.flags == NPU_AUDIT_L7_FLAG_SNI_DECRYPTED);
+		assert((parsed.flags & NPU_AUDIT_L7_FLAG_SNI_DECRYPTED));
 		assert(strcmp(parsed.host, "split.quic.audit.test") == 0);
 	}
 	/* The remainder starts at a non-zero CRYPTO offset and has no SNI. */
@@ -528,6 +557,50 @@ int main(int argc, char **argv)
 	assert(res.l7_type == NPU_AUDIT_L7_HTTP_HOST);
 	assert(strcmp(res.host, "my.router.local:8080") == 0);
 	puts("PASS 3: HTTP Host = my.router.local:8080");
+
+	/* 15. ALPN, handshake fingerprint, a handshake without a name and the
+	 * User-Agent of a plain HTTP request. */
+	{
+		struct parsed_pkt r;
+		uint32_t alpn, ua, fp;
+		const char *request;
+
+		l7len = build_tls_client_hello_alpn(l7, "alpn.example", "h2");
+		build_eth_ipv4_tcp(pkt, &plen, NULL, 0, 0xc0a80578U, 0x01010101U, 40000, 443, l7, l7len);
+		assert(parse_packet(pkt, plen, &r) == 1);
+		assert(r.l7_type == NPU_AUDIT_L7_TLS_SNI && strcmp(r.host, "alpn.example") == 0);
+		alpn = (r.flags & NPU_AUDIT_L7_FLAG_ALPN_MASK) >> NPU_AUDIT_L7_FLAG_ALPN_SHIFT;
+		assert(alpn == 2 && r.aux_u16 != 0);
+		fp = r.aux_u16;
+		l7len = build_tls_client_hello_alpn(l7, "", "http/1.1");
+		build_eth_ipv4_tcp(pkt, &plen, NULL, 0, 0xc0a80578U, 0x01010101U, 40000, 443, l7, l7len);
+		assert(parse_packet(pkt, plen, &r) == 1);
+		assert(r.l7_type == NPU_AUDIT_L7_TLS_NO_SNI && r.host_len == 0);
+		alpn = (r.flags & NPU_AUDIT_L7_FLAG_ALPN_MASK) >> NPU_AUDIT_L7_FLAG_ALPN_SHIFT;
+		assert(alpn == 1 && r.aux_u16 == fp);
+		request = "GET /a HTTP/1.1\r\nHost: ua.example\r\nUser-Agent: Mozilla/5.0 (iPhone) MicroMessenger/8.0\r\n\r\n";
+		build_eth_ipv4_tcp(pkt, &plen, NULL, 0, 0xc0a80578U, 0x01010101U, 40000, 80, (const uint8_t *)request, (uint32_t)strlen(request));
+		assert(parse_packet(pkt, plen, &r) == 1);
+		assert(r.l7_type == NPU_AUDIT_L7_HTTP_HOST && strcmp(r.host, "ua.example") == 0);
+		assert(r.target_len == 2);
+		ua = (r.flags & NPU_AUDIT_L7_FLAG_UA_MASK) >> NPU_AUDIT_L7_FLAG_UA_SHIFT;
+		assert(ua == 1);
+		request = "GET / HTTP/1.1\r\nHost: b.example\r\nUser-Agent: curl/8.9.0\r\n\r\n";
+		build_eth_ipv4_tcp(pkt, &plen, NULL, 0, 0xc0a80578U, 0x01010101U, 40000, 80, (const uint8_t *)request, (uint32_t)strlen(request));
+		assert(parse_packet(pkt, plen, &r) == 1);
+		ua = (r.flags & NPU_AUDIT_L7_FLAG_UA_MASK) >> NPU_AUDIT_L7_FLAG_UA_SHIFT;
+		assert(ua == 14);
+		request = "GET / HTTP/1.1\r\nHost: c.example\r\nUser-Agent: Mozilla/5.0 Edg/120.0 Chrome/120.0 Safari/537.36\r\n\r\n";
+		build_eth_ipv4_tcp(pkt, &plen, NULL, 0, 0xc0a80578U, 0x01010101U, 40000, 80, (const uint8_t *)request, (uint32_t)strlen(request));
+		assert(parse_packet(pkt, plen, &r) == 1);
+		ua = (r.flags & NPU_AUDIT_L7_FLAG_UA_MASK) >> NPU_AUDIT_L7_FLAG_UA_SHIFT;
+		assert(ua == 6);
+		request = "GET / HTTP/1.1\r\nHost: d.example\r\n\r\n";
+		build_eth_ipv4_tcp(pkt, &plen, NULL, 0, 0xc0a80578U, 0x01010101U, 40000, 80, (const uint8_t *)request, (uint32_t)strlen(request));
+		assert(parse_packet(pkt, plen, &r) == 1);
+		assert(!(r.flags & NPU_AUDIT_L7_FLAG_UA_MASK));
+		puts("PASS 15: TLS ALPN, handshake fingerprint, nameless handshake and HTTP User-Agent");
+	}
 
 	/* 4. DNS Query QNAME */
 	const uint8_t dns[] = {

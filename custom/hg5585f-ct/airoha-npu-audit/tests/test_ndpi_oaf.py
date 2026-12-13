@@ -74,8 +74,9 @@ class NdpiOafTest(unittest.TestCase):
             self.assertNotIn("bad_host", text)
             self.assertNotIn("xvideos", text)
             self.assertNotIn("2606:4700", text)
-            self.assertIn("3 new applications", result.stdout)
-            self.assertIn("2 + 4 rules", result.stdout)
+            self.assertIn("6 new applications", result.stdout)
+            self.assertIn("2 + 9 rules", result.stdout)
+            self.assertIn("21001 TLS 加密连接（按端口）:[tcp;;443;;;][tcp;;8443;;;]", lines[-3])
 
             subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-Os", "-Wall", "-Wextra",
                             "-Werror", "-D_GNU_SOURCE", f'-DDEBUGFS_ROOT="{root}"',
@@ -83,7 +84,7 @@ class NdpiOafTest(unittest.TestCase):
                             str(PACKAGE / "src/airoha-npu-audit.c"),
                             str(PACKAGE / "src/oaf.c"), str(PACKAGE / "src/tap.c"),
                             "-o", str(binary)], check=True)
-            for path, expected in ((base, (3, 2, 2)), (merged, (5, 5, 6))):
+            for path, expected in ((base, (3, 2, 2)), (merged, (5, 8, 11))):
                 done = subprocess.run([str(binary), "compile-db", str(path), str(root / "oaf.db")],
                                       capture_output=True, text=True)
                 self.assertEqual(done.returncode, 0, done.stderr)

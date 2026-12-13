@@ -64,6 +64,17 @@ typedef unsigned short uint16_t;
 #define NPU_AUDIT_L7_QUIC_INIT		4U
 #define NPU_AUDIT_L7_SAMPLE		5U
 #define NPU_AUDIT_L7_QUIC_SNI		6U
+/* TLS handshake without a server name: classified by ALPN and port. */
+#define NPU_AUDIT_L7_TLS_NO_SNI		7U
+/* ALPN negotiated by the client, in flags bits 16..20. */
+#define NPU_AUDIT_L7_FLAG_ALPN_SHIFT	16
+#define NPU_AUDIT_L7_FLAG_ALPN_MASK	0x001f0000U
+/* User-Ageny the client, in flags bits 16..20. */
+#define NPU_AUDIT_L7_FLAG_ALPN_SHIFT	16
+#define NPU_AUDIT_L7_FLAG_ALPN_MASK	0x001f0000U
+/* User-Agent family of an HTTP request, in flags bits 21..25. */
+#define NPU_AUDIT_L7_FLAG_UA_SHIFT	21
+#define NPU_AUDIT_L7_FLAG_UA_MASK		0x03e00000U
 
 #define NPU_AUDIT_L7_FLAG_SNI_DECRYPTED	0x00000001U
 #define NPU_AUDIT_L7_FLAG_PLEN_SHIFT	8U

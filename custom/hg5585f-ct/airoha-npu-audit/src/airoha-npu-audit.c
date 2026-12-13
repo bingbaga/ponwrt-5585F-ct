@@ -541,7 +541,7 @@ static void json_v4(uint32_t address)
 
 static const char *l7_name(uint32_t type)
 {
-	static const char *const names[] = { "NONE", "TLS_SNI", "HTTP_HOST", "DNS_QUERY", "QUIC_INIT", "SAMPLE", "QUIC_SNI" };
+	static const char *const names[] = { "NONE", "TLS_SNI", "HTTP_HOST", "DNS_QUERY", "QUIC_INIT", "SAMPLE", "QUIC_SNI", "TLS_NO_SNI" };
 	return type < sizeof(names) / sizeof(names[0]) ? names[type] : "UNKNOWN";
 }
 
@@ -797,6 +797,22 @@ static void print_json(const struct snapshot *snapshot, bool full, uint32_t limi
 		            event->host_len < capacity ? event->host_len : capacity);
 		const char *engine = event->l7_type == NPU_AUDIT_L7_SAMPLE ? "SIGNATURE" : name;
 		printf(",\"engine\":"); json_string(engine, strlen(engine));
+		uint32_t alpn = (event->flags & NPU_AUDIT_L7_FLAG_ALPN_MASK) >> NPU_AUDIT_L7_FLAG_ALPN_SHIFT;
+		uint32_t user_agent = (event->flags & NPU_AUDIT_L7_FLAG_UA_MASK) >> NPU_AUDIT_L7_FLAG_UA_SHIFT;
+		if (alpn) {
+			static const char *const names[] = { "", "http/1.1", "h2", "dot", "doq", "hq", "other" };
+			const char *value = alpn < 7 ? names[alpn] : names[6];
+			printf(",\"alpn\":"); json_string(value, strlen(value));
+		}
+		if (user_agent) {
+			static const char *const names[] = { "", "MicroMessenger", "WeChat", "Chrome", "Safari", "Firefox",
+					"Edge", "Quark", "UCBrowser", "QQBrowser", "MiuiBrowser", "HuaweiBrowser", "okhttp", "Dalvik",
+					"curl", "wget", "Python", "Go", "Java", "DownloadManager", "Facebook", "Instagram" };
+			const char *value = user_agent < sizeof(names) / sizeof(names[0]) ? names[user_agent] : names[0];
+			printf(",\"user_agent\":"); json_string(value, strlen(value));
+		}
+		if (event->l7_type == NPU_AUDIT_L7_TLS_SNI || event->l7_type == NPU_AUDIT_L7_TLS_NO_SNI)
+			printf(",\"tls_fp\":\"%04x\"", event->aux_u16);
 		uint32_t payload_len = abi_v3 ? (event->flags & NPU_AUDIT_L7_FLAG_PLEN_MASK) >> NPU_AUDIT_L7_FLAG_PLEN_SHIFT : 0;
 		printf(",\"payload_head_len\":%u,", payload_len <= sizeof(event->payload_head) ? payload_len : 0);
 		const struct npu_audit_event_class *class = &snapshot->classes[slot];

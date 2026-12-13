@@ -368,10 +368,56 @@ static void zero_mem32(volatile uint32_t *dst, uint32_t words)
 
 /* ---------- L7 Parsers (all strictly bounds-checked, zero libc) ---------- */
 
-static uint16_t parse_tls_client_hello_ex(const volatile uint8_t *p, uint32_t len,
-					 char *out, uint32_t cap, int truncated)
+/* What a ClientHello reveals besides its server name: ALPN and a 16-bit
+ * fingerprint of the cipher suites, extension types, groups and point
+ * formats (a JA3-like hash), for connections that carry no name. */
+struct tls_hello_info {
+	uint8_t valid;
+	uint8_t alpn;
+	uint16_t fingerprint;
+};
+
+static uint32_t fnv_byte(uint32_t hash, uint32_t byte)
 {
-	uint32_t off, hs_len, ext_end;
+	return (hash ^ byte) * 16777619U;
+}
+
+/* ALPN code of the first protocol name of an ALPN extension. */
+static uint8_t tls_alpn_code(const volatile uint8_t *p, uint32_t len)
+{
+	uint32_t list, pos, end, nlen;
+
+	if (len < 2)
+		return 0;
+	list = rd_be16(p);
+	pos = 2;
+	end = pos + list < len ? pos + list : len;
+	if (pos >= end)
+		return 0;
+	nlen = p[pos++];
+	if (!nlen || pos + nlen > end)
+		return 0;
+	if (nlen == 2 && p[pos] == 'h' && p[pos + 1] == '2')
+		return 2;
+	if (nlen == 3 && p[pos] == 'd' && p[pos + 1] == 'o' && p[pos + 2] == 't')
+		return 3;
+	if (nlen == 3 && p[pos] == 'd' && p[pos + 1] == 'o' && p[pos + 2] == 'q')
+		return 4;
+	if (nlen == 3 && p[pos] == 'h' && p[pos + 1] == 'q' && p[pos + 2] == '-')
+		return 5;
+	if (nlen == 8 && p[pos] == 'h' && p[pos + 1] == 't' && p[pos + 2] == 't' && p[pos + 3] == 'p' &&
+	    p[pos + 4] == '/' && p[pos + 5] == '1' && p[pos + 6] == '.' && p[pos + 7] == '1')
+		return 1;
+	return 6;
+}
+
+static uint16_t parse_tls_client_hello_ex(const volatile uint8_t *p, uint32_t len,
+					 char *out, uint32_t cap, int truncated, struct tls_hello_info *info)
+{
+	uint32_t off, hs_len, ext_end, hash = 2166136261U, sni_len = 0;
+	uint32_t cipher_off = 0, cipher_len = 0;
+
+	if (info) { info->valid = 0; info->alpn = 0; info->fingerprint = 0; }
 
 	if (len < 4 || p[0] != 0x01)
 		return 0;
@@ -400,6 +446,9 @@ static uint16_t parse_tls_client_hello_ex(const volatile uint8_t *p, uint32_t le
 	off += 2;
 	if (cs_len == 0 || (cs_len & 1) || off + cs_len + 1 > len)
 		return 0;
+	cipher_off = off - cs_len;
+	cipher_len = cs_len < 64U ? cs_len : 64U;
+	if (info) info->valid = 1;
 	off += cs_len;
 	/* compression_methods */
 	uint32_t cm_len = p[off++];
@@ -420,6 +469,12 @@ static uint16_t parse_tls_client_hello_ex(const volatile uint8_t *p, uint32_t le
 		uint16_t etype = rd_be16(p + off);
 		uint16_t elen = rd_be16(p + off + 2);
 		off += 4;
+		if (info) {
+			hash = fnv_byte(hash, etype >> 8); hash = fnv_byte(hash, etype & 0xffU);
+			if ((etype == 0x000a || etype == 0x000b) && off + elen <= len)
+				for (uint32_t i = 0; i < elen; i++) hash = fnv_byte(hash, p[off + i]);
+			if (etype == 0x0010 && off + elen <= len) info->alpn = tls_alpn_code(p + off, elen);
+		}
 		if (off + elen > ext_end)
 			break;
 		if (etype == 0x0000 && elen >= 5) {
@@ -440,30 +495,36 @@ static uint16_t parse_tls_client_hello_ex(const volatile uint8_t *p, uint32_t le
 						out[out_len++] = (char)ascii_lower(c);
 					}
 					out[out_len] = 0;
-					return out_len;
+					sni_len = out_len;
 				}
 			}
 		}
 		off += elen;
 	}
-	return 0;
+	if (info) {
+		for (uint32_t i = 0; i < cipher_len; i++) hash = fnv_byte(hash, p[cipher_off + i]);
+		info->fingerprint = (uint16_t)(hash ^ (hash >> 16));
+	}
+	return (uint16_t)sni_len;
 }
 
+#ifdef NPU_AUDIT_HOST_TEST
 static uint16_t parse_tls_client_hello(const volatile uint8_t *p, uint32_t len,
 				       char *out, uint32_t cap)
 {
-	return parse_tls_client_hello_ex(p, len, out, cap, 0);
+	return parse_tls_client_hello_ex(p, len, out, cap, 0, 0);
 }
+#endif
 
 static uint16_t parse_tls_sni(const volatile uint8_t *p, uint32_t len,
-			      char *out, uint32_t cap)
+			      char *out, uint32_t cap, struct tls_hello_info *info)
 {
 	if (len < 9 || p[0] != 0x16 || p[1] != 0x03 || p[2] < 0x01 || p[2] > 0x04)
 		return 0;
 	uint32_t rec_len = rd_be16(p + 3);
 	if (rec_len > len - 5U || rec_len < 4U)
 		return 0;
-	return parse_tls_client_hello(p + 5, rec_len, out, cap);
+	return parse_tls_client_hello_ex(p + 5, rec_len, out, cap, 0, info);
 }
 
 static uint32_t quic_varint(const volatile uint8_t *p, uint32_t len, uint32_t *v)
@@ -595,16 +656,85 @@ static uint16_t parse_quic_initial_sni(const volatile uint8_t *p, uint32_t len,
 		pos += cl;
 	}
 	if (ver_out) *ver_out = (uint16_t)(ver & 0xffffU);
-	uint16_t host_len=parse_tls_client_hello_ex(crypto, crypto_len, out, cap, 1);
+	struct tls_hello_info info = {0, 0, 0};
+	uint16_t host_len=parse_tls_client_hello_ex(crypto, crypto_len, out, cap, 1, &info);
+	if (flags_out) *flags_out |= (uint32_t)info.alpn << NPU_AUDIT_L7_FLAG_ALPN_SHIFT;
 	if (host_len) { if (flags_out) *flags_out |= NPU_AUDIT_L7_FLAG_SNI_DECRYPTED; return host_len; }
 	return quic_fallback_label(out, cap, version);
 }
 
+/* Case-insensitive search for a word of up to 16 ASCII characters given as
+ * four big-endian words; a zero byte ends the word. The words are passed as
+ * arguments because the firmware allows no read-only data. */
+static int find_word(const volatile uint8_t *p, uint32_t len, uint32_t w0, uint32_t w1,
+		     uint32_t w2, uint32_t w3)
+{
+	uint32_t words[4] = {w0, w1, w2, w3};
+	uint32_t nlen = 16U, pos, k;
+
+	while (nlen && !((words[(nlen - 1U) / 4U] >> ((3U - (nlen - 1U) % 4U) * 8U)) & 0xffU))
+		nlen--;
+	if (!nlen || nlen > len)
+		return 0;
+	for (pos = 0; pos + nlen <= len; pos++) {
+		for (k = 0; k < nlen; k++) {
+			uint8_t c = (uint8_t)(words[k / 4U] >> ((3U - k % 4U) * 8U));
+
+			if (ascii_lower(p[pos + k]) != c)
+				break;
+		}
+		if (k == nlen)
+			return 1;
+	}
+	return 0;
+}
+
+#define WORD4(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(d))
+
+/* Family of a User-Agent header value, the way nDPI tells clients apart. */
+static uint8_t http_user_agent_code(const volatile uint8_t *p, uint32_t pos, uint32_t end)
+{
+	if (end > pos + 256U)
+		end = pos + 256U;
+	if (end <= pos)
+		return 0;
+	end -= pos;
+	p += pos;
+	if (find_word(p, end, WORD4('m','i','c','r'), WORD4('o','m','e','s'), WORD4('s','e','n','g'), WORD4('e','r',0,0))) return 1;
+	if (find_word(p, end, WORD4('w','e','c','h'), WORD4('a','t',0,0), 0, 0)) return 2;
+	if (find_word(p, end, WORD4('q','u','a','r'), WORD4('k',0,0,0), 0, 0)) return 7;
+	if (find_word(p, end, WORD4('u','c','b','r'), WORD4('o','w','s','e'), WORD4('r',0,0,0), 0)) return 8;
+	if (find_word(p, end, WORD4('q','q','b','r'), WORD4('o','w','s','e'), WORD4('r',0,0,0), 0)) return 9;
+	if (find_word(p, end, WORD4('m','i','u','i'), WORD4('b','r','o','w'), WORD4('s','e','r',0), 0)) return 10;
+	if (find_word(p, end, WORD4('h','u','a','w'), WORD4('e','i','b','r'), WORD4('o','w','s','e'), WORD4('r',0,0,0))) return 11;
+	if (find_word(p, end, WORD4('h','a','r','m'), WORD4('o','n','y',0), 0, 0)) return 11;
+	if (find_word(p, end, WORD4('o','k','h','t'), WORD4('t','p',0,0), 0, 0)) return 12;
+	if (find_word(p, end, WORD4('d','a','l','v'), WORD4('i','k',0,0), 0, 0)) return 13;
+	if (find_word(p, end, WORD4('c','u','r','l'), WORD4('/',0,0,0), 0, 0)) return 14;
+	if (find_word(p, end, WORD4('w','g','e','t'), 0, 0, 0)) return 15;
+	if (find_word(p, end, WORD4('p','y','t','h'), WORD4('o','n','-',0), 0, 0)) return 16;
+	if (find_word(p, end, WORD4('g','o','-','h'), WORD4('t','t','p','-'), WORD4('c','l','i','e'), WORD4('n','t',0,0))) return 17;
+	if (find_word(p, end, WORD4('j','a','v','a'), WORD4('/',0,0,0), 0, 0)) return 18;
+	if (find_word(p, end, WORD4('h','t','t','p'), WORD4('c','l','i','e'), WORD4('n','t',0,0), 0)) return 18;
+	if (find_word(p, end, WORD4('d','o','w','n'), WORD4('l','o','a','d'), WORD4('m','a','n','a'), WORD4('g','e','r',0))) return 19;
+	if (find_word(p, end, WORD4('f','b','a','n'), 0, 0, 0)) return 20;
+	if (find_word(p, end, WORD4('f','b','a','v'), 0, 0, 0)) return 20;
+	if (find_word(p, end, WORD4('f','b','_','i'), WORD4('a','b',0,0), 0, 0)) return 20;
+	if (find_word(p, end, WORD4('i','n','s','t'), WORD4('a','g','r','a'), WORD4('m',0,0,0), 0)) return 21;
+	/* Edge, Chrome and Safari all name each other: look for Edge first. */
+	if (find_word(p, end, WORD4('e','d','g','/'), 0, 0, 0)) return 6;
+	if (find_word(p, end, WORD4('f','i','r','e'), WORD4('f','o','x','/'), 0, 0)) return 5;
+	if (find_word(p, end, WORD4('c','h','r','o'), WORD4('m','e','/',0), 0, 0)) return 3;
+	if (find_word(p, end, WORD4('s','a','f','a'), WORD4('r','i','/',0), 0, 0)) return 4;
+	return 0;
+}
+
+/* Host, request target and User-Agent family of a plain HTTP request. */
 static uint16_t parse_http_host(const volatile uint8_t *p, uint32_t len,
 				char *out, uint32_t cap, uint16_t *target_off,
-				uint16_t *target_len)
+				uint16_t *target_len, uint8_t *user_agent)
 {
-	uint32_t w0;
+	uint32_t w0, scan_lim, target = 0, end = 0, i, host_len = 0;
 
 	if (len < 16)
 		return 0;
@@ -615,19 +745,18 @@ static uint16_t parse_http_host(const volatile uint8_t *p, uint32_t len,
 	    w0 != 0x4f505449U && w0 != 0x434f4e4eU)
 		return 0;
 
-	uint32_t scan_lim = len > 512 ? 512 : len;
-	uint32_t target = 0, end = 0;
+	scan_lim = len > 512 ? 512 : len;
 	while (target < scan_lim && p[target] > ' ') target++;
 	if (target < scan_lim && p[target] == ' ') {
 		end = ++target;
 		while (end < scan_lim && p[end] > ' ') end++;
 		if (end < scan_lim && p[end] == ' ' && end + 6U < scan_lim &&
-		    rd_be32(p + end + 1U) == 0x48545450U && p[end + 5U] == '/' && end > target) {
+		    rd_be32(p + end + 1U) == 0x48545450U && p[end + 5] == '/' && end > target) {
 			*target_off = (uint16_t)target;
 			*target_len = (uint16_t)(end - target > NPU_AUDIT_HTTP_TARGET_MAX ? NPU_AUDIT_HTTP_TARGET_MAX : end - target);
 		}
 	}
-	for (uint32_t i = 4; i + 7 < scan_lim; i++) {
+	for (i = 4; i + 7U < scan_lim && !host_len; i++) {
 		if (p[i] == 0x0a &&
 		    ascii_lower(p[i + 1]) == 'h' &&
 		    ascii_lower(p[i + 2]) == 'o' &&
@@ -635,27 +764,53 @@ static uint16_t parse_http_host(const volatile uint8_t *p, uint32_t len,
 		    ascii_lower(p[i + 4]) == 't' &&
 		    p[i + 5] == ':') {
 			uint32_t pos = i + 6;
+			uint16_t out_len = 0;
+
 			while (pos < scan_lim && (p[pos] == ' ' || p[pos] == 0x09))
 				pos++;
-			uint16_t out_len = 0;
 			while (pos < scan_lim && p[pos] != 0x0d && p[pos] != 0x0a &&
 			       (uint32_t)out_len + 1U < cap) {
 				uint8_t c = p[pos++];
+
 				if (c == ' ' || c == 0x09)
 					break;
 				if (!is_ascii_host_char(c))
-					return 0;
+					goto host_done;
 				out[out_len++] = (char)ascii_lower(c);
 			}
 			out[out_len] = 0;
-			return out_len;
+			host_len = out_len;
 		}
 		/* Stop at end of HTTP headers */
 		if (p[i] == 0x0d && i + 3 < scan_lim &&
 		    p[i + 1] == 0x0a && p[i + 2] == 0x0d && p[i + 3] == 0x0a)
+			goto host_done;
+	}
+	/* The User-Agent follows the Host header: keep scanning the headers. */
+	for (; i + 13U < scan_lim; i++) {
+		if (p[i] == 0x0a &&
+		    ascii_lower(p[i + 1]) == 'u' && ascii_lower(p[i + 2]) == 's' &&
+		    ascii_lower(p[i + 3]) == 'e' && ascii_lower(p[i + 4]) == 'r' &&
+		    p[i + 5] == '-' &&
+		    ascii_lower(p[i + 6]) == 'a' && ascii_lower(p[i + 7]) == 'g' &&
+		    ascii_lower(p[i + 8]) == 'e' && ascii_lower(p[i + 9]) == 'n' &&
+		    ascii_lower(p[i + 10]) == 't' && p[i + 11] == ':') {
+			uint32_t pos = i + 12U;
+
+			while (pos < scan_lim && (p[pos] == ' ' || p[pos] == 0x09))
+				pos++;
+			end = pos;
+			while (end < scan_lim && p[end] != 0x0d && p[end] != 0x0a)
+				end++;
+			*user_agent = http_user_agent_code(p, pos, end);
+			break;
+		}
+		if (p[i] == 0x0d && i + 3 < scan_lim &&
+		    p[i + 1] == 0x0a && p[i + 2] == 0x0d && p[i + 3] == 0x0a)
 			break;
 	}
-	return 0;
+host_done:
+	return (uint16_t)host_len;
 }
 
 static uint16_t parse_dns_qname(const volatile uint8_t *p, uint32_t len,
@@ -820,16 +975,27 @@ static int parse_packet(const volatile uint8_t *pkt, uint32_t len,
 		app_len = l3_end - app_off;
 		if (app_len > 0) {
 			capture_payload_head(out, pkt + app_off, app_len);
+			struct tls_hello_info info = {0, 0, 0};
 			uint16_t n = parse_tls_sni(pkt + app_off, app_len,
-						   out->host, sizeof(out->host));
+					   out->host, sizeof(out->host), &info);
+			out->flags |= (uint32_t)info.alpn << NPU_AUDIT_L7_FLAG_ALPN_SHIFT;
+			out->aux_u16 = info.fingerprint;
 			if (n > 0) {
 				out->l7_type = NPU_AUDIT_L7_TLS_SNI;
 				out->host_len = n;
 				return 1;
 			}
+			if (info.valid) {
+				/* A handshake without a server name: ALPN and the port name it. */
+				out->l7_type = NPU_AUDIT_L7_TLS_NO_SNI;
+				return 1;
+			}
+			uint8_t user_agent = 0;
 			uint16_t target_off = 0;
 			n = parse_http_host(pkt + app_off, app_len,
-					    out->host, sizeof(out->host), &target_off, &out->target_len);
+					    out->host, sizeof(out->host), &target_off, &out->target_len,
+					    &user_agent);
+			out->flags |= (uint32_t)user_agent << NPU_AUDIT_L7_FLAG_UA_SHIFT;
 			if (n > 0 || out->target_len) {
 				out->l7_type = NPU_AUDIT_L7_HTTP_HOST;
 				out->host_len = n;
@@ -1276,7 +1442,7 @@ static uint32_t poll_rx16_ring(struct rx16_ring_ctx *ctx, uint16_t qdma_id,
 								     lock, stats);
 
 			if (pkt.l7_type != NPU_AUDIT_L7_NONE) {
-				if (pkt.l7_type == NPU_AUDIT_L7_TLS_SNI)
+				if (pkt.l7_type == NPU_AUDIT_L7_TLS_SNI || pkt.l7_type == NPU_AUDIT_L7_TLS_NO_SNI)
 					stats->l7_tls++;
 				else if (pkt.l7_type == NPU_AUDIT_L7_HTTP_HOST)
 					stats->l7_http++;
@@ -1366,7 +1532,7 @@ static void poll_sw_ring(uint32_t ts_ms,
 
 		if (parse_packet(slot->frame, len, &pkt) &&
 		    pkt.l7_type != NPU_AUDIT_L7_NONE) {
-			if (pkt.l7_type == NPU_AUDIT_L7_TLS_SNI)
+			if (pkt.l7_type == NPU_AUDIT_L7_TLS_SNI || pkt.l7_type == NPU_AUDIT_L7_TLS_NO_SNI)
 				stats->l7_tls++;
 			else if (pkt.l7_type == NPU_AUDIT_L7_HTTP_HOST)
 				stats->l7_http++;
