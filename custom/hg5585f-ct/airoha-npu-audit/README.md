@@ -73,8 +73,9 @@ several interfaces and allows at most six payload frames per flow and window.
 Each interface has its own packet socket with a classic BPF prefilter
 (`tools/gen_tap_filter.py`) that keeps only payload-bearing packets to those
 destination ports, so ICMP floods, pure ACKs and download data never reach the
-tap process. Replies from servers are therefore not captured; every parser
-works on client requests.
+tap process. Replies are captured only when they start a TLS handshake record
+or an HTTP response, because the plaintext certificate of TLS 1.2 is there;
+every other parser works on client requests.
 The service starts and stops it together with the auditor. `snapshot`
 reports the ring as `sw`: injected, dropped, pending, parsed and events.
 Core 5 discards frames left over from a previous run and zeroes these
@@ -102,6 +103,17 @@ HTTP request-target substrings, TCP/UDP port ranges, and up to four hex byte
 checks within the first 16 payload bytes. It reports skipped empty rules and
 rules beyond the capture limits. `oaf.db` is a little-endian, CRC-checked
 OAFD v1 image with a 384 KiB cap.
+
+### What a flow reveals without a name
+
+A ClientHello also carries its ALPN and the cipher suites, extension types,
+groups and point formats. Core 5 keeps the ALPN and a 16-bit fingerprint of
+those lists in the event (`alpn`, `tls_fp`) and reports a handshake without a
+server name as `TLS_NO_SNI` instead of nothing. A plain HTTP request adds the
+family of its User-Agent (`user_agent`). The subjectAltName of a plaintext
+TLS 1.2 server certificate is reported as `TLS_CERT`. The rule library ends
+with generic by-port applications, so a flow whose name matched nothing is
+still labelled TLS, QUIC or HTTP by port.
 
 ### nDPI host lists
 
