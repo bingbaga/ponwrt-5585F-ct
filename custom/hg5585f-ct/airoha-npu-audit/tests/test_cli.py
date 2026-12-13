@@ -21,7 +21,7 @@ def main():
         binary = root / 'cli'
         subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Os', '-Wall', '-Wextra', '-Werror',
                         f'-DDEBUGFS_ROOT="{root}"', f'-DAUDIT_LOCK="{root}/lock"',
-                        f'-I{abi}', str(package / 'src/airoha-npu-audit.c'), str(package / 'src/oaf.c'),
+                        f'-I{abi}', str(package / 'src/airoha-npu-audit.c'), str(package / 'src/oaf.c'), str(package / 'src/tap.c'),
                         '-o', str(binary)], check=True)
 
         def run(*args, success=True):
@@ -158,6 +158,22 @@ def test_oaf(root, shm, run):
 class CliIntegrationTest(unittest.TestCase):
     def test_cli(self):
         main()
+
+
+class ServiceScriptTest(unittest.TestCase):
+    def test_service_manages_the_first_packet_tap(self):
+        package = Path(__file__).resolve().parents[1]
+        init = (package / 'files/airoha-npu-audit.init').read_text()
+        self.assertIn('"$CLI" tap', init)
+        self.assertIn('stop_tap', init)
+        # A reload restarts the session and must not leave a second tap behind.
+        start = init[init.index('start() {'):init.index('reload() {')]
+        self.assertIn('stop_tap', start)
+
+        # The snapshot exposes the software ring so the tap can be observed.
+        cli = (package / 'src/airoha-npu-audit.c').read_text()
+        self.assertIn('run_tap(argc - 2, argv + 2)', cli)
+        self.assertIn('NPU_AUDIT_OFF_SW_META', cli)
 
 
 if __name__ == '__main__':

@@ -16,6 +16,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "oaf.h"
+#include "tap.h"
 
 #ifndef DEBUGFS_ROOT
 #define DEBUGFS_ROOT "/sys/kernel/debug"
@@ -45,6 +46,7 @@ struct snapshot {
 	struct npu_audit_event_class classes[NPU_AUDIT_L7_CAP];
 	struct npu_audit_oaf_telem telem;
 	bool loaded, have_telem;
+	struct npu_audit_sw_meta sw;
 };
 
 static void pause_poll(void)
@@ -598,6 +600,8 @@ static int read_snapshot(struct snapshot *snapshot, bool full)
 	const struct npu_audit_hdr *header = (const void *)snapshot->data;
 	if (!result && full && header->magic == NPU_AUDIT_MAGIC && header->version == NPU_AUDIT_ABI_VERSION)
 		result = read_oaf_snapshot(fd, snapshot);
+	if (!result)
+		result = transfer(fd, &snapshot->sw, sizeof(snapshot->sw), NPU_AUDIT_OFF_SW_META, false);
 	int saved = errno;
 	close(fd);
 	errno = saved;
@@ -840,6 +844,9 @@ static void print_json(const struct snapshot *snapshot, bool full, uint32_t limi
 	}
 	putchar(']');
 	print_oaf(snapshot);
+	printf(",\"sw\":{\"magic\":%u,\"injected\":%u,\"dropped\":%u,\"pending\":%u,\"parsed\":%u,\"events\":%u}",
+	       snapshot->sw.magic, snapshot->sw.injected, snapshot->sw.dropped,
+	       (uint32_t)(snapshot->sw.write_idx - snapshot->sw.read_idx), snapshot->sw.parsed, snapshot->sw.events);
 	puts("}");
 }
 
@@ -900,6 +907,8 @@ int main(int argc, char **argv)
 		usage(argv[0]);
 		return 2;
 	}
+	if (!strcmp(argv[1], "tap"))
+		return run_tap(argc - 2, argv + 2);
 	if (!strcmp(argv[1], "compile-db")) {
 		if (argc != 4) goto invalid;
 		if (!oaf_compile(argv[2], argv[3])) return 0;

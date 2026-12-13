@@ -58,6 +58,19 @@ words. `--limit` defaults to 100 and accepts 0..512. Non-ASCII bytes in observed
 hostnames are escaped as JSON Unicode byte values. QUIC SNI is observational:
 the firmware strips Initial tags without authenticating them.
 
+## First-Packet Channel
+
+PPE binds a flow roughly half a second after its first packet, so the RX16
+DPI copy cannot see the ClientHello, DNS query or QUIC Initial packet that
+names the service. Those packets are delivered to the CPU anyway.
+`airoha-npu-audit tap` listens on the bridge and switch ports, forwards the
+raw frames of TCP/UDP payloads to ports 53, 80, 443, 8080 and 8443 into a
+64-slot software ring in shared memory, and Core 5 parses them with the RX16
+engine. The tap performs no protocol parsing, deduplicates the copies seen on
+several interfaces and allows at most six payload frames per flow and window.
+The service starts and stops it together with the auditor. `snapshot`
+reports the ring as `sw`: injected, dropped, pending, parsed and events.
+
 ## External OAF Database
 
 ```sh

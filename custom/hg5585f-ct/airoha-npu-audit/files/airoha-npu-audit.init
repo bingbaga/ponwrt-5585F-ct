@@ -8,6 +8,23 @@ RULES=/var/run/airoha-npu-audit.rules
 SETTINGS=/var/run/airoha-npu-audit.settings
 OAF_DB=/etc/airoha-npu-audit/oaf.db
 OAF_CFG=/etc/airoha-npu-audit/custom_oaf.cfg
+TAP_PID=/var/run/airoha-npu-audit.tap.pid
+TAP_IFACES='br-lan eth0 lan1 lan2 lan3 lan4'
+
+stop_tap() {
+	[ -f "$TAP_PID" ] && kill "$(cat "$TAP_PID")" 2>/dev/null
+	rm -f "$TAP_PID"
+}
+
+start_tap() {
+	local iface args=""
+	for iface in $TAP_IFACES; do
+		args="$args --ifname $iface"
+	done
+	# shellcheck disable=SC2086 # interfaces are separate arguments
+	"$CLI" tap $args >/dev/null 2>&1 &
+	echo $! > "$TAP_PID"
+}
 
 load_settings() {
 	config_load airoha_npu_audit
@@ -54,10 +71,13 @@ start() {
 		--max-sample-pkts "$samples" --rules "$RULES" \
 		--oaf-db "$OAF_DB" --oaf-cfg "$OAF_CFG" || return 1
 	printf '%s\n' "$settings" > "$SETTINGS"
+	stop_tap
+	start_tap
 }
 
 stop() {
 	"$CLI" stop || return 1
+	stop_tap
 	rm -f "$SETTINGS"
 }
 

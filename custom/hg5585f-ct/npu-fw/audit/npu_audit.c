@@ -856,6 +856,86 @@ static int parse_packet(const volatile uint8_t *pkt, uint32_t len,
 	return 1;
 }
 
+/* ---------- Software first-packet ring: ARM tap -> Core 5 ---------- */
+
+#ifdef NPU_AUDIT_HOST_TEST
+#define sw_fence() ((void)0)
+#else
+#define sw_fence() mem_fence()
+#endif
+
+static void sw_meta_init(volatile struct npu_audit_sw_meta *meta,
+			 uint32_t write_idx)
+{
+	meta->magic = NPU_AUDIT_SW_MAGIC;
+	meta->version = NPU_AUDIT_ABI_VERSION;
+	meta->write_idx = write_idx;
+	meta->read_idx = write_idx;
+	meta->injected = 0;
+	meta->dropped = 0;
+	meta->parsed = 0;
+	meta->events = 0;
+}
+
+#ifdef NPU_AUDIT_HOST_TEST
+/* Producer side (reference implementation; the ARM tap mirrors it). */
+static int sw_publish(volatile struct npu_audit_sw_meta *meta,
+		      volatile struct npu_audit_sw_slot *slots,
+		      const uint8_t *frame, uint32_t len, uint32_t flags)
+{
+	if (len == 0 || len > NPU_AUDIT_SW_FRAME_MAX)
+		return -1;
+
+	uint32_t write = meta->write_idx;
+	if ((uint32_t)(write - meta->read_idx) >= NPU_AUDIT_SW_RAW_CAP) {
+		meta->dropped++;
+		return -1;
+	}
+
+	volatile struct npu_audit_sw_slot *slot =
+		&slots[write % NPU_AUDIT_SW_RAW_CAP];
+
+	slot->len = 0;
+	for (uint32_t index = 0; index < len; index++)
+		slot->frame[index] = frame[index];
+	slot->flags = flags;
+	sw_fence();
+	slot->len = len;
+	sw_fence();
+	meta->write_idx = write + 1U;
+	meta->injected++;
+	return 0;
+}
+#endif
+
+static volatile struct npu_audit_sw_slot *sw_acquire(
+	volatile struct npu_audit_sw_meta *meta,
+	volatile struct npu_audit_sw_slot *slots)
+{
+	if (meta->magic != NPU_AUDIT_SW_MAGIC ||
+	    meta->version != NPU_AUDIT_ABI_VERSION)
+		return 0;
+
+	uint32_t read = meta->read_idx;
+	uint32_t pending = meta->write_idx - read;
+
+	if (pending == 0)
+		return 0;
+	/* The producer never laps the consumer by more than the ring size;
+	 * recover anyway instead of trusting stale data. */
+	if (pending > NPU_AUDIT_SW_RAW_CAP) {
+		read = meta->write_idx - NPU_AUDIT_SW_RAW_CAP;
+		meta->read_idx = read;
+	}
+	return &slots[read % NPU_AUDIT_SW_RAW_CAP];
+}
+
+static void sw_release(volatile struct npu_audit_sw_meta *meta)
+{
+	meta->read_idx++;
+	meta->parsed++;
+}
+
 /* ---------- Core 5: PPE FOE DPI Auto-Clear with Peterson Lock ---------- */
 
 #ifndef NPU_AUDIT_HOST_TEST
@@ -1191,6 +1271,51 @@ static uint32_t poll_rx16_ring(struct rx16_ring_ctx *ctx, uint16_t qdma_id,
 	return handled;
 }
 
+/* Drain frames injected by the ARM first-packet tap. */
+static void poll_sw_ring(uint32_t ts_ms,
+			 volatile struct npu_audit_stats *stats,
+			 volatile struct npu_audit_ring_meta *rings,
+			 volatile struct npu_audit_l7_event *ev_ring)
+{
+	volatile struct npu_audit_sw_meta *meta =
+		(volatile struct npu_audit_sw_meta *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_SW_META);
+	volatile struct npu_audit_sw_slot *slots =
+		(volatile struct npu_audit_sw_slot *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_SW_RAW);
+
+	for (uint32_t handled = 0; handled < 8U; handled++) {
+		volatile struct npu_audit_sw_slot *slot = sw_acquire(meta, slots);
+
+		if (!slot)
+			return;
+
+		uint32_t len = slot->len;
+		struct parsed_pkt pkt;
+
+		if (parse_packet(slot->frame, len, &pkt) &&
+		    pkt.l7_type != NPU_AUDIT_L7_NONE) {
+			if (pkt.l7_type == NPU_AUDIT_L7_TLS_SNI)
+				stats->l7_tls++;
+			else if (pkt.l7_type == NPU_AUDIT_L7_HTTP_HOST)
+				stats->l7_http++;
+			else if (pkt.l7_type == NPU_AUDIT_L7_DNS_QUERY)
+				stats->l7_dns++;
+			else if (pkt.l7_type == NPU_AUDIT_L7_QUIC_INIT ||
+				 pkt.l7_type == NPU_AUDIT_L7_QUIC_SNI)
+				stats->l7_quic++;
+			emit_l7_event(rings, ev_ring, ts_ms, NPU_AUDIT_SW_QDMA_ID,
+				     0xffffU, 0x1bU, 0U, (uint16_t)len, 0U,
+				     &pkt, slot->frame);
+			meta->events++;
+		} else {
+			stats->l7_other++;
+		}
+
+		slot->len = 0;
+		mem_fence();
+		sw_release(meta);
+	}
+}
+
 static uint32_t run_core5(uint32_t arg, volatile struct airoha_npu_aux_slot *slot)
 {
 	volatile struct npu_audit_hdr *hdr =
@@ -1230,6 +1355,19 @@ static uint32_t run_core5(uint32_t arg, volatile struct airoha_npu_aux_slot *slo
 		rings->rule_hit_capacity = NPU_AUDIT_RULE_HIT_CAP;
 		mem_fence();
 		hdr->magic = NPU_AUDIT_MAGIC;
+	}
+
+	/* Adopt the tap ring; frames queued while Core 5 was stopped are stale. */
+	{
+		volatile struct npu_audit_sw_meta *sw_meta =
+			(volatile struct npu_audit_sw_meta *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_SW_META);
+
+		if (sw_meta->magic != NPU_AUDIT_SW_MAGIC ||
+		    sw_meta->version != NPU_AUDIT_ABI_VERSION)
+			sw_meta_init(sw_meta, 0);
+		else
+			sw_meta->read_idx = sw_meta->write_idx;
+		mem_fence();
 	}
 
 	/* Reset Core 5 per-FOE tracking arrays */
@@ -1290,6 +1428,8 @@ static uint32_t run_core5(uint32_t arg, volatile struct airoha_npu_aux_slot *slo
 		if (ok1)
 			poll_rx16_ring(&q1, 1, ts_ms, max_pkts, foe_dram_base, lock,
 				       stats, rings, ev_ring, foe_pkt_cnt, foe_sig, 0);
+
+		poll_sw_ring(ts_ms, stats, rings, ev_ring);
 
 		polls++;
 		if ((polls & 0x3ffU) == 0U) {

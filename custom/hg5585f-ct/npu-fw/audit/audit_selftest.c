@@ -502,6 +502,40 @@ int main(int argc, char **argv)
 	assert(parse_packet(pkt, plen, &res) == 1 && res.l7_type == NPU_AUDIT_L7_NONE);
 	assert(res.payload_head_len == sizeof(signature) && !memcmp(res.payload_head, signature, sizeof(signature)));
 	puts("PASS 12: TCP payload signature bytes limited to L4 payload");
+	/* 13. Software first-packet ring feeds the same parser */
+	{
+		static struct npu_audit_sw_meta meta;
+		static struct npu_audit_sw_slot slots[NPU_AUDIT_SW_RAW_CAP];
+		volatile struct npu_audit_sw_slot *slot;
+
+		memset(&meta, 0, sizeof(meta));
+		memset(slots, 0, sizeof(slots));
+		sw_meta_init(&meta, 7U);
+		l7len = build_tls_client_hello(l7, "First.Packet.Example");
+		build_eth_ipv4_tcp(pkt, &plen, NULL, 0, 0xc0a80578U, 0x01010101U,
+				   40000, 443, l7, l7len);
+		assert(sw_publish(&meta, slots, pkt, plen, 0) == 0);
+		assert(meta.write_idx == 8U && meta.injected == 1U);
+		slot = sw_acquire(&meta, slots);
+		assert(slot != NULL && slot->len == plen);
+		assert(parse_packet(slot->frame, slot->len, &res) == 1);
+		assert(res.l7_type == NPU_AUDIT_L7_TLS_SNI);
+		assert(strcmp(res.host, "first.packet.example") == 0);
+		sw_release(&meta);
+		assert(meta.read_idx == 8U && meta.parsed == 1U);
+		assert(sw_acquire(&meta, slots) == NULL);
+		for (uint32_t i = 0; i < NPU_AUDIT_SW_RAW_CAP; i++)
+			assert(sw_publish(&meta, slots, pkt, plen, 0) == 0);
+		assert(sw_publish(&meta, slots, pkt, plen, 0) < 0);
+		assert(meta.dropped == 1U);
+		assert(sw_publish(&meta, slots, pkt, 0U, 0) < 0);
+		assert(sw_publish(&meta, slots, pkt, NPU_AUDIT_SW_FRAME_MAX + 1U, 0) < 0);
+		assert(sw_acquire(&meta, slots) != NULL);
+		meta.magic = 0;
+		assert(sw_acquire(&meta, slots) == NULL);
+		puts("PASS 13: software first-packet ring publishes, drains, drops and parses TLS SNI");
+	}
+
 	if (argc > 1) test_real_oaf(argv[1]);
 	puts("ALL NPU AUDIT SELFTESTS PASSED!");
 	return 0;

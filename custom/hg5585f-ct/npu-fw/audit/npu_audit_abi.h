@@ -311,6 +311,34 @@ struct npu_audit_risk {
 #define NPU_OAF_HTTP_URL		4U
 #define NPU_OAF_HTTP_URL_SUFFIX		5U
 #define NPU_OAF_HTTP_URL_WILDCARD	6U
+/* Software first-packet channel (additive, ABI v3). The ARM tap publishes
+ * raw slow-path frames here and Core 5 parses them with the RX16 engine, so
+ * ClientHello / DNS / QUIC Initial packets that precede FOE binding are seen. */
+#define NPU_AUDIT_OFF_SW_META		0xDF000U
+#define NPU_AUDIT_OFF_SW_RAW		0xE0000U
+#define NPU_AUDIT_SW_RAW_CAP		64U
+#define NPU_AUDIT_SW_FRAME_MAX		1536U
+#define NPU_AUDIT_SW_MAGIC		0x53574131U /* "SWA1" */
+#define NPU_AUDIT_SW_QDMA_ID		2U
+
+struct npu_audit_sw_slot {
+	uint32_t len;		/* frame length, 0 while the slot is being filled */
+	uint32_t flags;
+	uint8_t frame[NPU_AUDIT_SW_FRAME_MAX];
+	uint8_t reserved[56];
+};
+
+struct npu_audit_sw_meta {
+	uint32_t magic;
+	uint32_t version;	/* NPU_AUDIT_ABI_VERSION */
+	uint32_t write_idx;	/* producer: ARM tap, monotonically increasing */
+	uint32_t read_idx;	/* consumer: Core 5 */
+	uint32_t injected;
+	uint32_t dropped;
+	uint32_t parsed;
+	uint32_t events;
+};
+
 #define NPU_AUDIT_HTTP_TARGET_MAX	128U
 
 struct npu_oaf_db_hdr {
@@ -409,6 +437,11 @@ _Static_assert(sizeof(struct npu_oaf_app) == 48, "oaf app size");
 _Static_assert(sizeof(struct npu_oaf_rule) == 28, "oaf rule size");
 _Static_assert(sizeof(struct npu_audit_event_class) == 8, "event class size");
 _Static_assert(sizeof(struct npu_audit_http_target) == 132, "http target size");
+_Static_assert(sizeof(struct npu_audit_sw_slot) == 1600, "sw slot size");
+_Static_assert(sizeof(struct npu_audit_sw_meta) == 32, "sw meta size");
+_Static_assert(NPU_AUDIT_OFF_HTTP_TARGETS + 128U * sizeof(struct npu_audit_http_target) <= NPU_AUDIT_OFF_SW_META, "sw meta overlap");
+_Static_assert(NPU_AUDIT_OFF_SW_META + sizeof(struct npu_audit_sw_meta) <= NPU_AUDIT_OFF_SW_RAW, "sw raw overlap");
+_Static_assert(NPU_AUDIT_OFF_SW_RAW + NPU_AUDIT_SW_RAW_CAP * sizeof(struct npu_audit_sw_slot) <= 0x100000U, "sw ring exceeds SHM");
 _Static_assert(sizeof(struct npu_oaf_app_count) == 12, "oaf app count size");
 _Static_assert(sizeof(struct npu_oaf_top_app) == 16, "oaf top app size");
 _Static_assert(sizeof(struct npu_oaf_edge) == 16, "oaf edge size");

@@ -1,0 +1,388 @@
+/* First-packet tap: forwards slow-path frames to NPU Core 5.
+ *
+ * FOE binding happens about half a second after a flow starts, so the RX16
+ * DPI copy never sees ClientHello, DNS queries or QUIC Initial packets. Those
+ * packets are delivered to the CPU anyway. This tap copies the raw frames of
+ * audited ports into a shared-memory ring; Core 5 parses them with the same
+ * engine as RX16. No protocol parsing happens here.
+ */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stddef.h>
+#include <linux/if_ether.h>
+#include <linux/if_packet.h>
+#include <net/if.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "npu_audit_abi.h"
+#include "tap.h"
+
+#ifndef DEBUGFS_ROOT
+#define DEBUGFS_ROOT "/sys/kernel/debug"
+#endif
+#define TAP_SHM DEBUGFS_ROOT "/airoha_npu_aux/shm"
+
+#define TAP_BUDGET 64
+#define TAP_FRAME_MAX 2048
+#define TAP_FLOW_CAP 512
+#define TAP_FLOW_MAX_PKTS 6
+#define TAP_FLOW_WINDOW_MS 3000
+#define TAP_PACKET_CAP 1024
+#define TAP_PACKET_WINDOW_MS 2000
+
+static const char *const tap_default_interfaces[] = {
+	"br-lan", "eth0", "lan1", "lan2", "lan3", "lan4",
+};
+
+struct tap_flow {
+	uint32_t key;
+	uint32_t last_ms;
+	uint8_t count;
+};
+
+static struct tap_flow flows[TAP_FLOW_CAP];
+
+struct tap_packet {
+	uint32_t key;
+	uint32_t seen_ms;
+};
+
+static struct tap_packet packets[TAP_PACKET_CAP];
+static volatile sig_atomic_t tap_stop;
+
+static void tap_on_signal(int signal_number)
+{
+	(void)signal_number;
+	tap_stop = 1;
+}
+
+static uint16_t tap_be16(const uint8_t *p)
+{
+	return (uint16_t)((p[0] << 8) | p[1]);
+}
+
+static int tap_audited_port(uint16_t port)
+{
+	return port == 53 || port == 80 || port == 443 ||
+	       port == 8080 || port == 8443;
+}
+
+int tap_l4_offset(const uint8_t *frame, uint32_t len, uint8_t *proto,
+		  uint16_t *dport, uint16_t *sport)
+{
+	uint32_t eth = 12, ip, l4, payload = 0;
+	uint16_t etype;
+
+	if (len < 34)
+		return 0;
+	etype = tap_be16(frame + eth);
+	while ((etype == ETH_P_8021Q || etype == ETH_P_8021AD) && len >= eth + 4) {
+		eth += 4;
+		etype = tap_be16(frame + eth);
+	}
+	if (etype != ETH_P_IP && etype != ETH_P_IPV6)
+		return 0;
+	ip = eth + 2;
+	if (etype == ETH_P_IP) {
+		uint32_t ihl, total;
+
+		if (len < ip + 20)
+			return 0;
+		ihl = (frame[ip] & 0x0f) * 4;
+		total = tap_be16(frame + ip + 2);
+		if (ihl < 20 || total < ihl || ip + total > len)
+			return 0;
+		*proto = frame[ip + 9];
+		l4 = ip + ihl;
+		payload = total - ihl;
+	} else {
+		uint32_t plen;
+
+		if (len < ip + 40)
+			return 0;
+		*proto = frame[ip + 6];
+		plen = tap_be16(frame + ip + 4);
+		l4 = ip + 40;
+		if (l4 + plen > len)
+			return 0;
+		payload = plen;
+	}
+	if (*proto == IPPROTO_TCP) {
+		uint32_t doff;
+
+		if (payload < 20)
+			return 0;
+		doff = (frame[l4 + 12] >> 4) * 4;
+		if (doff < 20 || doff > payload)
+			return 0;
+		payload -= doff;
+	} else if (*proto == IPPROTO_UDP) {
+		uint32_t ulen;
+
+		if (payload < 8)
+			return 0;
+		ulen = tap_be16(frame + l4 + 4);
+		if (ulen < 8 || ulen > payload)
+			return 0;
+		payload = ulen - 8;
+	} else {
+		return 0;
+	}
+	/* First packets without payload (SYN, handshakes, pure ACKs) carry
+	 * nothing to classify. */
+	if (!payload)
+		return 0;
+	*dport = tap_be16(frame + l4 + 2);
+	*sport = tap_be16(frame + l4);
+	return tap_audited_port(*dport) ? (int)l4 : 0;
+}
+
+int tap_flow_allow(uint32_t key, uint32_t now_ms, uint8_t *count)
+{
+	struct tap_flow *flow = &flows[key % TAP_FLOW_CAP];
+
+	if (flow->key != key ||
+	    (uint32_t)(now_ms - flow->last_ms) >= TAP_FLOW_WINDOW_MS) {
+		flow->key = key;
+		flow->count = 0;
+	}
+	flow->last_ms = now_ms;
+	if (flow->count >= TAP_FLOW_MAX_PKTS)
+		return 0;
+	flow->count++;
+	if (count)
+		*count = flow->count;
+	return 1;
+}
+
+int tap_packet_duplicate(uint32_t key, uint32_t now_ms)
+{
+	struct tap_packet *packet = &packets[key % TAP_PACKET_CAP];
+
+	if (packet->key == key &&
+	    (uint32_t)(now_ms - packet->seen_ms) < TAP_PACKET_WINDOW_MS)
+		return 1;
+	packet->key = key;
+	packet->seen_ms = now_ms;
+	return 0;
+}
+
+/* Identity of one packet: ports plus TCP sequence, or ports and length for
+ * UDP. Addresses and the UDP checksum are excluded because NAT changes them
+ * between the ingress and egress copies of the same frame. */
+uint32_t tap_packet_key(const uint8_t *frame, uint32_t l4, uint8_t proto)
+{
+	uint32_t key = 2166136261U + proto;
+	uint32_t span = proto == IPPROTO_TCP ? 8U : 6U;
+
+	for (uint32_t offset = 0; offset < span; offset++)
+		key = (key ^ frame[l4 + offset]) * 16777619U;
+	return key | 1U;
+}
+
+/* Flow identity: addresses and ports, without per-packet fields. */
+static uint32_t tap_flow_key(const uint8_t *frame, uint32_t l4, uint8_t proto)
+{
+	uint32_t key = 5381U + proto;
+
+	for (int offset = -8; offset < 4; offset++)
+		key = (key ^ frame[(int)l4 + offset]) * 16777619U;
+	return key | 1U;
+}
+
+static uint32_t tap_now_ms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
+static int tap_transfer(int fd, const void *buffer, size_t length, off_t offset,
+			int writing)
+{
+	const uint8_t *bytes = buffer;
+
+	while (length) {
+		ssize_t done = writing ? pwrite(fd, bytes, length, offset)
+				       : pread(fd, (void *)bytes, length, offset);
+
+		if (done < 0 && errno == EINTR)
+			continue;
+		if (done <= 0)
+			return -1;
+		bytes += done;
+		offset += done;
+		length -= (size_t)done;
+	}
+	return 0;
+}
+
+/* Mirrors sw_publish() in the Core 5 firmware. */
+static int tap_publish(int shm, const struct npu_audit_sw_meta *meta,
+		       const uint8_t *frame, uint32_t len)
+{
+	static const off_t base = NPU_AUDIT_OFF_SW_RAW;
+	off_t slot = base + (off_t)(meta->write_idx % NPU_AUDIT_SW_RAW_CAP) *
+			      sizeof(struct npu_audit_sw_slot);
+	uint32_t word = len;
+	struct npu_audit_sw_meta next = *meta;
+
+	if (tap_transfer(shm, frame, len, slot + offsetof(struct npu_audit_sw_slot, frame), 1) ||
+	    tap_transfer(shm, &word, sizeof(word), slot + offsetof(struct npu_audit_sw_slot, flags), 1) ||
+	    tap_transfer(shm, &word, sizeof(word), slot, 1))
+		return -1;
+	next.write_idx++;
+	next.injected++;
+	return tap_transfer(shm, &next, sizeof(next), NPU_AUDIT_OFF_SW_META, 1);
+}
+
+static int tap_add_interface(int fd, const char *name)
+{
+	struct sockaddr_ll address;
+	unsigned int index = if_nametoindex(name);
+
+	if (!index)
+		return 1;	/* optional port: not present on every board */
+	memset(&address, 0, sizeof(address));
+	address.sll_family = AF_PACKET;
+	address.sll_protocol = htons(ETH_P_ALL);
+	address.sll_ifindex = (int)index;
+	return bind(fd, (struct sockaddr *)&address, sizeof(address));
+}
+
+int run_tap(int argc, char **argv)
+{
+	const char *interfaces[8];
+	unsigned int count = 0, seen = 0, forwarded = 0, budget_drops = 0;
+	struct npu_audit_sw_meta meta;
+	uint8_t frame[TAP_FRAME_MAX];
+	struct sigaction action;
+	int shm, sock, result = 0, rcvbuf = 262144;
+
+	for (unsigned int index = 0; index + 1 < (unsigned int)argc; index += 2) {
+		if (strcmp(argv[index], "--ifname") || count >= 8) {
+			fprintf(stderr, "usage: airoha-npu-audit tap [--ifname NAME]...\n");
+			return 2;
+		}
+		interfaces[count++] = argv[index + 1];
+	}
+	if (!count) {
+		for (unsigned int index = 0; index < 6; index++)
+			interfaces[count++] = tap_default_interfaces[index];
+	}
+
+	shm = open(TAP_SHM, O_RDWR | O_CLOEXEC);
+	if (shm < 0) {
+		perror(TAP_SHM);
+		return 1;
+	}
+	if (tap_transfer(shm, &meta, sizeof(meta), NPU_AUDIT_OFF_SW_META, 0)) {
+		perror("tap: read shared memory");
+		close(shm);
+		return 1;
+	}
+	if (meta.magic != NPU_AUDIT_SW_MAGIC || meta.version != NPU_AUDIT_ABI_VERSION) {
+		memset(&meta, 0, sizeof(meta));
+		meta.magic = NPU_AUDIT_SW_MAGIC;
+		meta.version = NPU_AUDIT_ABI_VERSION;
+		if (tap_transfer(shm, &meta, sizeof(meta), NPU_AUDIT_OFF_SW_META, 1)) {
+			perror("tap: init shared memory");
+			close(shm);
+			return 1;
+		}
+	}
+
+	sock = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, htons(ETH_P_ALL));
+	if (sock < 0) {
+		perror("tap: packet socket");
+		close(shm);
+		return 1;
+	}
+	setsockopt(sock, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+	for (unsigned int index = 0; index < count; index++) {
+		int bound = tap_add_interface(sock, interfaces[index]);
+
+		if (bound < 0) {
+			close(sock);
+			close(shm);
+			return 1;
+		}
+	}
+
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = tap_on_signal;
+	sigaction(SIGINT, &action, NULL);
+	sigaction(SIGTERM, &action, NULL);
+
+	while (!tap_stop) {
+		struct pollfd waiter = { .fd = sock, .events = POLLIN };
+		int ready = poll(&waiter, 1, 200);
+		unsigned int budget = TAP_BUDGET;
+		ssize_t length;
+
+		if (ready < 0 && errno != EINTR)
+			break;
+		while (budget-- && !tap_stop) {
+			uint8_t proto, flow_count = 0;
+			uint16_t dport = 0, sport = 0;
+			uint32_t key, flow, l4;
+
+			length = recv(sock, frame, sizeof(frame), MSG_DONTWAIT);
+			if (length < 0)
+				break;
+			seen++;
+			l4 = (uint32_t)tap_l4_offset(frame, (uint32_t)length, &proto, &dport, &sport);
+			if (!l4)
+				continue;
+			key = tap_packet_key(frame, l4, proto);
+			if (tap_packet_duplicate(key, tap_now_ms()))
+				continue;
+			flow = tap_flow_key(frame, l4, proto);
+			if (!tap_flow_allow(flow, tap_now_ms(), &flow_count)) {
+				budget_drops++;
+				continue;
+			}
+			if (tap_transfer(shm, &meta, sizeof(meta), NPU_AUDIT_OFF_SW_META, 0)) {
+				result = 1;
+				goto out;
+			}
+			if (meta.magic != NPU_AUDIT_SW_MAGIC) {
+				result = 1;
+				goto out;
+			}
+			if ((uint32_t)(meta.write_idx - meta.read_idx) >= NPU_AUDIT_SW_RAW_CAP) {
+				meta.dropped++;
+				if (tap_transfer(shm, &meta, sizeof(meta), NPU_AUDIT_OFF_SW_META, 1)) {
+					result = 1;
+					goto out;
+				}
+				continue;
+			}
+			if (tap_publish(shm, &meta, frame, (uint32_t)length)) {
+				result = 1;
+				goto out;
+			}
+			forwarded++;
+		}
+	}
+out:
+	printf("{\"seen\":%u,\"forwarded\":%u,\"flow_budget_drops\":%u,\"ring_dropped\":%u}\n",
+	       seen, forwarded, budget_drops, meta.dropped);
+	close(sock);
+	close(shm);
+	return result;
+}
