@@ -27,6 +27,11 @@ def jmp(op, k, target, jf=None):
         emit(J, op, k, 0, 0)
 
 emit(S, "BPF_LDX|BPF_W|BPF_IMM", 0)
+# Scratch word 3 holds the TCP data offset. Only the TCP paths write
+# it, but the kernel refuses a classic program that reads a scratch
+# word which some path leaves unwritten, so clear it for every path.
+emit(S, "BPF_LD|BPF_W|BPF_IMM", 0)
+emit(S, "BPF_ST", 3)
 emit(S, "BPF_LD|BPF_H|BPF_IND", 12, label="ETH1")
 jmp("BPF_JMP|BPF_JEQ|BPF_K", 0x8100, "VLAN1")
 jmp("BPF_JMP|BPF_JEQ|BPF_K", 0x88a8, "VLAN1")
@@ -136,10 +141,11 @@ emit(S, "BPF_RET|BPF_K", 0)
 emit(S, "BPF_LD|BPF_H|BPF_IND", 2, label="PORT")
 for port in (53, 80, 443, 8080, 8443):
     jmp("BPF_JMP|BPF_JEQ|BPF_K", port, "ACCEPT")
-# Replies from an audited port only when they start a TLS handshake record:
-# a TLS 1.2 certificate is plaintext there, and an HTTP response starts
-# with HTTP. Application data and downloads start with 0x17 and never
-# reach the tap.
+# Replies from an audited port only when they start a TLS handshake record,
+# where the certificate of TLS 1.2 is plaintext, or with "HT", the start of
+# an HTTP response. Application data and downloads start with 0x17 and never
+# reach the tap. Jump shapes follow the destination port chain above: the
+# kernel converts a classic program wrongly for some other shapes.
 emit(S, "BPF_LD|BPF_H|BPF_IND", 0, label="SPORT")
 for port in (80, 443, 8080, 8443):
     jmp("BPF_JMP|BPF_JEQ|BPF_K", port, "REPLY")
@@ -149,17 +155,19 @@ emit(S, "BPF_ALU|BPF_ADD|BPF_X", 0)
 emit(S, "BPF_MISC|BPF_TAX", 0)
 emit(S, "BPF_LD|BPF_B|BPF_IND", 0)
 jmp("BPF_JMP|BPF_JEQ|BPF_K", 0x16, "ACCEPT")
-emit(S, "BPF_LD|BPF_W|BPF_IND", 0)
-jmp("BPF_JMP|BPF_JEQ|BPF_K", 0x48545450, "ACCEPT")
-emit(S, "BPF_RET|BPF_K", 0)
+emit(S, "BPF_LD|BPF_H|BPF_IND", 0)
+emit(S, "BPF_ALU|BPF_XOR|BPF_K", 0x4854)
+jmp("BPF_JMP|BPF_JEQ|BPF_K", 0, None, jf="DROP")
 emit(S, "BPF_RET|BPF_K", "TAP_BPF_ACCEPT", label="ACCEPT")
+emit(S, "BPF_RET|BPF_K", 0, label="DROP")
+
 
 for index, target, is_true in fixups:
     if target is None:
         continue
     assert target in labels, target
     offset = labels[target] - index - 1
-    assert offset > 0, ("backward jump", index, target)
+    assert offset >= 0, ("backward jump", index, target)
     kind, args = prog[index]
     if len(args) == 2:
         args[1] = offset

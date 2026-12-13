@@ -150,6 +150,7 @@ static uint32_t run(const uint8_t *p, int len)
 		case BPF_ALU|BPF_ADD|BPF_K: a += k; break;
 		case BPF_ALU|BPF_ADD|BPF_X: a += x; break;
 		case BPF_ALU|BPF_AND|BPF_K: a &= k; break;
+		case BPF_ALU|BPF_XOR|BPF_K: a ^= k; break;
 		case BPF_ALU|BPF_LSH|BPF_K: a <<= k; break;
 	case BPF_ALU|BPF_RSH|BPF_K: a >>= k; break;
 		case BPF_ALU|BPF_NEG: a = 0U - a; break;
@@ -415,6 +416,7 @@ static uint32_t run(const uint8_t *p, int len)
 		case BPF_ALU|BPF_ADD|BPF_K: a += k; break;
 		case BPF_ALU|BPF_ADD|BPF_X: a += x; break;
 		case BPF_ALU|BPF_AND|BPF_K: a &= k; break;
+		case BPF_ALU|BPF_XOR|BPF_K: a ^= k; break;
 		case BPF_ALU|BPF_LSH|BPF_K: a <<= k; break;
 	case BPF_ALU|BPF_RSH|BPF_K: a >>= k; break;
 		case BPF_ALU|BPF_NEG: a = 0U - a; break;
