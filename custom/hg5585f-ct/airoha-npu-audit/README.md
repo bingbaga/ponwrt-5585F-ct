@@ -76,7 +76,8 @@ destination ports, so ICMP floods, pure ACKs and download data never reach the
 tap process. Replies are captured only when they start a TLS handshake record
 or an HTTP response, because the plaintext certificate of TLS 1.2 is there;
 every other parser works on client requests.
-The service starts and stops it together with the auditor. `snapshot`
+The service starts and stops it together with the auditor, logs its exit
+statistics with the tag airoha-npu-audit-tap and starts it again when it exits. `snapshot`
 reports the ring as `sw`: injected, dropped, pending, parsed and events.
 Core 5 discards frames left over from a previous run and zeroes these
 counters whenever the auditor starts, including at boot.
