@@ -10,7 +10,9 @@ This tool reads src/lib/ndpi_content_match.c.inc from
 https://github.com/ntop/nDPI and appends one protocol-agnostic suffix rule
 per host to a copy of the base library. Protocols already present in the
 base library (by application id) get the new hosts under their existing
-name and class; every other protocol becomes a new application.
+name and class; every other protocol becomes a new application with a
+Chinese name. nDPI categories map to the classes of the base library plus
+the classes listed in NEW_CLASSES, which are appended when missing.
 """
 
 from __future__ import annotations
@@ -30,11 +32,9 @@ ENTRY = re.compile(
 )
 HOST = re.compile(r"^[a-z0-9*](?:[a-z0-9.*-]*[a-z0-9*])?$")
 
-# nDPI categories that are not imported.
-EXCLUDED = {"ADULT_CONTENT", "WEAPONS", "VIOLENCE", "DRUGS", "GAMBLING"}
-
-# nDPI category -> class of the base library. Anything not listed and not
-# excluded lands in 网页资讯.
+# nDPI category -> class name. Unknown categories land in 网页资讯. The
+# category-only lists of nDPI (adult content, weapons, violence, drugs)
+# carry no protocol and are not read at all.
 CLASS_OF_CATEGORY = {
     "GAME": "游戏对战",
     "VOIP": "实时通话",
@@ -49,15 +49,64 @@ CLASS_OF_CATEGORY = {
     "MAIL": "办公协作",
     "PRODUCTIVITY": "办公协作",
     "REMOTE_ACCESS": "办公协作",
+    "CYBERSECURITY": "办公协作",
     "CLOUD": "云盘同步",
-    "NETWORK": "云盘同步",
-    "SW_UPDATE": "云盘同步",
-    "CDN_PROXY": "云盘同步",
-    "DATA_TRANSFER": "云盘同步",
     "DATABASE": "云盘同步",
     "DOWNLOAD_FT": "高速下载",
+    "DATA_TRANSFER": "云盘同步",
     "VPN": "代理隧道",
+    "ADVERTISEMENT": "广告与追踪",
+    "SW_UPDATE": "系统与更新",
+    "NETWORK": "CDN 与网络服务",
+    "CONNECTIVITY_CHECK": "CDN 与网络服务",
+    "CDN_PROXY": "CDN 与网络服务",
+    "ARTIFICIAL_INTELLIGENCE": "人工智能",
+    "VIRTUAL_ASSISTANT": "智能设备与物联网",
 }
+
+# Protocols whose nDPI category does not describe them well enough.
+CLASS_OF_PROTOCOL = {
+    "ZOOM": "办公协作",
+    "ADOBE_CONNECT": "办公协作",
+    "GOOGLE_MEET": "办公协作",
+    "CITRIX": "办公协作",
+    "PROTON_PASS": "办公协作",
+    "XIAOMI": "智能设备与物联网",
+    "HUAWEI": "智能设备与物联网",
+    "HUAWEI_CLOUD": "云盘同步",
+    "TESLA_SERVICES": "智能设备与物联网",
+    "SONOS": "智能设备与物联网",
+    "APPLE_PUSH": "系统与更新",
+    "CANONICAL": "系统与更新",
+    "NVIDIA": "系统与更新",
+    "CRASHLYSTICS": "广告与追踪",
+    "YANDEX_METRIKA": "广告与追踪",
+    "CLOUDFLARE": "CDN 与网络服务",
+    "CACHEFLY": "CDN 与网络服务",
+    "OPENDNS": "CDN 与网络服务",
+    "DNSCRYPT": "CDN 与网络服务",
+    "DOH_DOT": "CDN 与网络服务",
+    "OCSP": "CDN 与网络服务",
+    "OOKLA": "CDN 与网络服务",
+    "UBIQUITY": "CDN 与网络服务",
+    "NTOP": "CDN 与网络服务",
+    "DATASAVER": "代理隧道",
+    "AMAZON_ALEXA": "智能设备与物联网",
+    "APPLE_SIRI": "智能设备与物联网",
+    "OPENAI": "人工智能",
+    "CHATGPT": "人工智能",
+    "COPILOT": "人工智能",
+    "PERPLEXITY": "人工智能",
+}
+
+# Classes added to the base library, with the base library's tag scheme.
+NEW_CLASSES = [
+    ("CDN 与网络服务", "q3"),
+    ("系统与更新", "bulk"),
+    ("广告与追踪", "bulk"),
+    ("人工智能", "q3"),
+    ("智能设备与物联网", "q1"),
+]
 
 # nDPI protocols that are applications of the base library.
 ALIAS = {
@@ -71,74 +120,104 @@ ALIAS = {
     "GITHUB": 8087,
     "STEAM": 2152,
     "TAOBAO": 4001,
+    "TENCENTVIDEO": 3003,
 }
 
 NAME_OF_PROTOCOL = {
-    "XIAOMI": "小米服务",
-    "GOOGLE_SERVICES": "谷歌服务",
-    "GOOGLE_DOCS": "谷歌文档",
-    "GOOGLE_MEET": "Google Meet",
-    "GMAIL": "Gmail",
-    "PLAY_STORE": "谷歌应用商店",
-    "APPLE_PUSH": "苹果推送",
-    "APPLE_ICLOUD": "iCloud",
-    "APPLE_STORE": "苹果应用商店",
-    "APPLE_ITUNES": "iTunes",
-    "APPLE_SIRI": "Siri",
-    "HUAWEI_CLOUD": "华为云",
-    "NETEASE_GAMES": "网易游戏",
-    "TENCENT_VIDEO": "腾讯视频",
-    "SINA_WEIBO": "新浪微博",
-    "DINGTALK": "钉钉",
-    "TAOBAO": "淘宝",
-    "WEIBO": "新浪微博",
-    "GOOGLE_CLOUD": "谷歌云",
-    "GOOGLE": "谷歌服务",
-    "GOOGLE_DRIVE": "谷歌云盘",
-    "GOOGLE_MAPS": "谷歌地图",
-    "AMAZON_AWS": "亚马逊云",
-    "AMAZON": "亚马逊",
-    "APPLE": "苹果服务",
-    "ICLOUD": "iCloud",
-    "MICROSOFT": "微软服务",
-    "MICROSOFT_365": "Microsoft 365",
-    "AZURE": "微软云",
-    "OFFICE": "Office",
+    "YANDEX_DIRECT": "Yandex 广告",
+    "CHARACTER_AI": "Character.AI", "PROTON_LUMO": "Proton Lumo",
+    "JANITORAI": "JanitorAI", "ANTHROPIC": "Anthropic",
+    "GOOGLE_MEET": "Google Meet", "GOOGLE_CHAT": "Google Chat",
+    "VIBER": "Viber", "FACEBOOK_MESSENGER": "Messenger",
+    "KAKAOTALK": "KakaoTalk", "QQ": "腾讯 QQ", "WECHAT": "微信",
+    "TELEGRAM": "Telegram", "SIGNAL": "Signal", "KIK": "Kik",
+    "LINE": "LINE", "PROTON_MEET": "Proton Meet", "IRC": "IRC",
+    "DINGTALK": "钉钉", "PALTALK": "Paltalk",
+    "YOUTUBE_KIDS": "YouTube 儿童",
+    "AMAZON_AWS": "亚马逊云", "BLOOMBERG": "彭博",
+    "SALESFORCE": "Salesforce", "APPLE_PUSH": "苹果推送",
+    "DROPBOX": "Dropbox", "GOOGLE_DRIVE": "谷歌云盘",
+    "MICROSOFT_AZURE": "微软云", "CANONICAL": "Ubuntu 更新",
+    "GOOGLE_CLOUD": "谷歌云", "CACHEFLY": "CacheFly CDN",
+    "YANDEX_DISK": "Yandex 网盘", "YANDEX_CLOUD": "Yandex 云",
+    "PROTON_PASS": "Proton Pass", "PROTON_DRIVE": "Proton Drive",
+    "HUAWEI_CLOUD": "华为云", "AWS_KINESIS": "AWS Kinesis",
+    "GOOGLE_DOCS": "谷歌文档", "MSTEAMS": "Microsoft Teams",
+    "MICROSOFT_365": "Microsoft 365", "SLACK": "Slack",
+    "GITLAB": "GitLab", "GOOGLE_CLASSROOM": "谷歌课堂",
+    "PROTON_DOCS": "Proton Docs", "PROTON_WALLET": "Proton Wallet",
+    "CYBERSECURITY": "网络安全", "CLICKHOUSE": "ClickHouse",
+    "CRASHLYSTICS": "Crashlytics 崩溃上报",
+    "WHATSAPP_FILES": "WhatsApp 文件", "BITTORRENT": "BT 下载",
+    "PASTEBIN": "Pastebin", "SYNCTHING": "Syncthing",
+    "PLAYSTATION": "PlayStation", "XBOX": "Xbox", "BLIZZARD": "暴雪",
+    "WORLDOFWARCRAFT": "魔兽世界", "NINTENDO": "任天堂",
+    "ACTIVISION": "动视", "RIOTGAMES": "Riot 游戏",
+    "EPICGAMES": "Epic 游戏", "FREEFIRE": "Free Fire", "NEXON": "Nexon",
+    "ELECTRONICARTS": "EA 游戏", "SUPERCELL": "Supercell",
+    "GEFORCENOW": "GeForce NOW", "ROBLOX": "Roblox", "DOTA2": "Dota 2",
+    "GAIJIN": "Gaijin 游戏", "NETEASE_GAMES": "网易游戏",
+    "PATHOFEXILE": "流放之路", "TESO": "上古卷轴 OL",
+    "COD_MOBILE": "使命召唤手游", "VIVOX": "Vivox 语音",
+    "ROCKSTAR_GAMES": "Rockstar 游戏", "DOFUS": "Dofus",
+    "BLACKNUT": "Blacknut", "BOOSTEROID": "Boosteroid",
+    "MS_OUTLOOK": "Outlook", "GMAIL": "Gmail",
+    "YANDEX_MAIL": "Yandex 邮箱", "PROTON_MAIL": "Proton Mail",
+    "YOUTUBE_UPLOAD": "YouTube 上传", "OCS": "OCS", "RUTUBE": "Rutube",
+    "LASTFM": "Last.fm", "SPOTIFY": "Spotify", "DEEZER": "Deezer",
+    "SOUNDCLOUD": "SoundCloud", "IHEARTRADIO": "iHeartRadio",
+    "TIDAL": "Tidal", "TUNEIN": "TuneIn", "SIRIUSXMRADIO": "SiriusXM",
+    "YANDEX_MUSIC": "Yandex 音乐", "SONOS": "Sonos",
+    "OOKLA": "Ookla 测速", "UBIQUITY": "Ubiquiti", "NTOP": "ntop",
+    "DOH_DOT": "DoH/DoT 加密 DNS", "OCSP": "OCSP 证书查询",
+    "DNSCRYPT": "DNSCrypt", "EAQ": "EAQ", "TESLA_SERVICES": "特斯拉",
+    "CITRIX": "Citrix", "PROTON_CALENDAR": "Proton 日历",
+    "TEAMVIEWER": "TeamViewer", "ANYDESK": "AnyDesk",
+    "DUCKDUCKGO": "DuckDuckGo", "EBAY": "eBay",
+    "YANDEX_MARKET": "Yandex 市场", "SHEIN": "SHEIN", "TEMU": "Temu",
+    "INSTAGRAM": "Instagram", "FACEBOOK_REEL_STORY": "Facebook Reels",
+    "TWITTER": "Twitter", "SINA_WEIBO": "新浪微博", "SINA": "新浪",
+    "SNAPCHAT": "Snapchat", "LINKEDIN": "LinkedIn", "TUMBLR": "Tumblr",
+    "REDDIT": "Reddit", "PINTEREST": "Pinterest", "LIKEE": "Likee",
+    "BADOO": "Badoo", "VK": "VK", "BLUESKY": "Bluesky",
+    "MASTODON": "Mastodon", "THREADS": "Threads",
+    "APPLE_ITUNES": "iTunes", "PANDORA": "Pandora", "IQIYI": "爱奇艺",
+    "HULU": "Hulu", "DISNEYPLUS": "Disney+", "VIMEO": "Vimeo",
+    "PLURALSIGHT": "Pluralsight", "DAZN": "DAZN", "1KXUN": "1KXUN",
+    "APPLETVPLUS": "Apple TV+", "DIRECTV": "DirecTV", "HBO": "HBO",
+    "VUDU": "Vudu", "SHOWTIME": "Showtime",
+    "DAILYMOTION": "Dailymotion", "LIVESTREAM": "Livestream",
+    "PEACOCK": "Peacock", "PARAMOUNTPLUS": "Paramount+",
+    "RUMBLE": "Rumble", "ESPN": "ESPN",
+    "APPLESTORE": "苹果应用商店", "PLAYSTORE": "谷歌应用商店",
     "WINDOWS_UPDATE": "微软更新",
-    "ALIBABA": "阿里巴巴",
-    "ALICLOUD": "阿里云",
-    "TENCENT": "腾讯服务",
-    "WECHAT": "微信",
-    "BAIDU": "百度",
-    "BYTEDANCE": "字节跳动",
-    "DOUYIN": "抖音",
-    "TIKTOK": "TikTok",
-    "NETEASE": "网易",
-    "HUAWEI": "华为服务",
-    "OPPO": "OPPO 服务",
-    "VIVO": "vivo 服务",
-    "SAMSUNG": "三星服务",
-    "GITHUB": "github",
-    "GITLAB": "GitLab",
-    "OPENAI": "OpenAI",
-    "CHATGPT": "ChatGPT",
-    "ANTHROPIC": "Anthropic",
-    "CLOUDFLARE": "Cloudflare",
-    "TELEGRAM": "Telegram",
-    "SIGNAL": "Signal",
-    "LINE": "LINE",
-    "INSTAGRAM": "Instagram",
-    "X": "X",
-    "TWITTER": "Twitter",
-    "REDDIT": "Reddit",
-    "NETFLIX": "Netflix",
-    "SPOTIFY": "Spotify",
-    "DISNEY": "Disney+",
-    "PAYPAL": "PayPal",
-    "VOLCENGINE": "火山引擎",
-    "HTTP_DOWNLOAD": "HTTP 下载",
-    "TLS": "TLS",
-    "QUIC": "QUIC",
+    "AMAZON_VIDEO": "亚马逊视频", "NETFLIX": "Netflix", "TWITCH": "Twitch",
+    "ZOOM": "Zoom 会议", "IFLIX": "iflix",
+    "ADOBE_CONNECT": "Adobe Connect", "KICK": "Kick",
+    "APPLE_SIRI": "Siri", "AMAZON_ALEXA": "Amazon Alexa",
+    "YANDEX_ALICE": "Yandex Alice",
+    "WEBEX": "Webex", "FUZE": "Fuze", "GOTO": "GoTo", "MUMBLE": "Mumble",
+    "TOR": "Tor", "HOTSPOT_SHIELD": "Hotspot Shield",
+    "OPERA_VPN": "Opera VPN", "ICLOUD_PRIVATE_RELAY": "iCloud 私密中继",
+    "SOFTETHER": "SoftEther", "TUNNELBEAR": "TunnelBear",
+    "CLOUDFLARE_WARP": "Cloudflare WARP", "PSIPHON": "Psiphon",
+    "TAILSCALE": "Tailscale", "PROTONVPN": "Proton VPN",
+    "MULLVAD": "Mullvad", "PIA": "Private Internet Access",
+    "NORDVPN": "NordVPN", "SURFSHARK": "Surfshark",
+    "CACTUSVPN": "CactusVPN", "WINDSCRIBE": "Windscribe",
+    "LAGOFAST": "LagoFast 加速器", "GEARUP_BOOSTER": "GearUP 加速器",
+    "HAMACHI": "Hamachi", "LIBP2P": "libp2p",
+    "AMAZON": "亚马逊", "APPLE": "苹果服务", "APPLE_ICLOUD": "iCloud",
+    "CNN": "CNN", "DIGITALOCEAN": "DigitalOcean",
+    "DATASAVER": "Google Data Saver", "MICROSOFT": "微软服务",
+    "GOOGLE_SERVICES": "谷歌服务", "GOOGLE_MAPS": "谷歌地图",
+    "WIKIPEDIA": "维基百科", "YAHOO": "Yahoo", "WAZE": "Waze",
+    "CLOUDFLARE": "Cloudflare", "OPENDNS": "OpenDNS",
+    "ALIBABA": "阿里巴巴", "ALICLOUD": "阿里云",
+    "ACCUWEATHER": "AccuWeather", "XIAOMI": "小米服务",
+    "MOZILLA": "Mozilla", "YANDEX": "Yandex",
+    "YANDEX_METRIKA": "Yandex 统计", "NVIDIA": "NVIDIA",
+    "PROTON": "Proton", "HUAWEI": "华为服务", "NAVER": "Naver",
 }
 
 
@@ -175,21 +254,23 @@ def parse_match(text: str):
 
 def convert(base: str, match: str):
     """Returns (merged text, stats)."""
-    classes, apps = parse_base(base)
+    base_classes, apps = parse_base(base)
+    classes = list(base_classes)
     known = {name for name, _ in classes}
+    for name, tag in NEW_CLASSES:
+        if name not in known:
+            classes.append((name, tag))
+            known.add(name)
     next_id = max(NEW_APP_ID, max(apps, default=0) + 1)
     rules = 0
     # class name -> protocol -> [application id, name, [hosts]]
     grouped = {}
-    stats = {"hosts": 0, "skipped_category": 0, "skipped_host": 0, "apps": 0}
+    stats = {"hosts": 0, "skipped_host": 0}
     for protocol, category, display, host in parse_match(match):
-        if category in EXCLUDED:
-            stats["skipped_category"] += 1
-            continue
         if not HOST.match(host) or len(host) > 80 or set(host) == {"*"}:
             stats["skipped_host"] += 1
             continue
-        class_name = CLASS_OF_CATEGORY.get(category, "网页资讯")
+        class_name = CLASS_OF_PROTOCOL.get(protocol) or CLASS_OF_CATEGORY.get(category, "网页资讯")
         if class_name not in known:
             class_name = "网页资讯"
         if protocol in ALIAS and ALIAS[protocol] in apps:
@@ -204,7 +285,6 @@ def convert(base: str, match: str):
             next_id += 1
             name = NAME_OF_PROTOCOL.get(protocol) or display or protocol.title()
             name = name.encode("utf-8")[:39].decode("utf-8", "ignore")
-            stats["apps"] += 1
         grouped.setdefault(class_name, {}).setdefault(protocol, [app_id, name, []])[2].append(host)
         stats["hosts"] += 1
 
@@ -227,7 +307,9 @@ def convert(base: str, match: str):
                 out.append(f"{app_id} {app_name}:{blocks}")
                 rules += len(hosts[start:start + 12])
     new_apps = {app for by_class in grouped.values() for app, _, _ in by_class.values()} - set(apps)
-    stats.update(rules=rules, base_rules=base_rules, base_apps=len(apps), new_apps=len(new_apps))
+    new_names = {name for name, _ in NEW_CLASSES} & set(grouped)
+    stats.update(rules=rules, base_rules=base_rules, base_apps=len(apps),
+                 new_apps=len(new_apps), new_classes=sorted(new_names))
     if base_rules + rules > MAX_RULES:
         raise SystemExit(f"error: {base_rules + rules} rules exceed the {MAX_RULES} rule limit")
     if len(apps) + len(new_apps) > MAX_APPS:
@@ -247,8 +329,8 @@ def main() -> int:
                           args.match.read_text(encoding="utf-8"))
     args.out.write_text(text, encoding="utf-8")
     print(f"{stats['hosts']} hosts from nDPI: {stats['rules']} rules in {stats['new_apps']} new "
-          f"applications, {stats['skipped_category']} excluded by category, "
-          f"{stats['skipped_host']} unusable hosts; "
+          f"applications, {stats['skipped_host']} unusable hosts, "
+          f"new classes {', '.join(stats['new_classes']) or 'none'}; "
           f"{stats['base_rules']} + {stats['rules']} rules, "
           f"{stats['base_apps'] + stats['new_apps']} applications")
     return 0

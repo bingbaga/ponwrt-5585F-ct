@@ -63,9 +63,13 @@ class NdpiOafTest(unittest.TestCase):
             self.assertIn("20003 TLS:[;;;tls.example;;]", lines)
             # NDPI_PROTOCOL_GAME is a category name, not an application.
             self.assertIn("20002 Steam:[;;;store.steampowered.com;;]", lines)
-            cloud = len(lines) - 1 - lines[::-1].index("#class 云盘同步 @bulk")
-            self.assertLess(lines.index("8079 谷歌:[;;;googleapis.com;;]"), cloud)
-            self.assertGreater(lines.index("20003 TLS:[;;;tls.example;;]"), cloud)
+            iot = lines.index("#class 智能设备与物联网 @q1")
+            cdn = lines.index("#class CDN 与网络服务 @q3")
+            self.assertLess(lines.index("8079 谷歌:[;;;googleapis.com;;]"), iot)
+            self.assertGreater(lines.index("20001 小米服务:[;;;xiaomi.com;;]"), iot)
+            self.assertGreater(lines.index("20003 TLS:[;;;tls.example;;]"), cdn)
+            # Classes that no protocol uses are not added.
+            self.assertNotIn("#class 系统与更新 @bulk", lines)
             # Invalid hosts, address lists and category-only lists are left out.
             self.assertNotIn("bad_host", text)
             self.assertNotIn("xvideos", text)
@@ -79,7 +83,7 @@ class NdpiOafTest(unittest.TestCase):
                             str(PACKAGE / "src/airoha-npu-audit.c"),
                             str(PACKAGE / "src/oaf.c"), str(PACKAGE / "src/tap.c"),
                             "-o", str(binary)], check=True)
-            for path, expected in ((base, (3, 2, 2)), (merged, (3, 5, 6))):
+            for path, expected in ((base, (3, 2, 2)), (merged, (5, 5, 6))):
                 done = subprocess.run([str(binary), "compile-db", str(path), str(root / "oaf.db")],
                                       capture_output=True, text=True)
                 self.assertEqual(done.returncode, 0, done.stderr)
