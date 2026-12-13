@@ -624,6 +624,17 @@ int main(int argc, char **argv)
 		assert(strcmp(res.host, "first.packet.example") == 0);
 		sw_release(&meta);
 		assert(meta.read_idx == 9U && meta.parsed == 2U);
+		/* One event per flow, protocol and name while a stream is re-published. */
+		static struct npu_audit_sw_event recent[NPU_AUDIT_SW_EVENT_CAP];
+		memset(recent, 0, sizeof(recent));
+		assert(sw_event_recent(recent, &res, 1000) == 0);
+		assert(sw_event_recent(recent, &res, 2000) == 1);
+		assert(sw_event_recent(recent, &res, 1000 + NPU_AUDIT_SW_EVENT_WINDOW_MS) == 0);
+		res.host[0] ^= 1;
+		assert(sw_event_recent(recent, &res, 4000) == 0);
+		res.host[0] ^= 1;
+		res.l7_type = NPU_AUDIT_L7_HTTP_HOST;
+		assert(sw_event_recent(recent, &res, 4001) == 0);
 		assert(sw_acquire(&meta, slots) == NULL);
 		for (uint32_t i = 0; i < NPU_AUDIT_SW_RAW_CAP; i++)
 			assert(sw_publish(&meta, slots, pkt, plen, 0) == 0);

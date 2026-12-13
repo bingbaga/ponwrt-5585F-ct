@@ -320,6 +320,11 @@ struct npu_audit_risk {
 #define NPU_AUDIT_SW_FRAME_MAX		2560U
 #define NPU_AUDIT_SW_MAGIC		0x53574131U /* "SWA1" */
 #define NPU_AUDIT_SW_QDMA_ID		2U
+/* Recent first-packet events, used by Core 5 to publish one event per
+ * flow, protocol and name while the tap re-publishes a growing stream. */
+#define NPU_AUDIT_OFF_SW_EVENTS	(NPU_AUDIT_OFF_SW_META + 32U)
+#define NPU_AUDIT_SW_EVENT_CAP		64U
+#define NPU_AUDIT_SW_EVENT_WINDOW_MS	3000U
 
 struct npu_audit_sw_slot {
 	uint32_t len;		/* frame length, 0 while the slot is being filled */
@@ -440,7 +445,8 @@ _Static_assert(sizeof(struct npu_audit_http_target) == 132, "http target size");
 _Static_assert(sizeof(struct npu_audit_sw_slot) == 2624, "sw slot size");
 _Static_assert(sizeof(struct npu_audit_sw_meta) == 32, "sw meta size");
 _Static_assert(NPU_AUDIT_OFF_HTTP_TARGETS + 128U * sizeof(struct npu_audit_http_target) <= NPU_AUDIT_OFF_SW_META, "sw meta overlap");
-_Static_assert(NPU_AUDIT_OFF_SW_META + sizeof(struct npu_audit_sw_meta) <= NPU_AUDIT_OFF_SW_RAW, "sw raw overlap");
+_Static_assert(NPU_AUDIT_OFF_SW_META + sizeof(struct npu_audit_sw_meta) <= NPU_AUDIT_OFF_SW_EVENTS, "sw events overlap");
+_Static_assert(NPU_AUDIT_OFF_SW_EVENTS + NPU_AUDIT_SW_EVENT_CAP * 8U <= NPU_AUDIT_OFF_SW_RAW, "sw raw overlap");
 _Static_assert(NPU_AUDIT_OFF_SW_RAW + NPU_AUDIT_SW_RAW_CAP * sizeof(struct npu_audit_sw_slot) <= 0x100000U, "sw ring exceeds SHM");
 _Static_assert(sizeof(struct npu_oaf_app_count) == 12, "oaf app count size");
 _Static_assert(sizeof(struct npu_oaf_top_app) == 16, "oaf top app size");

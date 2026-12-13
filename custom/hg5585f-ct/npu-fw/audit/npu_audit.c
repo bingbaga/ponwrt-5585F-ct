@@ -976,6 +976,37 @@ static void sw_release(volatile struct npu_audit_sw_meta *meta)
 	meta->parsed++;
 }
 
+struct npu_audit_sw_event {
+	uint32_t key;
+	uint32_t ms;
+};
+
+/* The tap re-publishes a TCP stream while it grows, so the same ClientHello
+ * is parsed once more with every segment: one event per flow, protocol and
+ * name within the window. */
+static int sw_event_recent(volatile struct npu_audit_sw_event *recent,
+			   const struct parsed_pkt *pkt, uint32_t ts_ms)
+{
+	volatile struct npu_audit_sw_event *slot;
+	uint32_t key = 2166136261U ^ pkt->l7_type ^ (uint32_t)pkt->proto_l4;
+
+	for (uint32_t index = 0; index < 4U; index++) {
+		key = (key ^ pkt->src_ip[index]) * 16777619U;
+		key = (key ^ pkt->dst_ip[index]) * 16777619U;
+	}
+	key = (key ^ pkt->src_port) * 16777619U;
+	key = (key ^ pkt->dst_port) * 16777619U;
+	for (uint32_t index = 0; index < pkt->host_len && index < sizeof(pkt->host); index++)
+		key = (key ^ (uint8_t)pkt->host[index]) * 16777619U;
+	key |= 1U;
+	slot = &recent[key % NPU_AUDIT_SW_EVENT_CAP];
+	if (slot->key == key && (uint32_t)(ts_ms - slot->ms) < NPU_AUDIT_SW_EVENT_WINDOW_MS)
+		return 1;
+	slot->key = key;
+	slot->ms = ts_ms;
+	return 0;
+}
+
 /* ---------- Core 5: PPE FOE DPI Auto-Clear with Peterson Lock ---------- */
 
 #ifndef NPU_AUDIT_HOST_TEST
@@ -1321,6 +1352,8 @@ static void poll_sw_ring(uint32_t ts_ms,
 		(volatile struct npu_audit_sw_meta *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_SW_META);
 	volatile struct npu_audit_sw_slot *slots =
 		(volatile struct npu_audit_sw_slot *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_SW_RAW);
+	volatile struct npu_audit_sw_event *recent =
+		(volatile struct npu_audit_sw_event *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_SW_EVENTS);
 
 	for (uint32_t handled = 0; handled < 8U; handled++) {
 		volatile struct npu_audit_sw_slot *slot = sw_acquire(meta, slots);
@@ -1342,10 +1375,12 @@ static void poll_sw_ring(uint32_t ts_ms,
 			else if (pkt.l7_type == NPU_AUDIT_L7_QUIC_INIT ||
 				 pkt.l7_type == NPU_AUDIT_L7_QUIC_SNI)
 				stats->l7_quic++;
-			emit_l7_event(rings, ev_ring, ts_ms, NPU_AUDIT_SW_QDMA_ID,
-				     0xffffU, 0x1bU, 0U, (uint16_t)len, 0U,
-				     &pkt, slot->frame);
-			meta->events++;
+			if (!sw_event_recent(recent, &pkt, ts_ms)) {
+				emit_l7_event(rings, ev_ring, ts_ms, NPU_AUDIT_SW_QDMA_ID,
+					     0xffffU, 0x1bU, 0U, (uint16_t)len, 0U,
+					     &pkt, slot->frame);
+				meta->events++;
+			}
 		} else {
 			stats->l7_other++;
 		}
