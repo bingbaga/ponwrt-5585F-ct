@@ -73,6 +73,21 @@ class KernelPatchContractTest(unittest.TestCase):
         self.assertNotIn("AIROHA_NPU_AUDIT_RX16_SIZE\tSZ_1M", text)
         validate_hunks(patch)
 
+    def test_rx16_ownership_is_only_released_when_queues_are_freed(self) -> None:
+        patch = PATCH_ROOT / "999-03-net-airoha-npu-exclusive-rx16.patch"
+        eth_c = read(patch).split("diff --git a/drivers/net/ethernet/airoha/airoha_eth.c")[1]
+        eth_c = eth_c.split("diff --git ")[0]
+        hunks = re.split(r"(?m)^(?=@@ )", eth_c)[1:]
+        releasing = [h for h in hunks if "qdma->npu_rx16_owned = false;" in h]
+        self.assertEqual(len(releasing), 1)
+        # Anchored next to the tunnel ring release inside the queue teardown.
+        self.assertIn("qdma->npu_tunnel_rx17_owned = false;", releasing[0])
+        hw_init = [h for h in hunks if "airoha_qdma_hw_init" in h.splitlines()[0]]
+        self.assertEqual(len(hw_init), 1)
+        self.assertIn("RX16_DONE_INT_MASK", hw_init[0])
+        self.assertNotIn("npu_rx16_owned = false;", hw_init[0])
+        validate_hunks(patch)
+
     def test_dpi_patch_reconciles_lock_flow_type_and_hunk_counts(self) -> None:
         patch = PATCH_ROOT / "999-04-net-airoha-ppe-audit-dpi-mark.patch"
         text = read(patch)

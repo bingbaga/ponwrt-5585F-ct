@@ -151,24 +151,7 @@ index 4ae0bbb..4d6dd36 100644
  		if (i == AIROHA_NPU_TUNNEL_RX_RING &&
  		    airoha_qdma_init_npu_tunnel_rx17(qdma))
  			continue;
-@@ -2182,6 +2284,16 @@ static int airoha_qdma_hw_init(struct airoha_qdma *qdma)
- 				  RX_DELAY_INT_MASK);
- 	}
- 
-+	if (qdma->npu_rx16_owned) {
-+		airoha_qdma_rmw(qdma,
-+				REG_RX_CPU_IDX(AIROHA_NPU_AUDIT_RX_RING),
-+				RX_RING_CPU_IDX_MASK, 0);
-+		airoha_qdma_rmw(qdma,
-+				REG_RX_DMA_IDX(AIROHA_NPU_AUDIT_RX_RING),
-+				RX_RING_DMA_IDX_MASK, 0);
-+		qdma->npu_rx16_owned = false;
-+	}
-+
- 	if (qdma->npu_tunnel_rx17_owned) {
- 		for (i = 0; i < ARRAY_SIZE(qdma->irq_banks); i++) {
- 			airoha_qdma_irq_disable(&qdma->irq_banks[i],
-@@ -2197,6 +2309,21 @@ static int airoha_qdma_hw_init(struct airoha_qdma *qdma)
+@@ -2197,6 +2299,21 @@ static int airoha_qdma_hw_init(struct airoha_qdma *qdma)
  				  RX_DELAY_INT_MASK);
  	}
  
@@ -190,6 +173,23 @@ index 4ae0bbb..4d6dd36 100644
  	airoha_qdma_set(qdma, REG_TXQ_CNGST_CFG,
  			TXQ_CNGST_DROP_EN | TXQ_CNGST_DEI_DROP_EN);
  	airoha_qdma_init_qos_stats(qdma);
+@@ -2363,6 +2480,16 @@
+ 		qdma->npu_tunnel_rx17_owned = false;
+ 	}
+ 
++	if (qdma->npu_rx16_owned) {
++		airoha_qdma_rmw(qdma,
++				REG_RX_CPU_IDX(AIROHA_NPU_AUDIT_RX_RING),
++				RX_RING_CPU_IDX_MASK, 0);
++		airoha_qdma_rmw(qdma,
++				REG_RX_DMA_IDX(AIROHA_NPU_AUDIT_RX_RING),
++				RX_RING_DMA_IDX_MASK, 0);
++		qdma->npu_rx16_owned = false;
++	}
++
+ 	for (i = 0; i < ARRAY_SIZE(qdma->q_tx_irq); i++) {
+ 		if (!qdma->q_tx_irq[i].size)
+ 			continue;
 diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
 index 5a9a100..357b3e3 100644
 --- a/drivers/net/ethernet/airoha/airoha_eth.h
