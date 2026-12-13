@@ -606,7 +606,24 @@ int main(int argc, char **argv)
 		assert(res.l7_type == NPU_AUDIT_L7_TLS_SNI);
 		assert(strcmp(res.host, "first.packet.example") == 0);
 		sw_release(&meta);
-		assert(meta.read_idx == 8U && meta.parsed == 1U);
+		/* The NIC hands the tap a GRO-merged post-quantum ClientHello of
+		 * about 1600 bytes; its SNI sits past the first wire segment, so
+		 * only the merged frame names the service. */
+		uint8_t merged[2048];
+		build_tls_client_hello(merged, "first.packet.example");
+		l7len = grow_client_hello(merged, 1700U);
+		merged[3] = (uint8_t)(1700U >> 8); merged[4] = (uint8_t)1700U;
+		build_eth_ipv4_tcp(pkt, &plen, NULL, 0, 0xc0a80578U, 0x01010101U,
+				40001, 443, merged, l7len);
+		assert(plen > 1536U && plen <= NPU_AUDIT_SW_FRAME_MAX);
+		assert(sw_publish(&meta, slots, pkt, plen, 0) == 0);
+		slot = sw_acquire(&meta, slots);
+		assert(slot != NULL && slot->len == plen);
+		assert(parse_packet(slot->frame, slot->len, &res) == 1);
+		assert(res.l7_type == NPU_AUDIT_L7_TLS_SNI);
+		assert(strcmp(res.host, "first.packet.example") == 0);
+		sw_release(&meta);
+		assert(meta.read_idx == 9U && meta.parsed == 2U);
 		assert(sw_acquire(&meta, slots) == NULL);
 		for (uint32_t i = 0; i < NPU_AUDIT_SW_RAW_CAP; i++)
 			assert(sw_publish(&meta, slots, pkt, plen, 0) == 0);

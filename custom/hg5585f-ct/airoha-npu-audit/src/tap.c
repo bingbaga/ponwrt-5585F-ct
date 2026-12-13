@@ -37,7 +37,7 @@
 #define TAP_SHM DEBUGFS_ROOT "/airoha_npu_aux/shm"
 
 #define TAP_BUDGET 64
-#define TAP_FRAME_MAX 2048
+#define TAP_FRAME_MAX 4096
 #define TAP_FLOW_CAP 512
 #define TAP_FLOW_MAX_PKTS 6
 #define TAP_FLOW_WINDOW_MS 3000

@@ -316,8 +316,8 @@ struct npu_audit_risk {
  * ClientHello / DNS / QUIC Initial packets that precede FOE binding are seen. */
 #define NPU_AUDIT_OFF_SW_META		0xDF000U
 #define NPU_AUDIT_OFF_SW_RAW		0xE0000U
-#define NPU_AUDIT_SW_RAW_CAP		64U
-#define NPU_AUDIT_SW_FRAME_MAX		1536U
+#define NPU_AUDIT_SW_RAW_CAP		48U
+#define NPU_AUDIT_SW_FRAME_MAX		2560U
 #define NPU_AUDIT_SW_MAGIC		0x53574131U /* "SWA1" */
 #define NPU_AUDIT_SW_QDMA_ID		2U
 
@@ -437,7 +437,7 @@ _Static_assert(sizeof(struct npu_oaf_app) == 48, "oaf app size");
 _Static_assert(sizeof(struct npu_oaf_rule) == 28, "oaf rule size");
 _Static_assert(sizeof(struct npu_audit_event_class) == 8, "event class size");
 _Static_assert(sizeof(struct npu_audit_http_target) == 132, "http target size");
-_Static_assert(sizeof(struct npu_audit_sw_slot) == 1600, "sw slot size");
+_Static_assert(sizeof(struct npu_audit_sw_slot) == 2624, "sw slot size");
 _Static_assert(sizeof(struct npu_audit_sw_meta) == 32, "sw meta size");
 _Static_assert(NPU_AUDIT_OFF_HTTP_TARGETS + 128U * sizeof(struct npu_audit_http_target) <= NPU_AUDIT_OFF_SW_META, "sw meta overlap");
 _Static_assert(NPU_AUDIT_OFF_SW_META + sizeof(struct npu_audit_sw_meta) <= NPU_AUDIT_OFF_SW_RAW, "sw raw overlap");

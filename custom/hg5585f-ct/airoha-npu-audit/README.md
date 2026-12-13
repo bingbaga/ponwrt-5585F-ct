@@ -65,7 +65,7 @@ DPI copy cannot see the ClientHello, DNS query or QUIC Initial packet that
 names the service. Those packets are delivered to the CPU anyway.
 `airoha-npu-audit tap` listens on the bridge, the switch ports and the Wi-Fi AP interfaces, forwards the
 raw frames of TCP/UDP payloads to ports 53, 80, 443, 8080 and 8443 into a
-64-slot software ring in shared memory, and Core 5 parses them with the RX16
+software ring in shared memory (48 slots, frames up to 2560 bytes so that a GRO-merged post-quantum ClientHello fits), and Core 5 parses them with the RX16
 engine. The tap performs no protocol parsing, deduplicates the copies seen on
 several interfaces and allows at most six payload frames per flow and window.
 Each interface has its own packet socket with a classic BPF prefilter
