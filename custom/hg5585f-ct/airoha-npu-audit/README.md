@@ -63,7 +63,7 @@ the firmware strips Initial tags without authenticating them.
 PPE binds a flow roughly half a second after its first packet, so the RX16
 DPI copy cannot see the ClientHello, DNS query or QUIC Initial packet that
 names the service. Those packets are delivered to the CPU anyway.
-`airoha-npu-audit tap` listens on the bridge and switch ports, forwards the
+`airoha-npu-audit tap` listens on the bridge, the switch ports and the Wi-Fi AP interfaces, forwards the
 raw frames of TCP/UDP payloads to ports 53, 80, 443, 8080 and 8443 into a
 64-slot software ring in shared memory, and Core 5 parses them with the RX16
 engine. The tap performs no protocol parsing, deduplicates the copies seen on

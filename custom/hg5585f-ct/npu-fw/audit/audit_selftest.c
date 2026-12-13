@@ -312,6 +312,89 @@ static void test_quic_packets(void)
 	puts("PASS 9: QUIC v1/v2 SNI, PN lengths 1..4, ACK/ECN, contiguous CRYPTO, gaps and truncation");
 }
 
+/* Browsers send post-quantum ClientHellos that do not fit in one QUIC
+ * Initial: the first packet carries a CRYPTO frame holding only a prefix of
+ * the ClientHello and the rest follows in another packet. */
+static uint32_t grow_client_hello(uint8_t *record, uint32_t body)
+{
+	uint32_t base = 5;	/* TLS record header precedes the handshake */
+	uint32_t hs = ((uint32_t)record[base + 1] << 16) | (record[base + 2] << 8) | record[base + 3];
+	uint32_t off = base + 4 + 34;	/* legacy version + random */
+	uint32_t ciphers, ext, ext_len, pad;
+
+	off += 1 + record[off];		/* session id */
+	ciphers = ((uint32_t)record[off] << 8) | record[off + 1];
+	off += 2 + ciphers;
+	off += 1 + record[off];		/* compression methods */
+	ext = off;
+	ext_len = ((uint32_t)record[ext] << 8) | record[ext + 1];
+	pad = body - hs - 8U;
+	assert(pad > 0 && pad <= 0xffffU);
+	off = ext + 2 + ext_len;
+	record[off++] = 0; record[off++] = 0x15;
+	record[off++] = (uint8_t)(pad >> 8); record[off] = (uint8_t)pad;
+	memset(record + off + 1, 0, pad);
+	ext_len += 4U + pad;
+	record[ext] = (uint8_t)(ext_len >> 8); record[ext + 1] = (uint8_t)ext_len;
+	hs += 4U + pad;
+	record[base + 1] = (uint8_t)(hs >> 16); record[base + 2] = (uint8_t)(hs >> 8); record[base + 3] = (uint8_t)hs;
+	return body + base;
+}
+
+static uint32_t build_quic_fragment(uint8_t *out, const uint8_t *record,
+				    uint32_t offset, uint32_t count)
+{
+	uint8_t plain[1400] = {0}, key[16], iv[12], hp[16], mask[16];
+	uint32_t pos = 0, pn_off;
+
+	plain[pos++] = 6;
+	pos += put_varint(plain + pos, offset);
+	pos += put_varint(plain + pos, count);
+	memcpy(plain + pos, record + 5 + offset, count); pos += count;
+	while (pos < 1150U) plain[pos++] = 1;	/* PING padding to 1200 bytes */
+	memset(out, 0, 1400);
+	out[0] = 0xc3U;
+	out[4] = 1;			/* QUIC v1 */
+	out[5] = 8; unhex("8394c8f03e515708", out + 6);
+	out[14] = 0;			/* SCID */
+	out[15] = 0;			/* token */
+	pn_off = 16 + put_varint(out + 16, 4U + pos + 16U);
+	out[pn_off + 3] = 2;
+	quic_keys(out + 6, 8, 0, key, iv, hp);
+	aes_ctr(key, iv, 2, plain, out + pn_off + 4, pos);
+	gcm_tag(key, iv, 2, out, pn_off + 4, out + pn_off + 4, pos, out + pn_off + 4 + pos);
+	aes_encrypt(hp, out + pn_off + 4, mask);
+	out[0] ^= mask[0] & 0x0fU;
+	for (uint32_t index = 0; index < 4; index++) out[pn_off + index] ^= mask[index + 1];
+	return pn_off + 4 + pos + 16U;
+}
+
+static void test_quic_split_hello(void)
+{
+	uint8_t record[2048], quic[1500], packet[2048];
+	uint32_t size, packet_len, hello_len, offset;
+	struct parsed_pkt parsed;
+
+	build_tls_client_hello(record, "Split.Quic.Audit.Test");
+	hello_len = grow_client_hello(record, 1700U) - 5U;
+	assert(hello_len == 1700U);
+	/* Every plausible first-fragment size still carries the SNI. */
+	for (offset = 1000U; offset <= 1200U; offset += 100U) {
+		size = build_quic_fragment(quic, record, 0, offset);
+		build_eth_ipv4_udp(packet, &packet_len, 0xc0a80578U, 0x01010101U, 52000, 443, quic, size);
+		assert(parse_packet(packet, packet_len, &parsed));
+		assert(parsed.l7_type == NPU_AUDIT_L7_QUIC_SNI);
+		assert(parsed.flags == NPU_AUDIT_L7_FLAG_SNI_DECRYPTED);
+		assert(strcmp(parsed.host, "split.quic.audit.test") == 0);
+	}
+	/* The remainder starts at a non-zero CRYPTO offset and has no SNI. */
+	size = build_quic_fragment(quic, record, 1150U, hello_len - 1150U);
+	build_eth_ipv4_udp(packet, &packet_len, 0xc0a80578U, 0x01010101U, 52000, 443, quic, size);
+	assert(parse_packet(packet, packet_len, &parsed));
+	assert(parsed.l7_type == NPU_AUDIT_L7_QUIC_INIT);
+	puts("PASS 14: split post-quantum QUIC ClientHello yields SNI from its first packet");
+}
+
 static void test_core6(void)
 {
 	struct npu_audit_rule rule = {0}; struct npu_audit_l7_event event = {0};
@@ -495,6 +578,7 @@ int main(int argc, char **argv)
 
 	test_rfc9001();
 	test_quic_packets();
+	test_quic_split_hello();
 	test_core6();
 	test_oaf_wildcards();
 	uint8_t signature[] = {0x33, 0x66, 0x00, 0x0a};
@@ -531,6 +615,11 @@ int main(int argc, char **argv)
 		assert(sw_publish(&meta, slots, pkt, 0U, 0) < 0);
 		assert(sw_publish(&meta, slots, pkt, NPU_AUDIT_SW_FRAME_MAX + 1U, 0) < 0);
 		assert(sw_acquire(&meta, slots) != NULL);
+		/* A new audit session drops queued frames and restarts the counters. */
+		assert(sw_session_start(&meta) == 0);
+		assert(meta.read_idx == meta.write_idx);
+		assert(meta.injected == 0 && meta.dropped == 0 && meta.parsed == 0 && meta.events == 0);
+		assert(sw_acquire(&meta, slots) == NULL);
 		meta.magic = 0;
 		assert(sw_acquire(&meta, slots) == NULL);
 		puts("PASS 13: software first-packet ring publishes, drains, drops and parses TLS SNI");

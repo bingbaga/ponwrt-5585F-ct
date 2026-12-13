@@ -368,17 +368,23 @@ static void zero_mem32(volatile uint32_t *dst, uint32_t words)
 
 /* ---------- L7 Parsers (all strictly bounds-checked, zero libc) ---------- */
 
-static uint16_t parse_tls_client_hello(const volatile uint8_t *p, uint32_t len,
-				       char *out, uint32_t cap)
+static uint16_t parse_tls_client_hello_ex(const volatile uint8_t *p, uint32_t len,
+					 char *out, uint32_t cap, int truncated)
 {
 	uint32_t off, hs_len, ext_end;
 
 	if (len < 4 || p[0] != 0x01)
 		return 0;
 	hs_len = ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
-	if (!cap || hs_len < 38U || hs_len + 4U > len)
+	if (!cap || hs_len < 38U)
 		return 0;
-	len = hs_len + 4U;
+	/* QUIC may deliver only the leading fragment of a large ClientHello. The
+	 * server_name extension comes first, so a truncated hello still names
+	 * the service when the caller allows it. */
+	if (hs_len + 4U <= len)
+		len = hs_len + 4U;
+	else if (!truncated)
+		return 0;
 	off = 4;
 	/* client_version(2) + random(32) */
 	off += 34;
@@ -404,8 +410,11 @@ static uint16_t parse_tls_client_hello(const volatile uint8_t *p, uint32_t len,
 	uint32_t ext_len = rd_be16(p + off);
 	off += 2;
 	ext_end = off + ext_len;
-	if (ext_end > len)
-		return 0;
+	if (ext_end > len) {
+		if (!truncated)
+			return 0;
+		ext_end = len;
+	}
 
 	for (uint32_t iter = 0; iter < 64 && off + 4 <= ext_end; iter++) {
 		uint16_t etype = rd_be16(p + off);
@@ -438,6 +447,12 @@ static uint16_t parse_tls_client_hello(const volatile uint8_t *p, uint32_t len,
 		off += elen;
 	}
 	return 0;
+}
+
+static uint16_t parse_tls_client_hello(const volatile uint8_t *p, uint32_t len,
+				       char *out, uint32_t cap)
+{
+	return parse_tls_client_hello_ex(p, len, out, cap, 0);
 }
 
 static uint16_t parse_tls_sni(const volatile uint8_t *p, uint32_t len,
@@ -540,9 +555,9 @@ static uint16_t parse_quic_initial_sni(const volatile uint8_t *p, uint32_t len,
 	uint8_t first = p[0] ^ (mask[0] & 0x0fU); uint32_t pn_len = (first & 3U) + 1U;
 	if ((first & 0x0cU) || payload_len < pn_len + 16U) return quic_fallback_label(out, cap, version);
 	uint32_t pn = 0; for (uint32_t i=0;i<pn_len;i++) { uint8_t q=p[pn_offset+i]^mask[i+1]; pn=(pn<<8)|q; }
-	uint32_t ct_len = payload_len - pn_len - 16U; if (ct_len > 1152U) ct_len=1152U;
-	uint8_t plain[1152]; aes_ctr(key, iv, pn, p + pn_offset + pn_len, plain, ct_len);
-	uint8_t crypto[1024]; uint32_t crypto_len=0, pos=0;
+	uint32_t ct_len = payload_len - pn_len - 16U; if (ct_len > 1400U) ct_len=1400U;
+	uint8_t plain[1400]; aes_ctr(key, iv, pn, p + pn_offset + pn_len, plain, ct_len);
+	uint8_t crypto[1280]; uint32_t crypto_len=0, pos=0;
 	while (pos < ct_len) {
 		uint8_t ft=plain[pos++]; if (ft==0 || ft==1) continue;
 		if (ft==2 || ft==3) {
@@ -565,13 +580,22 @@ static uint16_t parse_quic_initial_sni(const volatile uint8_t *p, uint32_t len,
 		if (ft != 6) break;
 		uint32_t co, cl; n=quic_varint(plain+pos,ct_len-pos,&co); if(!n)break; pos+=n;
 		n=quic_varint(plain+pos,ct_len-pos,&cl); if(!n)break; pos+=n;
-		if (cl>ct_len-pos || co != crypto_len || cl>sizeof(crypto)-crypto_len) break;
+		if (co != crypto_len)
+			break;
+		if (cl>ct_len-pos || cl>sizeof(crypto)-crypto_len) {
+			/* Larger than this packet: keep the leading part. */
+			uint32_t avail = ct_len-pos;
+			if (avail > sizeof(crypto)-crypto_len) avail = sizeof(crypto)-crypto_len;
+			for (uint32_t i=0;i<avail;i++) crypto[crypto_len+i]=plain[pos+i];
+			crypto_len += avail;
+			break;
+		}
 		for (uint32_t i=0;i<cl;i++) crypto[crypto_len+i]=plain[pos+i];
 		crypto_len+=cl;
 		pos += cl;
 	}
 	if (ver_out) *ver_out = (uint16_t)(ver & 0xffffU);
-	uint16_t host_len=parse_tls_client_hello(crypto, crypto_len, out, cap);
+	uint16_t host_len=parse_tls_client_hello_ex(crypto, crypto_len, out, cap, 1);
 	if (host_len) { if (flags_out) *flags_out |= NPU_AUDIT_L7_FLAG_SNI_DECRYPTED; return host_len; }
 	return quic_fallback_label(out, cap, version);
 }
@@ -928,6 +952,22 @@ static volatile struct npu_audit_sw_slot *sw_acquire(
 		meta->read_idx = read;
 	}
 	return &slots[read % NPU_AUDIT_SW_RAW_CAP];
+}
+
+/* A new audit session drops frames queued while Core 5 was stopped and
+ * restarts the counters. Indices keep increasing so a running tap, which
+ * re-reads write_idx for every frame, stays in sync. */
+static int sw_session_start(volatile struct npu_audit_sw_meta *meta)
+{
+	if (meta->magic != NPU_AUDIT_SW_MAGIC ||
+	    meta->version != NPU_AUDIT_ABI_VERSION)
+		return -1;
+	meta->read_idx = meta->write_idx;
+	meta->injected = 0;
+	meta->dropped = 0;
+	meta->parsed = 0;
+	meta->events = 0;
+	return 0;
 }
 
 static void sw_release(volatile struct npu_audit_sw_meta *meta)
@@ -1366,7 +1406,7 @@ static uint32_t run_core5(uint32_t arg, volatile struct airoha_npu_aux_slot *slo
 		    sw_meta->version != NPU_AUDIT_ABI_VERSION)
 			sw_meta_init(sw_meta, 0);
 		else
-			sw_meta->read_idx = sw_meta->write_idx;
+			sw_session_start(sw_meta);
 		mem_fence();
 	}
 

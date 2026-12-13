@@ -206,6 +206,15 @@ class LuCIAndBuildContractTest(unittest.TestCase):
         self.assertIn("tunnel offload", audit.lower())
         self.assertNotIn("Core 4/5/6", audit)
 
+    def test_audit_page_labels_first_packet_events_by_their_source(self):
+        audit = read(LUCI_ROOT / "htdocs/luci-static/resources/view/airoha_npu/audit.js")
+        # First-packet events have no hardware FOE entry, so "DPI pending"
+        # would stay on screen forever.
+        self.assertIn("function eventDpiLabel(event)", audit)
+        self.assertIn("event.qdma_id === 2", audit)
+        self.assertIn("首包通道", audit)
+        self.assertEqual(audit.count("eventDpiLabel(event),"), 2)
+
     def test_build_integration_paths_and_assertions(self) -> None:
         config = read(AUDIT_ROOT / "config-patches/hg5585f-ct.config")
         build = read(AUDIT_ROOT / "apply-customizations.sh")
@@ -217,7 +226,7 @@ class LuCIAndBuildContractTest(unittest.TestCase):
             "npu_audit_build.sh",
             "npu_audit.bin",
             "+airoha-npu-audit",
-            "npu_luci_release=$((npu_luci_base_release + 3))",
+            "npu_luci_release=$((npu_luci_base_release + 4))",
         ):
             self.assertIn(needle, build)
         self.assertIn('"path": "airoha_npu/audit"', build)

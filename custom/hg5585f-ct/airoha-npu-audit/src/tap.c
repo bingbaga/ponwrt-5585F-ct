@@ -45,6 +45,7 @@
 
 static const char *const tap_default_interfaces[] = {
 	"br-lan", "eth0", "lan1", "lan2", "lan3", "lan4",
+	"phy0-ap0", "phy1-ap0",
 };
 
 struct tap_flow {
@@ -266,7 +267,7 @@ static int tap_add_interface(int fd, const char *name)
 
 int run_tap(int argc, char **argv)
 {
-	const char *interfaces[8];
+	const char *interfaces[16];
 	unsigned int count = 0, seen = 0, forwarded = 0, budget_drops = 0;
 	struct npu_audit_sw_meta meta;
 	uint8_t frame[TAP_FRAME_MAX];
@@ -274,14 +275,16 @@ int run_tap(int argc, char **argv)
 	int shm, sock, result = 0, rcvbuf = 262144;
 
 	for (unsigned int index = 0; index + 1 < (unsigned int)argc; index += 2) {
-		if (strcmp(argv[index], "--ifname") || count >= 8) {
+		if (strcmp(argv[index], "--ifname") || count >= 16) {
 			fprintf(stderr, "usage: airoha-npu-audit tap [--ifname NAME]...\n");
 			return 2;
 		}
 		interfaces[count++] = argv[index + 1];
 	}
 	if (!count) {
-		for (unsigned int index = 0; index < 6; index++)
+		for (unsigned int index = 0;
+		     index < sizeof(tap_default_interfaces) / sizeof(tap_default_interfaces[0]);
+		     index++)
 			interfaces[count++] = tap_default_interfaces[index];
 	}
 

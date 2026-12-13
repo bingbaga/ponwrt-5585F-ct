@@ -9,7 +9,7 @@ SETTINGS=/var/run/airoha-npu-audit.settings
 OAF_DB=/etc/airoha-npu-audit/oaf.db
 OAF_CFG=/etc/airoha-npu-audit/custom_oaf.cfg
 TAP_PID=/var/run/airoha-npu-audit.tap.pid
-TAP_IFACES='br-lan eth0 lan1 lan2 lan3 lan4'
+TAP_IFACES='br-lan eth0 lan1 lan2 lan3 lan4 phy0-ap0 phy1-ap0'
 
 stop_tap() {
 	[ -f "$TAP_PID" ] && kill "$(cat "$TAP_PID")" 2>/dev/null

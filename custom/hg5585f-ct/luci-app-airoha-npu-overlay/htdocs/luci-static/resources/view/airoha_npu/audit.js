@@ -1589,6 +1589,16 @@ function eventTime(data, event) {
 		state.lastTime - Math.max(0, n(stats(data).uptime_ms) - n(event.ts_ms)),
 	).toLocaleTimeString();
 }
+/* First-packet events (qdma_id 2) have no hardware FOE entry, so the RX16
+ * DPI clearing state does not apply to them. */
+function eventDpiLabel(event) {
+	return event.qdma_id === 2 ? _('首包通道') : eventDpiHardwareLabel(event);
+}
+
+function eventDpiHardwareLabel(event) {
+	return event.dpi_cleared ? _('DPI cleared') : _('DPI pending');
+}
+
 function eventEngineLabel(event) {
 	return event.sni_decrypted && engine(event) === 'QUIC_SNI'
 		? _('QUIC SNI · decrypted')
@@ -1642,8 +1652,8 @@ function renderEvents(data, preview) {
 				]),
 				el('td', {}, [
 					badge(
-						event.dpi_cleared ? _('DPI cleared') : _('DPI pending'),
-						event.dpi_cleared ? 'ok' : 'warn',
+						eventDpiLabel(event),
+						event.qdma_id === 2 ? 'ok' : event.dpi_cleared ? 'ok' : 'warn',
 					),
 				]),
 			]);
@@ -1704,7 +1714,7 @@ function exportCsv() {
 				event.host,
 				endpoint(event.dst_ip, event.dst_port),
 				eventEngineLabel(event),
-				event.dpi_cleared ? _('DPI cleared') : _('DPI pending'),
+				eventDpiLabel(event),
 			]);
 		});
 	saveDownload(
