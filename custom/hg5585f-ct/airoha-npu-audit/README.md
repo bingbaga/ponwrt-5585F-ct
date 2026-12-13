@@ -103,6 +103,30 @@ checks within the first 16 payload bytes. It reports skipped empty rules and
 rules beyond the capture limits. `oaf.db` is a little-endian, CRC-checked
 OAFD v1 image with a 384 KiB cap.
 
+### nDPI host lists
+
+The stock library names a few exact hosts per application and binds most of
+them to TCP, so DNS answers and unknown sub-domains stay unclassified. nDPI
+(`oaf/ndpi_content_match.c.inc`, LGPL-3.0, from
+https://github.com/ntop/nDPI) keeps one host list per protocol that it
+applies to every name a flow reveals. `tools/ndpi_to_oaf.py` appends those
+lists to the stock library as suffix rules for any transport:
+
+```sh
+python3 tools/ndpi_to_oaf.py --match oaf/ndpi_content_match.c.inc \
+    --base oaf/custom_oaf.cfg --out oaf/custom_oaf_ndpi.cfg
+```
+
+Protocols that are already applications of the base library (Google, Baidu,
+YouTube, TikTok, Facebook, WhatsApp, Discord, github, Steam, Taobao) get the
+hosts under their existing id, name and class. Every other protocol becomes a
+new application from id 20001, named in Chinese where a translation is known.
+nDPI categories map to the eleven existing classes; advertisement, system
+update, cloud and network services are kept as they are, and the lists that
+nDPI only tags by category (adult content, weapons, violence, drugs) are not
+imported. The tool stops when the 4096-rule or 1024-application limit would
+be exceeded. `oaf/custom_oaf_ndpi.cfg` is the current result.
+
 Core 4 publishes per-event app/category labels and resets OAF counters at
 each generation change. `categories`, `top_apps`, and `sankey_edges` count
 captured events and their packet bytes, not whole-flow traffic. The top 64
