@@ -43,6 +43,8 @@
 #define TAP_FLOW_WINDOW_MS 3000
 #define TAP_PACKET_CAP 1024
 #define TAP_PACKET_WINDOW_MS 2000
+#define TAP_STREAM_CAP 64
+#define TAP_STREAM_WINDOW_MS 3000
 
 static const char *const tap_default_interfaces[] = {
 	"br-lan", "eth0", "lan1", "lan2", "lan3", "lan4",
@@ -82,7 +84,8 @@ static int tap_audited_port(uint16_t port)
 	       port == 8080 || port == 8443;
 }
 
-int tap_l4_offset(const uint8_t *frame, uint32_t len, uint8_t *proto,
+int tap_offsets(const uint8_t *frame, uint32_t len, uint32_t *l3,
+		  uint8_t *proto,
 		  uint16_t *dport, uint16_t *sport)
 {
 	uint32_t eth = 12, ip, l4, payload = 0;
@@ -98,6 +101,7 @@ int tap_l4_offset(const uint8_t *frame, uint32_t len, uint8_t *proto,
 	if (etype != ETH_P_IP && etype != ETH_P_IPV6)
 		return 0;
 	ip = eth + 2;
+	*l3 = ip;
 	if (etype == ETH_P_IP) {
 		uint32_t ihl, total;
 
@@ -152,6 +156,14 @@ int tap_l4_offset(const uint8_t *frame, uint32_t len, uint8_t *proto,
 	return tap_audited_port(*dport) ? (int)l4 : 0;
 }
 
+int tap_l4_offset(const uint8_t *frame, uint32_t len, uint8_t *proto,
+			  uint16_t *dport, uint16_t *sport)
+{
+	uint32_t l3;
+
+	return tap_offsets(frame, len, &l3, proto, dport, sport);
+}
+
 int tap_flow_allow(uint32_t key, uint32_t now_ms, uint8_t *count)
 {
 	struct tap_flow *flow = &flows[key % TAP_FLOW_CAP];
@@ -174,12 +186,12 @@ int tap_flow_allow(uint32_t key, uint32_t now_ms, uint8_t *count)
  * hand over super-frames larger than a ring slot; they are skipped before
  * the duplicate check so that the wire-sized copies of the same segments,
  * which fit, are still forwarded. */
-int tap_audited_frame(const uint8_t *frame, uint32_t len, uint8_t *proto,
+int tap_audited_frame(const uint8_t *frame, uint32_t len, uint32_t *l3, uint8_t *proto,
 		      uint16_t *dport, uint16_t *sport)
 {
 	if (len > NPU_AUDIT_SW_FRAME_MAX)
 		return 0;
-	return tap_l4_offset(frame, len, proto, dport, sport);
+	return tap_offsets(frame, len, l3, proto, dport, sport);
 }
 
 int tap_packet_duplicate(uint32_t key, uint32_t now_ms)
@@ -346,6 +358,80 @@ int tap_attach_filter(int fd)
 	return setsockopt(fd, SOL_SOCKET, SO_ATTACH_FILTER, &program, sizeof(program));
 }
 
+struct tap_stream {
+	uint32_t key;
+	uint32_t next_seq;
+	uint32_t last_ms;
+	uint16_t header_len;
+	uint16_t bytes;
+	uint8_t frame[NPU_AUDIT_SW_FRAME_MAX];
+};
+
+static struct tap_stream streams[TAP_STREAM_CAP];
+
+static uint32_t tap_be32(const uint8_t *p)
+{
+	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+	       ((uint32_t)p[2] << 8) | p[3];
+}
+
+/* Frame to publish for an audited TCP segment. A post-quantum ClientHello is
+ * longer than one segment (1448 bytes of payload) and its server_name comes
+ * after the key share, and the taps do not all see the GRO-merged copy: the
+ * bridge port delivered the two wire segments while a socket bound to br-lan
+ * saw them merged. So the first segments of a flow are stitched in sequence
+ * order into one frame that still ends at the last received byte. Anything
+ * out of order, a retransmission, UDP, or a stream longer than a ring slot
+ * is published as received. */
+const uint8_t *tap_stream_frame(const uint8_t *frame, uint32_t len,
+					uint32_t l3, uint32_t l4, uint8_t proto,
+					uint32_t key, uint32_t now_ms,
+					uint32_t *out_len)
+{
+	struct tap_stream *stream = &streams[key % TAP_STREAM_CAP];
+	uint32_t ihl, doff, seq, payload, header, limit;
+
+	*out_len = len;
+	if (proto != IPPROTO_TCP)
+		return frame;
+	ihl = (frame[l3] & 0x0f) * 4U;
+	if (frame[l3] >> 4 == 6U)
+		ihl = 40U;
+	doff = (frame[l4 + 12] >> 4) * 4U;
+	seq = tap_be32(frame + l4 + 4);
+	header = l4 + doff;
+	payload = len - header;
+	limit = NPU_AUDIT_SW_FRAME_MAX - header;
+	if (stream->key != key ||
+	    (uint32_t)(now_ms - stream->last_ms) >= TAP_STREAM_WINDOW_MS) {
+		stream->key = key;
+		stream->next_seq = seq;
+		stream->bytes = 0;
+	}
+	stream->last_ms = now_ms;
+	if (seq != stream->next_seq || payload > limit - stream->bytes)
+		return frame;
+	if (!stream->bytes) {
+		memcpy(stream->frame, frame, header);
+		stream->header_len = (uint16_t)header;
+	}
+	memcpy(stream->frame + header + stream->bytes, frame + header, payload);
+	stream->bytes = (uint16_t)(stream->bytes + payload);
+	stream->next_seq += payload;
+	if (frame[l3] >> 4 == 6U) {
+		uint32_t plen = doff + stream->bytes;
+
+		stream->frame[l3 + 4] = (uint8_t)(plen >> 8);
+		stream->frame[l3 + 5] = (uint8_t)plen;
+	} else {
+		uint32_t total = ihl + doff + stream->bytes;
+		stream->frame[l3 + 2] = (uint8_t)(total >> 8);
+		stream->frame[l3 + 3] = (uint8_t)total;
+	}
+	*out_len = stream->header_len + stream->bytes;
+	return stream->frame;
+}
+
 /* Flow identity: addresses and ports, without per-packet fields. */
 static uint32_t tap_flow_key(const uint8_t *frame, uint32_t l4, uint8_t proto)
 {
@@ -508,24 +594,27 @@ int run_tap(int argc, char **argv)
 			if (!(waiters[index].revents & POLLIN))
 				continue;
 			while (budget-- && !tap_stop) {
+				const uint8_t *publish;
+				uint32_t publish_len, now_ms;
 				uint8_t proto, flow_count = 0;
 				uint16_t dport = 0, sport = 0;
-				uint32_t key, flow, l4;
+				uint32_t key, flow, l4, l3;
 				ssize_t length = recv(waiters[index].fd, frame, sizeof(frame),
 						      MSG_DONTWAIT);
 
 				if (length < 0)
 					break;
 				seen++;
-				l4 = (uint32_t)tap_audited_frame(frame, (uint32_t)length, &proto,
-								 &dport, &sport);
+				l4 = (uint32_t)tap_audited_frame(frame, (uint32_t)length, &l3, &proto,
+							&dport, &sport);
 				if (!l4)
 					continue;
 				key = tap_packet_key(frame, l4, proto);
 				if (tap_packet_duplicate(key, tap_now_ms()))
 					continue;
 				flow = tap_flow_key(frame, l4, proto);
-				if (!tap_flow_allow(flow, tap_now_ms(), &flow_count)) {
+				now_ms = tap_now_ms();
+				if (!tap_flow_allow(flow, now_ms, &flow_count)) {
 					budget_drops++;
 					continue;
 				}
@@ -545,7 +634,9 @@ int run_tap(int argc, char **argv)
 					}
 					continue;
 				}
-				if (tap_publish(shm, &meta, frame, (uint32_t)length)) {
+					publish = tap_stream_frame(frame, (uint32_t)length, l3, l4, proto,
+								flow, now_ms, &publish_len);
+					if (tap_publish(shm, &meta, publish, publish_len)) {
 					result = 1;
 					goto out;
 				}

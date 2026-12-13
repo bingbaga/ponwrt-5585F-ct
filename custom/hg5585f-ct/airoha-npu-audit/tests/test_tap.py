@@ -69,9 +69,9 @@ int main(void)
 
 	/* GRO super-frames do not fit a ring slot and must not shadow the
 	 * wire-sized copies of the same segments. */
-	uint32_t whole = frame(buf, 0, 1, 443, 517);
-	assert(tap_audited_frame(buf, whole, &proto, &dport, &sport) > 0);
-	assert(tap_audited_frame(buf, NPU_AUDIT_SW_FRAME_MAX + 1, &proto, &dport, &sport) == 0);
+	uint32_t l3, whole = frame(buf, 0, 1, 443, 517);
+	assert(tap_audited_frame(buf, whole, &l3, &proto, &dport, &sport) > 0);
+	assert(tap_audited_frame(buf, NPU_AUDIT_SW_FRAME_MAX + 1, &l3, &proto, &dport, &sport) == 0);
 
 	uint8_t count = 0;
 	assert(tap_flow_allow(0x12345678, 1000, &count));
@@ -474,7 +474,7 @@ static void check(struct vector v, uint8_t *buf, uint32_t *len)
 {
 	uint8_t proto;
 	uint16_t dport = 0, sport = 0;
-	uint32_t verdict;
+	uint32_t verdict, l3;
 
 	*len = build(buf, v.v6, v.tags, v.tcp, v.ihl_words, v.sport, v.dport, v.payload);
 	verdict = run(buf, (int)*len);
@@ -486,7 +486,8 @@ static void check(struct vector v, uint8_t *buf, uint32_t *len)
 	/* Whatever the kernel keeps must also be accepted by the tap. */
 	if (v.keep) {
 		assert(tap_l4_offset(buf, *len, &proto, &dport, &sport) > 0);
-	assert(tap_l4_offset(buf, *len, &proto, &dport, &sport) > 0);assert(tap_audited_frame(buf, *len, &proto, &dport, &sport) > 0);
+	assert(tap_l4_offset(buf, *len, &proto, &dport, &sport) > 0);
+	assert(tap_audited_frame(buf, *len, &l3, &proto, &dport, &sport) > 0);
 		assert(dport == v.dport && sport == v.sport);
 		assert(proto == (v.tcp ? 6 : 17));
 	}
@@ -607,6 +608,144 @@ class TapTest(unittest.TestCase):
             self.assertEqual(build.returncode, 0, build.stderr)
             run = subprocess.run([str(binary)], capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stderr)
+
+
+STREAM_MAIN = r"""
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "tap.h"
+#include "npu_audit_abi.h"
+
+#define SPORT 40000
+#define DPORT 443
+
+/* Ethernet + IPv4 or IPv6 + TCP segment carrying the payload bytes at
+ * "offset" of "data", with TCP sequence "seq". */
+static uint32_t segment(uint8_t *buf, int v6, uint32_t seq, uint16_t sport,
+			const uint8_t *data, uint32_t offset, uint32_t count)
+{
+	uint32_t ip = 14, l4 = ip + (v6 ? 40 : 20), total = (v6 ? 0 : 20) + 20 + count;
+
+	memset(buf, 0, 4096);
+	buf[12] = v6 ? 0x86 : 0x08;
+	buf[13] = v6 ? 0xdd : 0x00;
+	if (!v6) {
+		buf[ip] = 0x45;
+		buf[ip + 2] = (uint8_t)(total >> 8);
+		buf[ip + 3] = (uint8_t)total;
+		buf[ip + 9] = 6;
+	} else {
+		buf[ip] = 0x60;
+		buf[ip + 4] = (uint8_t)((20 + count) >> 8);
+		buf[ip + 5] = (uint8_t)(20 + count);
+		buf[ip + 6] = 6;
+	}
+	buf[l4] = (uint8_t)(sport >> 8);
+	buf[l4 + 1] = (uint8_t)sport;
+	buf[l4 + 2] = (uint8_t)(DPORT >> 8);
+	buf[l4 + 3] = (uint8_t)DPORT;
+	buf[l4 + 4] = (uint8_t)(seq >> 24);
+	buf[l4 + 5] = (uint8_t)(seq >> 16);
+	buf[l4 + 6] = (uint8_t)(seq >> 8);
+	buf[l4 + 7] = (uint8_t)seq;
+	buf[l4 + 12] = 0x50;
+	memcpy(buf + l4 + 20, data + offset, count);
+	return l4 + 20 + count;
+}
+
+static uint32_t be16(const uint8_t *p) { return ((uint32_t)p[0] << 8) | p[1]; }
+
+int main(void)
+{
+	static uint8_t hello[NPU_AUDIT_SW_FRAME_MAX], seg[4096];
+	uint8_t proto;
+	uint16_t dport = 0, sport = 0;
+	const uint8_t *out;
+	uint32_t len, len1, len2, out_len, now = 100000;
+
+	for (uint32_t index = 0; index < sizeof(hello); index++)
+		hello[index] = (uint8_t)(index * 7 + 3);
+
+	for (int v6 = 0; v6 < 2; v6++) {
+		uint32_t key = 0x1111 + (uint32_t)v6, header = v6 ? 74 : 54;
+		uint32_t ip = 14, first = 1448, rest = 257;
+
+		/* A 1705-byte ClientHello split into two wire segments. */
+		len1 = segment(seg, v6, 1000, SPORT, hello, 0, first);
+		out = tap_stream_frame(seg, len1, ip, ip + (v6 ? 40 : 20), 6, key, now, &out_len);
+		assert(out_len == header + first && memcmp(out + header, hello, first) == 0);
+		assert(tap_l4_offset(out, out_len, &proto, &dport, &sport) > 0);
+		now += 1;
+		len2 = segment(seg, v6, 1000 + first, SPORT, hello, first, rest);
+		out = tap_stream_frame(seg, len2, ip, ip + (v6 ? 40 : 20), 6, key, now, &out_len);
+		assert(out_len == header + first + rest);
+		assert(memcmp(out + header, hello, first + rest) == 0);
+		assert(tap_l4_offset(out, out_len, &proto, &dport, &sport) > 0 && dport == DPORT);
+		if (v6)
+			assert(be16(out + ip + 4) == 20 + first + rest);
+		else
+			assert(be16(out + ip + 2) == 40 + first + rest);
+
+		/* A retransmission or a gap is published as received. */
+		out = tap_stream_frame(seg, len2, ip, ip + (v6 ? 40 : 20), 6, key, now, &out_len);
+		assert(out == seg && out_len == len2);
+		len = segment(seg, v6, 9000, SPORT, hello, 0, 10);
+		out = tap_stream_frame(seg, len, ip, ip + (v6 ? 40 : 20), 6, key, now, &out_len);
+		assert(out == seg && out_len == len);
+
+		/* Another flow starts a new stream, so does the window expiring. */
+		len1 = segment(seg, v6, 1000, SPORT, hello, 0, first);
+		out = tap_stream_frame(seg, len1, ip, ip + (v6 ? 40 : 20), 6, key + 1, now, &out_len);
+		assert(out_len == header + first);
+		now += 3000;
+		out = tap_stream_frame(seg, len1, ip, ip + (v6 ? 40 : 20), 6, key, now, &out_len);
+		assert(out_len == header + first);
+
+		/* Past a ring slot the segment is published as received. */
+		now += 3000;
+		now += 3000;
+		out = tap_stream_frame(seg, len1, ip, ip + (v6 ? 40 : 20), 6, key, now + 1, &out_len);
+		assert(out_len == header + first);
+		len2 = segment(seg, v6, 1000 + first, SPORT, hello, 0, 1100);
+		out = tap_stream_frame(seg, len2, ip, ip + (v6 ? 40 : 20), 6, key, now + 2, &out_len);
+		assert(out == seg && out_len == len2);
+		now += 3000;
+	}
+
+	/* UDP is never stitched. */
+	memset(seg, 0, sizeof(seg));
+	seg[12] = 0x08;
+	seg[14] = 0x45;
+	seg[22] = 17;
+	seg[36] = (uint8_t)(DPORT >> 8);
+	seg[37] = (uint8_t)DPORT;
+	out = tap_stream_frame(seg, 80, 14, 34, 17, 0x2222, now, &out_len);
+	assert(out == seg && out_len == 80);
+	puts("tap stream tests passed");
+	return 0;
+}
+"""
+
+
+class TapStreamTest(unittest.TestCase):
+    """TCP segments of a flow are stitched into one frame."""
+
+    def test_segments_are_stitched_in_sequence_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            main = pathlib.Path(tmp) / "stream_main.c"
+            main.write_text(STREAM_MAIN)
+            binary = pathlib.Path(tmp) / "tap_stream_test"
+            build = subprocess.run(
+                ["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                 "-D_GNU_SOURCE", "-I", str(SRC), "-I", str(ABI),
+                 str(SRC / "tap.c"), str(main), "-o", str(binary)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(build.returncode, 0, build.stderr)
+            run = subprocess.run([str(binary)], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
 
 
 if __name__ == "__main__":

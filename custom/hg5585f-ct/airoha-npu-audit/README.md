@@ -66,7 +66,9 @@ names the service. Those packets are delivered to the CPU anyway.
 `airoha-npu-audit tap` listens on the bridge, the switch ports and the Wi-Fi AP interfaces, forwards the
 raw frames of TCP/UDP payloads to ports 53, 80, 443, 8080 and 8443 into a
 software ring in shared memory (48 slots, frames up to 2560 bytes so that a GRO-merged post-quantum ClientHello fits), and Core 5 parses them with the RX16
-engine. The tap performs no protocol parsing, deduplicates the copies seen on
+engine. The first payload segments of a TCP flow are stitched in sequence order, so a
+post-quantum ClientHello that spans two segments is parsed as one frame.
+The tap performs no protocol parsing, deduplicates the copies seen on
 several interfaces and allows at most six payload frames per flow and window.
 Each interface has its own packet socket with a classic BPF prefilter
 (`tools/gen_tap_filter.py`) that keeps only payload-bearing packets to those
