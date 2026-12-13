@@ -541,7 +541,7 @@ static void json_v4(uint32_t address)
 
 static const char *l7_name(uint32_t type)
 {
-	static const char *const names[] = { "NONE", "TLS_SNI", "HTTP_HOST", "DNS_QUERY", "QUIC_INIT", "SAMPLE", "QUIC_SNI", "TLS_NO_SNI" };
+	static const char *const names[] = { "NONE", "TLS_SNI", "HTTP_HOST", "DNS_QUERY", "QUIC_INIT", "SAMPLE", "QUIC_SNI", "TLS_NO_SNI", "TLS_CERT" };
 	return type < sizeof(names) / sizeof(names[0]) ? names[type] : "UNKNOWN";
 }
 

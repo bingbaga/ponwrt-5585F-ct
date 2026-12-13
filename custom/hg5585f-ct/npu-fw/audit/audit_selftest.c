@@ -602,6 +602,32 @@ int main(int argc, char **argv)
 		puts("PASS 15: TLS ALPN, handshake fingerprint, nameless handshake and HTTP User-Agent");
 	}
 
+	/* 16. The plaintext certificate of a TLS 1.2 server flight names the
+	 * service through its subjectAltName. */
+	{
+		static const uint8_t flight[] = {
+			0x16, 0x03, 0x03, 0x00, 0x32,
+			0x02, 0x00, 0x00, 0x06, 0, 0, 0, 0, 0, 0,
+			0x0b, 0x00, 0x00, 0x24,
+			0x00, 0x00, 0x21, 0x00, 0x00, 0x1e,
+			0x30, 0x82, 0x00, 0x1a,
+			0x06, 0x03, 0x55, 0x1d, 0x11,
+			0x04, 0x13, 0x30, 0x11, 0x82, 0x0f,
+			's', 'a', 'n', '.', 'e', 'x', 'a', 'm', 'p', 'l', 'e', '.', 'o', 'r', 'g',
+		};
+
+		build_eth_ipv4_tcp(pkt, &plen, NULL, 0, 0x01010101U, 0xc0a80578U, 443, 51000,
+				   flight, sizeof(flight));
+		assert(parse_packet(pkt, plen, &res) == 1);
+		assert(res.l7_type == NPU_AUDIT_L7_TLS_CERT);
+		assert(strcmp(res.host, "san.example.org") == 0);
+		/* Application data of the same connection carries no name. */
+		pkt[54] = 0x17;
+		assert(parse_packet(pkt, plen, &res) == 1);
+		assert(res.l7_type == NPU_AUDIT_L7_NONE);
+		puts("PASS 16: TLS 1.2 certificate subjectAltName names the service");
+	}
+
 	/* 4. DNS Query QNAME */
 	const uint8_t dns[] = {
 		0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,

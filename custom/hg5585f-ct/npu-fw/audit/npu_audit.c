@@ -861,6 +861,77 @@ static void capture_payload_head(struct parsed_pkt *out, const volatile uint8_t 
 		out->payload_head[index] = payload[index];
 }
 
+/* First dNSName of the subjectAltName extension (2.5.29.17) of a
+ * certificate, the way nDPI reads it: the extension is located by its
+ * object identifier and followed by the first host name. */
+static uint16_t certificate_san(const volatile uint8_t *p, uint32_t len,
+				char *out, uint32_t cap)
+{
+	uint32_t limit = len < 2048U ? len : 2048U;
+
+	for (uint32_t i = 0; i + 7U < limit; i++) {
+		if (p[i] != 0x06 || p[i + 1] != 0x03 || p[i + 2] != 0x55 ||
+		    p[i + 3] != 0x1d || p[i + 4] != 0x11)
+			continue;
+		for (uint32_t j = i + 5U; j + 2U < limit && j < i + 300U; j++) {
+			uint32_t n = p[j + 1], k = 0, out_len = 0;
+
+			if (p[j] != 0x82 || !n || n > 63U || j + 2U + n > limit)
+				continue;
+			for (; k < n; k++) {
+				uint8_t c = ascii_lower(p[j + 2U + k]);
+
+				if (!is_ascii_host_char(c) || out_len + 1U >= cap)
+					break;
+				out[out_len++] = (char)c;
+			}
+			if (k == n) {
+				out[out_len] = 0;
+				return (uint16_t)out_len;
+			}
+		}
+		return 0;
+	}
+	return 0;
+}
+
+/* Server name of the first certificate in a TLS server flight. Only TLS 1.2
+ * and earlier send it in clear text; TLS 1.3 encrypts the handshake. */
+static uint16_t parse_tls_certificate(const volatile uint8_t *p, uint32_t len,
+				      char *out, uint32_t cap)
+{
+	uint32_t rec = 0;
+
+	for (uint32_t iter = 0; iter < 8U && rec + 5U <= len; iter++) {
+		uint32_t rlen, end, msg;
+
+		if (p[rec] != 0x16 || p[rec + 1] != 0x03)
+			return 0;
+		rlen = rd_be16(p + rec + 3);
+		if (rlen < 4U || rec + 5U + rlen > len)
+			return 0;
+		msg = rec + 5U;
+		end = msg + rlen;
+		rec = end;
+		while (msg + 4U <= end) {
+			uint32_t mlen = ((uint32_t)p[msg + 1] << 16) | ((uint32_t)p[msg + 2] << 8) | p[msg + 3];
+			uint32_t body = msg + 4U, list, clen;
+
+			if (mlen < 6U || body + mlen > end)
+				break;
+			if (p[msg] == 11) {
+				list = ((uint32_t)p[body] << 16) | ((uint32_t)p[body + 1] << 8) | p[body + 2];
+				clen = ((uint32_t)p[body + 3] << 16) | ((uint32_t)p[body + 4] << 8) | p[body + 5];
+				if (list + 3U > mlen || clen + 6U > mlen)
+					return 0;
+				return certificate_san(p + body + 6U, clen, out, cap);
+			}
+			msg = body + mlen;
+		}
+	}
+	return 0;
+}
+
 static int parse_packet(const volatile uint8_t *pkt, uint32_t len,
 			struct parsed_pkt *out)
 {
@@ -975,6 +1046,17 @@ static int parse_packet(const volatile uint8_t *pkt, uint32_t len,
 		app_len = l3_end - app_off;
 		if (app_len > 0) {
 			capture_payload_head(out, pkt + app_off, app_len);
+			/* Replies of TLS 1.2 carry the certificate in clear text. */
+			if (pkt[app_off] == 0x16 && app_len > 5U && pkt[app_off + 5] != 0x01) {
+				uint16_t cert = parse_tls_certificate(pkt + app_off, app_len,
+						     out->host, sizeof(out->host));
+
+				if (cert) {
+					out->l7_type = NPU_AUDIT_L7_TLS_CERT;
+					out->host_len = cert;
+					return 1;
+				}
+			}
 			struct tls_hello_info info = {0, 0, 0};
 			uint16_t n = parse_tls_sni(pkt + app_off, app_len,
 					   out->host, sizeof(out->host), &info);
@@ -1442,7 +1524,8 @@ static uint32_t poll_rx16_ring(struct rx16_ring_ctx *ctx, uint16_t qdma_id,
 								     lock, stats);
 
 			if (pkt.l7_type != NPU_AUDIT_L7_NONE) {
-				if (pkt.l7_type == NPU_AUDIT_L7_TLS_SNI || pkt.l7_type == NPU_AUDIT_L7_TLS_NO_SNI)
+				if (pkt.l7_type == NPU_AUDIT_L7_TLS_SNI || pkt.l7_type == NPU_AUDIT_L7_TLS_NO_SNI ||
+				pkt.l7_type == NPU_AUDIT_L7_TLS_CERT)
 					stats->l7_tls++;
 				else if (pkt.l7_type == NPU_AUDIT_L7_HTTP_HOST)
 					stats->l7_http++;
@@ -1532,7 +1615,8 @@ static void poll_sw_ring(uint32_t ts_ms,
 
 		if (parse_packet(slot->frame, len, &pkt) &&
 		    pkt.l7_type != NPU_AUDIT_L7_NONE) {
-			if (pkt.l7_type == NPU_AUDIT_L7_TLS_SNI || pkt.l7_type == NPU_AUDIT_L7_TLS_NO_SNI)
+			if (pkt.l7_type == NPU_AUDIT_L7_TLS_SNI || pkt.l7_type == NPU_AUDIT_L7_TLS_NO_SNI ||
+				pkt.l7_type == NPU_AUDIT_L7_TLS_CERT)
 				stats->l7_tls++;
 			else if (pkt.l7_type == NPU_AUDIT_L7_HTTP_HOST)
 				stats->l7_http++;

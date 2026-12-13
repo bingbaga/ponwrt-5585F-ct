@@ -136,6 +136,9 @@ static uint32_t run(const uint8_t *p, int len)
 		switch (i->code) {
 		case BPF_LD|BPF_W|BPF_IMM: a = k; break;
 		case BPF_LD|BPF_W|BPF_MEM: assert(k < 16); a = mem[k]; break;
+		case BPF_LD|BPF_W|BPF_IND:
+			if (load(p, len, (int)x + (int)k, 4, &v)) return 0;
+			a = v; break;
 		case BPF_LD|BPF_H|BPF_IND:
 			if (load(p, len, (int)x + (int)k, 2, &v)) return 0;
 			a = v; break;
@@ -267,6 +270,25 @@ int main(void)
 			check(v, buf, &len);
 		}
 	}
+	/* Replies from an audited port: a TLS handshake record or an HTTP
+	 * response is kept, application data is not. */
+	for (int v6 = 0; v6 < 2; v6++) {
+		uint32_t l3;
+		len = build(buf, v6, 0, 1, 5, 443, 51000, 100);
+		buf[14 + (v6 ? 40 : 20) + 20] = 0x16;
+		assert(run(buf, (int)len) == 0xffffffffU);
+		assert(tap_audited_frame(buf, len, &l3, &proto, &dport, &sport) > 0 && dport == 51000);
+		buf[14 + (v6 ? 40 : 20) + 20] = 0x17;
+		assert(run(buf, (int)len) == 0);
+		assert(tap_audited_frame(buf, len, &l3, &proto, &dport, &sport) == 0);
+		memcpy(buf + 14 + (v6 ? 40 : 20) + 20, "HTTP/1.1 200 OK", 15);
+		assert(run(buf, (int)len) == 0xffffffffU);
+		memcpy(buf + 14 + (v6 ? 40 : 20) + 20, "XXXX", 4);
+		assert(run(buf, (int)len) == 0);
+		len = build(buf, v6, 0, 1, 5, 22, 51000, 100);
+		buf[14 + (v6 ? 40 : 20) + 20] = 0x16;
+		assert(run(buf, (int)len) == 0);
+	}
 	/* ARP, ICMP and IPv6 extension headers are not TCP or UDP to a port. */
 	memset(buf, 0, sizeof(buf));
 	put16(buf + 12, 0x0806);
@@ -379,6 +401,9 @@ static uint32_t run(const uint8_t *p, int len)
 		switch (i->code) {
 		case BPF_LD|BPF_W|BPF_IMM: a = k; break;
 		case BPF_LD|BPF_W|BPF_MEM: assert(k < 16); a = mem[k]; break;
+		case BPF_LD|BPF_W|BPF_IND:
+			if (load(p, len, (int)x + (int)k, 4, &v)) return 0;
+			a = v; break;
 		case BPF_LD|BPF_H|BPF_IND:
 			if (load(p, len, (int)x + (int)k, 2, &v)) return 0;
 			a = v; break;
@@ -511,6 +536,25 @@ int main(void)
 			v.sport = ports[index]; v.dport = 40000; v.keep = 0;
 			check(v, buf, &len);
 		}
+	}
+	/* Replies from an audited port: a TLS handshake record or an HTTP
+	 * response is kept, application data is not. */
+	for (int v6 = 0; v6 < 2; v6++) {
+		uint32_t l3;
+		len = build(buf, v6, 0, 1, 5, 443, 51000, 100);
+		buf[14 + (v6 ? 40 : 20) + 20] = 0x16;
+		assert(run(buf, (int)len) == 0xffffffffU);
+		assert(tap_audited_frame(buf, len, &l3, &proto, &dport, &sport) > 0 && dport == 51000);
+		buf[14 + (v6 ? 40 : 20) + 20] = 0x17;
+		assert(run(buf, (int)len) == 0);
+		assert(tap_audited_frame(buf, len, &l3, &proto, &dport, &sport) == 0);
+		memcpy(buf + 14 + (v6 ? 40 : 20) + 20, "HTTP/1.1 200 OK", 15);
+		assert(run(buf, (int)len) == 0xffffffffU);
+		memcpy(buf + 14 + (v6 ? 40 : 20) + 20, "XXXX", 4);
+		assert(run(buf, (int)len) == 0);
+		len = build(buf, v6, 0, 1, 5, 22, 51000, 100);
+		buf[14 + (v6 ? 40 : 20) + 20] = 0x16;
+		assert(run(buf, (int)len) == 0);
 	}
 	/* ARP, ICMP and IPv6 extension headers are not TCP or UDP to a port. */
 	memset(buf, 0, sizeof(buf));

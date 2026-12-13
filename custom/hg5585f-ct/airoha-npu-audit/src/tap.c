@@ -73,6 +73,8 @@ static void tap_on_signal(int signal_number)
 	tap_stop = 1;
 }
 
+static uint32_t tap_be32(const uint8_t *p);
+
 static uint16_t tap_be16(const uint8_t *p)
 {
 	return (uint16_t)((p[0] << 8) | p[1]);
@@ -88,7 +90,7 @@ int tap_offsets(const uint8_t *frame, uint32_t len, uint32_t *l3,
 		  uint8_t *proto,
 		  uint16_t *dport, uint16_t *sport)
 {
-	uint32_t eth = 12, ip, l4, payload = 0;
+	uint32_t eth = 12, ip, l4, payload = 0, doff = 0;
 	uint16_t etype;
 
 	if (len < 34)
@@ -127,7 +129,6 @@ int tap_offsets(const uint8_t *frame, uint32_t len, uint32_t *l3,
 		payload = plen;
 	}
 	if (*proto == IPPROTO_TCP) {
-		uint32_t doff;
 
 		if (payload < 20)
 			return 0;
@@ -153,7 +154,15 @@ int tap_offsets(const uint8_t *frame, uint32_t len, uint32_t *l3,
 		return 0;
 	*dport = tap_be16(frame + l4 + 2);
 	*sport = tap_be16(frame + l4);
-	return tap_audited_port(*dport) ? (int)l4 : 0;
+	if (tap_audited_port(*dport))
+		return (int)l4;
+	/* Replies from an audited port carry the plaintext certificate of TLS 1.2
+	 * (a handshake record) and the headers of an HTTP response; the kernel
+	 * prefilter keeps exactly these. */
+	if (*proto == IPPROTO_TCP && tap_audited_port(*sport) &&
+	    (frame[l4 + doff] == 0x16 || tap_be32(frame + l4 + doff) == 0x48545450U))
+		return (int)l4;
+	return 0;
 }
 
 int tap_l4_offset(const uint8_t *frame, uint32_t len, uint8_t *proto,
@@ -341,13 +350,26 @@ const struct sock_filter tap_filter[] = {
 	/* 103 */ BPF_JUMP(BPF_JMP|BPF_JGT|BPF_K, 8, 1, 0),
 	/* 104 */ BPF_STMT(BPF_RET|BPF_K, 0),
 	/* 105 */ BPF_STMT(BPF_LD|BPF_H|BPF_IND, 2),
-	/* 106 */ BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, 53, 5, 0),
-	/* 107 */ BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, 80, 4, 0),
-	/* 108 */ BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, 443, 3, 0),
-	/* 109 */ BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, 8080, 2, 0),
-	/* 110 */ BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, 8443, 1, 0),
-	/* 111 */ BPF_STMT(BPF_RET|BPF_K, 0),
-	/* 112 */ BPF_STMT(BPF_RET|BPF_K, TAP_BPF_ACCEPT),
+	/* 106 */ BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, 53, 18, 0),
+	/* 107 */ BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, 80, 17, 0),
+	/* 108 */ BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, 443, 16, 0),
+	/* 109 */ BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, 8080, 15, 0),
+	/* 110 */ BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, 8443, 14, 0),
+	/* 111 */ BPF_STMT(BPF_LD|BPF_H|BPF_IND, 0),
+	/* 112 */ BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, 80, 4, 0),
+	/* 113 */ BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, 443, 3, 0),
+	/* 114 */ BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, 8080, 2, 0),
+	/* 115 */ BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, 8443, 1, 0),
+	/* 116 */ BPF_STMT(BPF_RET|BPF_K, 0),
+	/* 117 */ BPF_STMT(BPF_LD|BPF_W|BPF_MEM, 3),
+	/* 118 */ BPF_STMT(BPF_ALU|BPF_ADD|BPF_X, 0),
+	/* 119 */ BPF_STMT(BPF_MISC|BPF_TAX, 0),
+	/* 120 */ BPF_STMT(BPF_LD|BPF_B|BPF_IND, 0),
+	/* 121 */ BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, 22, 3, 0),
+	/* 122 */ BPF_STMT(BPF_LD|BPF_W|BPF_IND, 0),
+	/* 123 */ BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, 1213486160, 1, 0),
+	/* 124 */ BPF_STMT(BPF_RET|BPF_K, 0),
+	/* 125 */ BPF_STMT(BPF_RET|BPF_K, TAP_BPF_ACCEPT),
 };
 const uint16_t tap_filter_len = (uint16_t)(sizeof(tap_filter) / sizeof(tap_filter[0]));
 

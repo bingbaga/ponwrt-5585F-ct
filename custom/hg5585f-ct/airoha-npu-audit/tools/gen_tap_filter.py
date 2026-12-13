@@ -136,6 +136,21 @@ emit(S, "BPF_RET|BPF_K", 0)
 emit(S, "BPF_LD|BPF_H|BPF_IND", 2, label="PORT")
 for port in (53, 80, 443, 8080, 8443):
     jmp("BPF_JMP|BPF_JEQ|BPF_K", port, "ACCEPT")
+# Replies from an audited port only when they start a TLS handshake record:
+# a TLS 1.2 certificate is plaintext there, and an HTTP response starts
+# with HTTP. Application data and downloads start with 0x17 and never
+# reach the tap.
+emit(S, "BPF_LD|BPF_H|BPF_IND", 0, label="SPORT")
+for port in (80, 443, 8080, 8443):
+    jmp("BPF_JMP|BPF_JEQ|BPF_K", port, "REPLY")
+emit(S, "BPF_RET|BPF_K", 0)
+emit(S, "BPF_LD|BPF_W|BPF_MEM", 3, label="REPLY")
+emit(S, "BPF_ALU|BPF_ADD|BPF_X", 0)
+emit(S, "BPF_MISC|BPF_TAX", 0)
+emit(S, "BPF_LD|BPF_B|BPF_IND", 0)
+jmp("BPF_JMP|BPF_JEQ|BPF_K", 0x16, "ACCEPT")
+emit(S, "BPF_LD|BPF_W|BPF_IND", 0)
+jmp("BPF_JMP|BPF_JEQ|BPF_K", 0x48545450, "ACCEPT")
 emit(S, "BPF_RET|BPF_K", 0)
 emit(S, "BPF_RET|BPF_K", "TAP_BPF_ACCEPT", label="ACCEPT")
 

@@ -66,6 +66,8 @@ typedef unsigned short uint16_t;
 #define NPU_AUDIT_L7_QUIC_SNI		6U
 /* TLS handshake without a server name: classified by ALPN and port. */
 #define NPU_AUDIT_L7_TLS_NO_SNI		7U
+/* SubjectAltName of a plaintext TLS 1.2 server certificate. */
+#define NPU_AUDIT_L7_TLS_CERT		8U
 /* ALPN negotiated by the client, in flags bits 16..20. */
 #define NPU_AUDIT_L7_FLAG_ALPN_SHIFT	16
 #define NPU_AUDIT_L7_FLAG_ALPN_MASK	0x001f0000U
