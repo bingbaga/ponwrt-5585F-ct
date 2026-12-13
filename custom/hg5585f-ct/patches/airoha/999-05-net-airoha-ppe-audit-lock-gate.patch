@@ -22,12 +22,16 @@ diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/air
  		return NULL;
  
  	rcu_read_lock();
-@@ -333,12 +334,13 @@ int airoha_ppe_set_audit_dpi_mode(struct airoha_ppe *ppe, u32 mode)
+@@ -333,16 +334,17 @@ int airoha_ppe_set_audit_dpi_mode(struct airoha_ppe *ppe, u32 mode)
  	if (prev != AIROHA_PPE_AUDIT_DPI_OFF)
  		airoha_ppe_clear_all_dpi(ppe);
  
  	spin_lock_bh(&ppe_lock);
  	if (ppe->audit_qsel_saved) {
+ 		airoha_fe_wr(eth, REG_CDM_CRSN_QSEL(1, CRSN_27 >> 2),
+ 			     ppe->audit_saved_cdm1_qsel6);
+ 		airoha_fe_wr(eth, REG_CDM_CRSN_QSEL(2, CRSN_27 >> 2),
+ 			     ppe->audit_saved_cdm2_qsel6);
  		ppe->audit_qsel_saved = false;
  	}
 +	WRITE_ONCE(ppe->audit_sram_sync, false);
