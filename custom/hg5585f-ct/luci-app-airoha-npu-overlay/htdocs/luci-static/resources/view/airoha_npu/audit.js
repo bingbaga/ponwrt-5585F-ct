@@ -1613,6 +1613,23 @@ function eventHints(event) {
 	return hints;
 }
 
+
+/* Contents of the domain cell: a flat list, because el() expands its
+ * children one level only. */
+function eventDestination(event, destination) {
+	var hints = eventHints(event);
+	var children = event.host
+		? [event.host, el('small', { class: 'na-meta' }, destination)]
+		: [destination];
+	if (hints.length)
+		children.push(
+			el('div', { class: 'na-pill-line' }, hints.map(function (hint) {
+				return badge(hint);
+			})),
+		);
+	return children;
+}
+
 function eventEngineLabel(event) {
 	return event.sni_decrypted && engine(event) === 'QUIC_SNI'
 		? _('QUIC SNI · decrypted')
@@ -1654,22 +1671,7 @@ function renderEvents(data, preview) {
 						event.cat_name ? badge(event.cat_name, 'na-category') : null,
 					]),
 				]),
-				el(
-					'td',
-					{ class: 'na-host' },
-					[
-						event.host
-							? [event.host, el('small', { class: 'na-meta' }, destination)]
-							: destination,
-						eventHints(event).length
-							? el('div', { class: 'na-pill-line' }, [
-								eventHints(event).map(function (hint) {
-									return badge(hint);
-								}),
-							])
-							: null,
-						],
-				),
+				el('td', { class: 'na-host' }, eventDestination(event, destination)),
 				el('td', {}, [
 					badge(eventEngineLabel(event), protocolClass(engine(event))),
 				]),

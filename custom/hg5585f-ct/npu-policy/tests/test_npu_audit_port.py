@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import shutil
 from pathlib import Path
 import unittest
 
@@ -231,7 +233,34 @@ class LuCIAndBuildContractTest(unittest.TestCase):
         self.assertEqual(audit.count("eventDpiLabel(event),"), 2)
         # ALPN, User-Agent and fingerprint appear in the table and the CSV.
         self.assertIn("function eventHints(event)", audit)
-        self.assertEqual(audit.count("eventHints(event)"), 3)
+        self.assertIn("function eventDestination(event, destination)", audit)
+
+    def test_domain_cell_is_a_flat_list(self) -> None:
+        # el() expands its children one level only: a nested list or a
+        # null in the list is rendered as "[object HTMLElement]".
+        audit = read(LUCI_ROOT / "htdocs/luci-static/resources/view/airoha_npu/audit.js")
+        source = []
+        for name in ("eventHints", "eventDestination"):
+            start = audit.index("function " + name + "(")
+            end = audit.index(chr(10) + "}" + chr(10), start) + len(chr(10) + "}")
+            source.append(audit[start:end])
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        script = (
+            "function el(tag, attrs, children) { return { tag: tag, children: children }; }"
+            "function badge(value) { return { badge: value }; }"
+            "function _(value) { return value; }"
+            + "\n".join(source)
+            + "var plain = eventDestination({ host: 'a.example' }, '1.2.3.4:443');"
+            "if (JSON.stringify(plain.map(function (c) { return typeof c; })) !== '[\"string\",\"object\"]\') throw 0;"
+            "var hinted = eventDestination({ alpn: 'h2', tls_fp: '1a2b' }, '1.2.3.4:443');"
+            "if (hinted.length !== 2 || typeof hinted[0] !== 'string' || !hinted[1].children) throw 1;"
+            "var both = eventDestination({ host: 'a.example', user_agent: 'curl' }, '1.2.3.4:443');"
+            "if (both.length !== 3 || both.some(function (c) { return Array.isArray(c) || c == null; })) throw 2;"
+        )
+        done = subprocess.run([node, "-e", script], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
         for name in ('TLS without name', 'TLS certificate'):
             self.assertIn(name, audit)
 
@@ -246,7 +275,7 @@ class LuCIAndBuildContractTest(unittest.TestCase):
             "npu_audit_build.sh",
             "npu_audit.bin",
             "+airoha-npu-audit",
-            "npu_luci_release=$((npu_luci_base_release + 6))",
+            "npu_luci_release=$((npu_luci_base_release + 7))",
         ):
             self.assertIn(needle, build)
         self.assertIn('"path": "airoha_npu/audit"', build)
