@@ -143,6 +143,37 @@ class KernelPatchContractTest(unittest.TestCase):
         self.assertIn("READ_ONCE(ppe->audit_sram_sync)", text)
         validate_hunks(patch)
 
+    def test_cpu_punts_of_dpi_entries_are_bounded(self) -> None:
+        patch = PATCH_ROOT / "999-06-net-airoha-ppe-audit-dpi-punt-bound.patch"
+        text = read(patch)
+        punt = text[
+            text.index("void airoha_ppe_audit_dpi_punt"):
+            text.index("static void airoha_ppe_foe_remove_flow(")
+        ]
+        # Only flows the kernel marked are handled, the hash is bounded, and
+        # the per-flow budget is checked before the mark is cleared.
+        self.assertIn("hash >= airoha_ppe_get_total_num_entries(ppe)", punt)
+        self.assertIn("airoha_ppe_should_mark_dpi(ppe, &e->data)", punt)
+        self.assertLess(
+            punt.index("if (++e->audit_dpi_punts < limit)"),
+            punt.index("false, false, 0);"),
+        )
+        self.assertIn("atomic_inc(&ppe->audit_dpi_sw_clears);", punt)
+        # A cleared mark must not come back on a later commit of the flow.
+        self.assertIn("dpi_punts < punt_limit", text)
+        self.assertIn("true, e->audit_dpi_punts);", text)
+        # The RX hook runs only while the audit mark path is enabled.
+        rx = text[
+            text.index("hash = FIELD_GET(AIROHA_RXD4_FOE_ENTRY, msg1);"):
+            text.index("reason = FIELD_GET(AIROHA_RXD4_PPE_CPU_REASON, msg1);")
+        ]
+        self.assertIn("READ_ONCE(eth->ppe->audit_dpi_punt_limit)", rx)
+        self.assertIn("READ_ONCE(eth->ppe->audit_sram_sync)", rx)
+        self.assertIn("airoha_ppe_audit_dpi_punt(&eth->ppe->dev, hash)", rx)
+        self.assertIn('"audit_dpi_sw_clears=%u\\n"', text)
+        self.assertIn('debugfs_create_file("audit_dpi_punt_limit"', text)
+        validate_hunks(patch)
+
 
 class FirmwareAndCliContractTest(unittest.TestCase):
     def test_core4_owns_merged_core6_engine_and_core6_is_refused(self) -> None:
@@ -324,6 +355,11 @@ class LuCIAndBuildContractTest(unittest.TestCase):
         build = read(AUDIT_ROOT / "apply-customizations.sh")
         self.assertIn("999-05-net-airoha-ppe-audit-lock-gate.patch", build)
         self.assertIn("NPU_PPE_AUDIT_LOCK_PATCH_DST", build)
+
+    def test_build_installs_audit_dpi_punt_bound_patch(self) -> None:
+        build = read(AUDIT_ROOT / "apply-customizations.sh")
+        self.assertIn("999-06-net-airoha-ppe-audit-dpi-punt-bound.patch", build)
+        self.assertIn("NPU_PPE_AUDIT_PUNT_PATCH_DST", build)
 
 
 if __name__ == "__main__":
