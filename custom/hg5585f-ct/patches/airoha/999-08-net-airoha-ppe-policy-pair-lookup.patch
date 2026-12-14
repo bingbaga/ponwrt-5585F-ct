@@ -1,0 +1,119 @@
+Subject: [PATCH] net: airoha: reuse registered policy candidate pairs on TX
+
+Before rebuilding an identical HNAPT pair, check both directions in the
+existing software buckets under the usual lock order. Retry normal setup
+on a miss so an unresolved or expired bridge return can still be learned.
+The skb has already been marked and routed at this point.
+
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -2555,6 +2555,98 @@
+ 	dev_put(br_dev);
+ }
+ 
++/* Use the same table and lifetime as UNBIND and GC. No slot pointer
++ * escapes the two locks, including when the return path is still pending.
++ */
++static struct airoha_ppe_policy_slot *
++airoha_ppe_policy_lookup_locked(struct airoha_ppe *ppe,
++				struct airoha_foe_entry *key, u32 mark,
++				u32 gen, __be32 watch_ip, const u8 *src_mac)
++{
++	struct airoha_flow_table_entry *e;
++	u32 mask = AIROHA_FOE_IB1_BIND_PACKET_TYPE | AIROHA_FOE_IB1_BIND_TTL;
++	u32 hash = airoha_ppe_foe_get_entry_hash(ppe, key);
++
++	lockdep_assert_held(&ppe_lock);
++	lockdep_assert_held(&ppe->policy_flow.lock);
++	hlist_for_each_entry(e, &ppe->foe_flow[hash], list) {
++		struct airoha_ppe_policy_slot *slot;
++
++		if (e->type != FLOW_TYPE_L4_POLICY ||
++		    ((e->data.ib1 ^ key->ib1) & mask) ||
++		    !airoha_ppe_foe_compare_entry(e, key))
++			continue;
++		slot = container_of(e, struct airoha_ppe_policy_slot, entry);
++		if ((slot->state == AIROHA_PPE_POLICY_PENDING ||
++		     slot->state == AIROHA_PPE_POLICY_BOUND) &&
++		    slot->generation == gen && slot->mark == mark &&
++		    slot->gw_ip == watch_ip &&
++		    e->data.ipv4.l2.common.src_mac_hi == get_unaligned_be32(src_mac) &&
++		    e->data.ipv4.l2.src_mac_lo == get_unaligned_be16(src_mac + 4))
++			return slot;
++	}
++	return NULL;
++}
++
++static bool airoha_ppe_policy_pair_seen(struct airoha_ppe *ppe,
++					struct airoha_flow_data *data, u8 proto,
++					u32 mark, __be32 gw_ip, int egress_ifindex,
++					int conduit_ifindex, u32 gen)
++{
++	struct airoha_ppe_policy_slot *fwd, *rev;
++	struct airoha_foe_entry key = {};
++	struct airoha_foe_ipv4_tuple *tuple = &key.ipv4.orig_tuple;
++	bool hit = false;
++
++	/* Return-port moves and neighbour changes invalidate the generation.
++	 * Without all three notifiers always resolve the client again.
++	 */
++	if (READ_ONCE(ppe->policy_flow.active_count) < 2 ||
++	    !READ_ONCE(ppe->policy_flow.netdev_nb_registered) ||
++	    !READ_ONCE(ppe->policy_flow.netevent_nb_registered))
++		return false;
++#if IS_ENABLED(CONFIG_NET_SWITCHDEV)
++	if (!READ_ONCE(ppe->policy_flow.switchdev_nb_registered))
++		return false;
++#else
++	return false;
++#endif
++	key.ib1 = FIELD_PREP(AIROHA_FOE_IB1_BIND_PACKET_TYPE, PPE_PKT_TYPE_IPV4_HNAPT) |
++		  FIELD_PREP(AIROHA_FOE_IB1_BIND_UDP, proto == IPPROTO_UDP) |
++		  AIROHA_FOE_IB1_BIND_TTL;
++	if (airoha_ppe_foe_entry_set_ipv4_tuple(&key, data, false))
++		return false;
++
++	spin_lock_bh(&ppe_lock);
++	spin_lock(&ppe->policy_flow.lock);
++	if ((u32)atomic_read(&ppe->policy_flow.generation) != gen ||
++	    !airoha_ppe_policy_mark_lookup_locked(ppe, mark, NULL))
++		goto out;
++
++	fwd = airoha_ppe_policy_lookup_locked(ppe, &key, mark, gen, gw_ip,
++					      data->eth.h_source);
++	if (!fwd || fwd->egress_ifindex != egress_ifindex ||
++	    fwd->conduit_ifindex != conduit_ifindex ||
++	    !ether_addr_equal(fwd->gw_mac, data->eth.h_dest))
++		goto out;
++
++	swap(tuple->src_ip, tuple->dest_ip);
++	swap(tuple->src_port, tuple->dest_port);
++	key.ib1 &= ~AIROHA_FOE_IB1_BIND_TTL;
++	rev = airoha_ppe_policy_lookup_locked(ppe, &key, mark, gen,
++					      data->v4.src_addr, data->eth.h_dest);
++	if (!rev)
++		goto out;
++
++	fwd->last_seen = jiffies;
++	rev->last_seen = fwd->last_seen;
++	hit = true;
++out:
++	spin_unlock(&ppe->policy_flow.lock);
++	spin_unlock_bh(&ppe_lock);
++	return hit;
++}
++
+ int airoha_ppe_policy_candidate_xmit(struct airoha_eth *eth,
+ 				     struct sk_buff *skb,
+ 				     struct net_device *conduit,
+@@ -2646,6 +2738,10 @@
+ 	data.v4.dst_addr = iph->daddr;
+ 	rt = skb_rtable(skb);
+ 	gw_ip = mark_gw_ip ? mark_gw_ip : (rt ? rt_nexthop(rt, iph->daddr) : 0);
++
++	if (airoha_ppe_policy_pair_seen(ppe, &data, iph->protocol, skb->mark,
++					gw_ip, egress->ifindex, conduit->ifindex, gen))
++		return 0;
+ 
+ 	memset(&foe_data, 0, sizeof(foe_data));
+ 	err = airoha_ppe_foe_entry_prepare(eth, &foe_data, egress,

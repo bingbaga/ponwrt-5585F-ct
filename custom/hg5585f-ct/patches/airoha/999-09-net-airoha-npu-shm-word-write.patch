@@ -1,0 +1,24 @@
+Subject: [PATCH] net: airoha: publish aligned audit SHM words with one store
+
+On arm64 memcpy_toio() copies a four-byte tail byte by byte. Core 5 polls
+the software ring index without taking the host mutex and can observe a
+torn index on carry. Use the aligned 32-bit I/O helper for single-word
+SHM updates and retain the barrier after every transfer.
+
+--- a/drivers/net/ethernet/airoha/airoha_npu.c
++++ b/drivers/net/ethernet/airoha/airoha_npu.c
+@@ -374,7 +374,13 @@
+ 	if (check_busy && airoha_npu_aux_region_busy(npu, offset, size)) {
+ 		err = -EBUSY;
+ 	} else {
+-		memcpy_toio(npu->binary_base + offset + *position, data, count);
++		void __iomem *dst = npu->binary_base + offset + *position;
++
++		if (offset == NPU_AUX_SHM_OFFSET && count == sizeof(u32) &&
++		    IS_ALIGNED(*position, sizeof(u32)))
++			__iowrite32_copy(dst, data, 1);
++		else
++			memcpy_toio(dst, data, count);
+ 		dma_wmb();
+ 		*position += count;
+ 	}

@@ -7,9 +7,8 @@
 /* Runs the first-packet tap; returns 0 after SIGINT/SIGTERM. */
 int run_tap(int argc, char **argv);
 
-/* Classic BPF socket filter: keeps only payload-bearing TCP/UDP packets whose
- * destination port is audited, so floods and download data never reach the
- * tap. Every frame it keeps also passes tap_l4_offset(). */
+/* Classic BPF prefilter for TCP segments, DNS and QUIC long headers.
+ * The tap validates full packet bounds after receipt. */
 extern const struct sock_filter tap_filter[];
 extern const uint16_t tap_filter_len;
 /* Attaches tap_filter to a packet socket; returns 0 on success. */
@@ -43,8 +42,8 @@ const uint8_t *tap_stream_frame(const uint8_t *frame, uint32_t len,
 		uint32_t l3, uint32_t l4, uint8_t proto, uint32_t key,
 		uint32_t now_ms, uint32_t *out_len);
 
-/* Packet identity that survives NAT: ports plus TCP sequence, or ports and
- * length for UDP. */
+/* Packet identity for a validated frame: ports plus TCP sequence, or
+ * UDP length and payload sample. Excludes addresses and checksums. */
 uint32_t tap_packet_key(const uint8_t *frame, uint32_t l4, uint8_t proto);
 
 #endif

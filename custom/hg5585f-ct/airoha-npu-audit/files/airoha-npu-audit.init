@@ -12,11 +12,19 @@ TAP_PID=/var/run/airoha-npu-audit.tap.pid
 TAP_IFACES='br-lan eth0 lan1 lan2 lan3 lan4 phy0-ap0 phy1-ap0'
 
 stop_tap() {
-	local pid
+	local pid tries=0
 
 	[ -f "$TAP_PID" ] && kill "$(cat "$TAP_PID")" 2>/dev/null
 	rm -f "$TAP_PID"
-	for pid in $(pgrep -f "$CLI tap"); do kill "$pid" 2>/dev/null; done
+	# Core 5 resets the counters on start. Drain the previous producer
+	# before that reset, including a tap in the middle of publishing.
+	for pid in $(pgrep -f "^$CLI tap"); do kill "$pid" 2>/dev/null; done
+	while pgrep -f "^$CLI tap" >/dev/null; do
+		tries=$((tries + 1))
+		[ "$tries" -le 20 ] || return 1
+		sleep 0.1
+	done
+	return 0
 }
 
 start_tap() {
@@ -82,18 +90,21 @@ start() {
 	load_settings
 	[ "$enabled" = 1 ] || return 0
 	generate_rules || return 1
+	stop_tap || return 1
 	"$CLI" start --dpi-mode "$dpi_mode" --port-scan "$port_scan" \
 		--fanout "$fanout" --flow-flood "$flow_flood" \
 		--max-sample-pkts "$samples" --rules "$RULES" \
-		--oaf-db "$OAF_DB" --oaf-cfg "$OAF_CFG" || return 1
+		--oaf-db "$OAF_DB" --oaf-cfg "$OAF_CFG" || {
+		"$CLI" status --json | grep -q '"running":true' && start_tap
+		return 1
+	}
 	printf '%s\n' "$settings" > "$SETTINGS"
-	stop_tap
 	start_tap
 }
 
 stop() {
+	stop_tap || return 1
 	"$CLI" stop || return 1
-	stop_tap
 	rm -f "$SETTINGS"
 }
 

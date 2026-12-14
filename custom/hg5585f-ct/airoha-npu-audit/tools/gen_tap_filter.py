@@ -138,7 +138,11 @@ emit(S, "BPF_MISC|BPF_TAX", 0)
 emit(S, "BPF_LD|BPF_H|BPF_IND", 4)
 jmp("BPF_JMP|BPF_JGT|BPF_K", 8, "PORT")
 emit(S, "BPF_RET|BPF_K", 0)
-emit(S, "BPF_LD|BPF_H|BPF_IND", 2, label="PORT")
+# M3 is zero on UDP and contains the header length on TCP. Never
+# filter TCP request bytes: a split ClientHello can resume with any byte.
+emit(S, "BPF_LD|BPF_W|BPF_MEM", 3, label="PORT")
+jmp("BPF_JMP|BPF_JEQ|BPF_K", 0, "UDP_PORT")
+emit(S, "BPF_LD|BPF_H|BPF_IND", 2)
 for port in (53, 80, 443, 8080, 8443):
     jmp("BPF_JMP|BPF_JEQ|BPF_K", port, "ACCEPT")
 # Replies from an audited port only when they start a TLS handshake record,
@@ -157,8 +161,22 @@ emit(S, "BPF_LD|BPF_B|BPF_IND", 0)
 jmp("BPF_JMP|BPF_JEQ|BPF_K", 0x16, "ACCEPT")
 emit(S, "BPF_LD|BPF_H|BPF_IND", 0)
 emit(S, "BPF_ALU|BPF_XOR|BPF_K", 0x4854)
-jmp("BPF_JMP|BPF_JEQ|BPF_K", 0, None, jf="DROP")
-emit(S, "BPF_RET|BPF_K", "TAP_BPF_ACCEPT", label="ACCEPT")
+jmp("BPF_JMP|BPF_JEQ|BPF_K", 0, "ACCEPT", jf="DROP")
+# Core 5's software ring emits UDP events only for DNS and QUIC.
+# Match parse_quic_initial_sni's minimum size and long header bits.
+emit(S, "BPF_LD|BPF_H|BPF_IND", 2, label="UDP_PORT")
+jmp("BPF_JMP|BPF_JEQ|BPF_K", 53, "ACCEPT")
+jmp("BPF_JMP|BPF_JEQ|BPF_K", 443, "QUIC")
+jmp("BPF_JMP|BPF_JEQ|BPF_K", 8443, "QUIC", jf="DROP")
+emit(S, "BPF_LD|BPF_H|BPF_IND", 4, label="QUIC")
+jmp("BPF_JMP|BPF_JGT|BPF_K", 14, None, jf="DROP")
+emit(S, "BPF_LD|BPF_B|BPF_IND", 8)
+emit(S, "BPF_ALU|BPF_AND|BPF_K", 0xc0)
+jmp("BPF_JMP|BPF_JEQ|BPF_K", 0xc0, "ACCEPT", jf="DROP")
+# Reject oversized GRO/GSO copies before queueing, never truncate them.
+emit(S, "BPF_LD|BPF_W|BPF_LEN", 0, label="ACCEPT")
+jmp("BPF_JMP|BPF_JGT|BPF_K", "NPU_AUDIT_SW_FRAME_MAX", "DROP")
+emit(S, "BPF_RET|BPF_K", "TAP_BPF_ACCEPT")
 emit(S, "BPF_RET|BPF_K", 0, label="DROP")
 
 

@@ -62,6 +62,16 @@ def validate_hunks(path: Path) -> None:
 
 
 class KernelPatchContractTest(unittest.TestCase):
+    def test_shared_ring_word_is_published_in_one_io_write(self) -> None:
+        patch = PATCH_ROOT / "999-09-net-airoha-npu-shm-word-write.patch"
+        self.assertIn(patch.name, read(AUDIT_ROOT / "apply-customizations.sh"))
+        validate_hunks(patch)
+        text = read(patch)
+        self.assertIn("offset == NPU_AUX_SHM_OFFSET", text)
+        self.assertIn("IS_ALIGNED(*position, sizeof(u32))", text)
+        self.assertIn("count == sizeof(u32)", text)
+        self.assertLess(text.index("__iowrite32_copy("), text.index("dma_wmb();"))
+
     def test_rx16_slice_is_bounded_below_core6_tunnel_payload(self) -> None:
         patch = PATCH_ROOT / "999-03-net-airoha-npu-exclusive-rx16.patch"
         text = read(patch)

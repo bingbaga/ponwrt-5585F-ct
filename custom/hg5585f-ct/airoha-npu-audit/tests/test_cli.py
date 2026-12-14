@@ -168,7 +168,8 @@ class ServiceScriptTest(unittest.TestCase):
         self.assertIn('stop_tap', init)
         # A reload restarts the session and must not leave a second tap behind.
         start = init[init.index('start() {'):init.index('reload() {')]
-        self.assertIn('stop_tap', start)
+        self.assertLess(start.index('stop_tap || return 1'), start.index('"$CLI" start'))
+        self.assertLess(start.index('"$CLI" start'), start.index('start_tap'))
         # A tap that exits is logged and started again while the service runs.
         self.assertIn('tap exited, restarting', init)
         self.assertIn('logger -t airoha-npu-audit-tap', init)

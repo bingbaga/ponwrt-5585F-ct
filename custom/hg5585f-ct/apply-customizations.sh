@@ -27,6 +27,10 @@ NPU_PPE_AUDIT_PUNT_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-06-net-airoha-ppe-a
 NPU_PPE_AUDIT_PUNT_PATCH_DST=target/linux/airoha/patches-6.18/999-06-net-airoha-ppe-audit-dpi-punt-bound.patch
 NPU_PPE_WIFI_DPI_FIX_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-07-net-airoha-ppe-wifi-dpi-skip-mark.patch"
 NPU_PPE_WIFI_DPI_FIX_PATCH_DST=target/linux/airoha/patches-6.18/999-07-net-airoha-ppe-wifi-dpi-skip-mark.patch
+NPU_PPE_POLICY_PAIR_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-08-net-airoha-ppe-policy-pair-lookup.patch"
+NPU_PPE_POLICY_PAIR_PATCH_DST=target/linux/airoha/patches-6.18/999-08-net-airoha-ppe-policy-pair-lookup.patch
+NPU_SHM_WORD_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-09-net-airoha-npu-shm-word-write.patch"
+NPU_SHM_WORD_PATCH_DST=target/linux/airoha/patches-6.18/999-09-net-airoha-npu-shm-word-write.patch
 NPU_PPE_POLICY_DSA_SRC="$SCRIPT_DIR/npu-policy/airoha_policy_dsa.h"
 NPU_PPE_POLICY_DSA_DST=target/linux/airoha/files-6.18/drivers/net/ethernet/airoha/airoha_policy_dsa.h
 NPU_POLICY_PACKAGE_SRC="$SCRIPT_DIR/npu-policy"
@@ -384,6 +388,8 @@ log "patched worktree AN7581 PPE default bind_rate to 0x00050005"
 [ -f "$NPU_PPE_AUDIT_LOCK_PATCH_SRC" ] || die "missing $NPU_PPE_AUDIT_LOCK_PATCH_SRC"
 [ -f "$NPU_PPE_AUDIT_PUNT_PATCH_SRC" ] || die "missing $NPU_PPE_AUDIT_PUNT_PATCH_SRC"
 [ -f "$NPU_PPE_WIFI_DPI_FIX_PATCH_SRC" ] || die "missing $NPU_PPE_WIFI_DPI_FIX_PATCH_SRC"
+[ -f "$NPU_PPE_POLICY_PAIR_PATCH_SRC" ] || die "missing $NPU_PPE_POLICY_PAIR_PATCH_SRC"
+[ -f "$NPU_SHM_WORD_PATCH_SRC" ] || die "missing $NPU_SHM_WORD_PATCH_SRC"
 [ -f "$NPU_PPE_POLICY_DSA_SRC" ] || die "missing $NPU_PPE_POLICY_DSA_SRC"
 [ -f "$NPU_AUX_FW_GEN" ] || die "missing $NPU_AUX_FW_GEN"
 [ -f "$NPU_AUX_VERIFY_SRC" ] || die "missing $NPU_AUX_VERIFY_SRC"
@@ -405,6 +411,8 @@ cp -f "$NPU_PPE_AUDIT_DPI_PATCH_SRC" "$NPU_PPE_AUDIT_DPI_PATCH_DST"
 cp -f "$NPU_PPE_AUDIT_LOCK_PATCH_SRC" "$NPU_PPE_AUDIT_LOCK_PATCH_DST"
 cp -f "$NPU_PPE_AUDIT_PUNT_PATCH_SRC" "$NPU_PPE_AUDIT_PUNT_PATCH_DST"
 cp -f "$NPU_PPE_WIFI_DPI_FIX_PATCH_SRC" "$NPU_PPE_WIFI_DPI_FIX_PATCH_DST"
+cp -f "$NPU_PPE_POLICY_PAIR_PATCH_SRC" "$NPU_PPE_POLICY_PAIR_PATCH_DST"
+cp -f "$NPU_SHM_WORD_PATCH_SRC" "$NPU_SHM_WORD_PATCH_DST"
 mkdir -p "$(dirname "$NPU_PPE_POLICY_DSA_DST")"
 cp -f "$NPU_PPE_POLICY_DSA_SRC" "$NPU_PPE_POLICY_DSA_DST"
 mkdir -p files/usr/share/airoha-npu-poc files/lib/firmware/airoha files/usr/libexec
@@ -540,6 +548,8 @@ grep -q 'airoha_fe_wr(eth, REG_PPE_BIND_RATE(i), 0x00050005);' "$PPE_BIND_PATCH"
 [ -f "$NPU_PPE_AUDIT_LOCK_PATCH_DST" ] || die "PPe audit SRAM lock gate patch missing"
 [ -f "$NPU_PPE_AUDIT_PUNT_PATCH_DST" ] || die "PPe audit DPI punt bound patch missing"
 [ -f "$NPU_PPE_WIFI_DPI_FIX_PATCH_DST" ] || die "PPe Wi-Fi DPI path fix patch missing"
+[ -f "$NPU_PPE_POLICY_PAIR_PATCH_DST" ] || die "PPe policy pair lookup patch missing"
+[ -f "$NPU_SHM_WORD_PATCH_DST" ] || die "NPU SHM word write patch missing"
 grep -q 'AIROHA_NPU_AUDIT_RX16_SIZE.*0xd0000' "$NPU_AUDIT_RX16_PATCH_DST" || die "NPU audit RX16 slice is not 0xd0000"
 grep -q 'if (rx_wlan)' "$NPU_PPE_WIFI_DPI_FIX_PATCH_DST" || die "Wi-Fi DPI skip-on-wlan guard missing"
 [ -f "$NPU_PPE_POLICY_DSA_DST" ] || die "NPU DSA tag parser header missing"
