@@ -293,13 +293,13 @@ decap/encap with zero ARM64 involvement and zero conflict with QDMA0 RX16
  	for (i = 0; i < ARRAY_SIZE(qdma->q_tx_irq); i++) {
  		if (!qdma->q_tx_irq[i].size)
  			continue;
-@@ -3110,6 +3306,9 @@
- 		}
- 	}
+@@ -3054,6 +3250,9 @@
+ 	qdma = rcu_dereference(dev->qdma);
+ 	qid = airoha_qdma_get_txq(qdma, skb_get_queue_mapping(skb));
  
 +	if (qdma->npu_tunnel_tx31_owned && qid == AIROHA_NPU_TUNNEL_TX_RING)
 +		qid = AIROHA_NPU_TUNNEL_TX_RING - 1;
 +
- 	q = &qdma->q_tx[qid];
- 	if (WARN_ON_ONCE(!q->ndesc))
- 		goto error;
+ 	/* Reserve ring space before changing skb headers: BUSY must leave
+ 	 * the DSA tag intact for qdisc retry. Pull/COW can only reduce the
+ 	 * fragment count; recompute it before populating descriptors.
