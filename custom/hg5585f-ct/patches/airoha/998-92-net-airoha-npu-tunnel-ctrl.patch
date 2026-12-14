@@ -107,12 +107,14 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
  		if (test_bit(AIROHA_DEV_F_PON, &dev->flags)) {
  			u8 channel = FIELD_GET(QDMA_ETH_RXMSG_CHANNEL_MASK, msg0);
  
-@@ -1074,7 +1123,7 @@
+@@ -1074,8 +1123,8 @@
  			__skb_put(q->skb, len);
  			skb_mark_for_recycle(q->skb);
  			q->skb->dev = netdev;
--			q->skb->ip_summed = CHECKSUM_UNNECESSARY;
-+			q->skb->ip_summed = cdm_fallback ? CHECKSUM_NONE : CHECKSUM_UNNECESSARY;
+-			q->skb->ip_summed = (netdev->features & NETIF_F_RXCSUM) ?
+-					    CHECKSUM_UNNECESSARY : CHECKSUM_NONE;
++			q->skb->ip_summed = (!cdm_fallback && (netdev->features & NETIF_F_RXCSUM)) ?
++					    CHECKSUM_UNNECESSARY : CHECKSUM_NONE;
  			skb_record_rx_queue(q->skb, qid);
  
  			if (airoha_qdma_lro_rx_skb(q, desc, msg1, len)) {

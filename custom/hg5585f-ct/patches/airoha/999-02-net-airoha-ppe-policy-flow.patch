@@ -999,9 +999,9 @@ policy entries deterministically and always fail open to Linux.
 --- a/drivers/net/ethernet/airoha/airoha_eth.c
 +++ b/drivers/net/ethernet/airoha/airoha_eth.c
 @@ -3309,9 +3309,12 @@
- 		nboq = channel;
  	} else {
- 		tag = airoha_get_dsa_tag(skb, owner_netdev);
+ 		if (airoha_get_dsa_tag(skb, owner_netdev, &tag))
+ 			goto error_unlock;
 -		if (!ctrl && !pon)
 +		if (!ctrl && !pon) {
  			airoha_ppe_policy_probe_xmit(dev->eth, skb, owner_netdev,

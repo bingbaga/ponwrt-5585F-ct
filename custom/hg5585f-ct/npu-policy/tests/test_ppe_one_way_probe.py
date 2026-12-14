@@ -474,7 +474,8 @@ int main(void)
             "skb_header_pointer(skb, 0, sizeof(*eth_hdr), &eth_buf)",
             added,
         )
-        tag_index = patch.index("tag = airoha_get_dsa_tag")
+        tag_index = patch.index("if (airoha_get_dsa_tag(skb, owner_netdev, &tag))")
+        self.assertIn("goto error_unlock;", patch[tag_index:tag_index + 100])
         self.assertGreater(
             patch.index("airoha_ppe_policy_probe_xmit(dev->eth", tag_index),
             tag_index,

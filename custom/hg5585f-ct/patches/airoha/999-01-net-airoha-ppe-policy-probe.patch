@@ -562,9 +562,9 @@ counters for the one-way acceptance test.
  					     false);
  
 @@ -3308,6 +3309,9 @@
- 		nboq = channel;
  	} else {
- 		tag = airoha_get_dsa_tag(skb, owner_netdev);
+ 		if (airoha_get_dsa_tag(skb, owner_netdev, &tag))
+ 			goto error_unlock;
 +		if (!ctrl && !pon)
 +			airoha_ppe_policy_probe_xmit(dev->eth, skb, owner_netdev,
 +						     tag);
