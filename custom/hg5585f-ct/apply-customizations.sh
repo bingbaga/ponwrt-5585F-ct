@@ -224,6 +224,46 @@ set system.@system[0].zonename='Asia/Shanghai'
 commit system
 UCIEOF
 
+if [ -z "$(uci -q get firewall.upnp_ssdp_notrack)" ]; then
+    uci -q batch <<'UCIEOF'
+set firewall.upnp_ssdp_notrack=rule
+set firewall.upnp_ssdp_notrack.name='UPnP SSDP multicast discovery'
+set firewall.upnp_ssdp_notrack.src='lan'
+set firewall.upnp_ssdp_notrack.family='ipv4'
+set firewall.upnp_ssdp_notrack.proto='udp'
+set firewall.upnp_ssdp_notrack.dest_ip='239.255.255.250'
+set firewall.upnp_ssdp_notrack.dest_port='1900'
+set firewall.upnp_ssdp_notrack.target='NOTRACK'
+commit firewall
+UCIEOF
+fi
+if [ -z "$(uci -q get firewall.wsd_ipv4_notrack)" ]; then
+    uci -q batch <<'UCIEOF'
+set firewall.wsd_ipv4_notrack=rule
+set firewall.wsd_ipv4_notrack.name='WSD IPv4 multicast discovery'
+set firewall.wsd_ipv4_notrack.src='lan'
+set firewall.wsd_ipv4_notrack.family='ipv4'
+set firewall.wsd_ipv4_notrack.proto='udp'
+set firewall.wsd_ipv4_notrack.dest_ip='239.255.255.250'
+set firewall.wsd_ipv4_notrack.dest_port='3702'
+set firewall.wsd_ipv4_notrack.target='NOTRACK'
+commit firewall
+UCIEOF
+fi
+if [ -z "$(uci -q get firewall.wsd_ipv6_notrack)" ]; then
+    uci -q batch <<'UCIEOF'
+set firewall.wsd_ipv6_notrack=rule
+set firewall.wsd_ipv6_notrack.name='WSD IPv6 multicast discovery'
+set firewall.wsd_ipv6_notrack.src='lan'
+set firewall.wsd_ipv6_notrack.family='ipv6'
+set firewall.wsd_ipv6_notrack.proto='udp'
+set firewall.wsd_ipv6_notrack.dest_ip='ff02::c'
+set firewall.wsd_ipv6_notrack.dest_port='3702'
+set firewall.wsd_ipv6_notrack.target='NOTRACK'
+commit firewall
+UCIEOF
+fi
+
 chmod +x /usr/libexec/mt7916-cpu-affinity.sh /etc/hotplug.d/net/99-mt7916-cpu-affinity /etc/hotplug.d/net/50-fw4-bridge-reload /usr/libexec/ponwrt-net-tuning.sh /usr/libexec/honk-ppe-gate.sh /etc/hotplug.d/net/98-ponwrt-net /etc/hotplug.d/iface/98-ponwrt-tuning 2>/dev/null || true
 exit 0
 UCI_EOF
@@ -275,6 +315,8 @@ tune_netdev() {
                 echo 1 > "/sys/devices/virtual/net/br-lan/brif/$dev/multicast_router" 2>/dev/null || true
             if [ "$dev" = "pon0" ]; then
                 ethtool -K pon0 gro off 2>/dev/null || true
+            elif [ "$dev" = "eth0" ]; then
+                ethtool -K eth0 rx off 2>/dev/null || true
             fi
             ;;
         phy*-ap*)
@@ -349,6 +391,9 @@ done
 
 for p in $(pgrep airoha-pond 2>/dev/null); do
     echo -1000 > "/proc/$p/oom_score_adj" 2>/dev/null || true
+done
+for p in $(pgrep hostapd 2>/dev/null); do
+    echo -500 > "/proc/$p/oom_score_adj" 2>/dev/null || true
 done
 if [ -d /sys/fs/cgroup/services/honk ]; then
     echo 134217728 > /sys/fs/cgroup/services/honk/memory.high 2>/dev/null || true
