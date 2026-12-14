@@ -1,13 +1,12 @@
-Subject: [PATCH] net: airoha: reuse registered policy candidate pairs on TX
+Subject: [PATCH] net: airoha: reuse forward policy candidates independently on TX
 
-Before rebuilding an identical HNAPT pair, check both directions in the
-existing software buckets under the usual lock order. Retry normal setup
-on a miss so an unresolved or expired bridge return can still be learned.
-The skb has already been marked and routed at this point.
+Refresh the marked HNAPT forward slot on its own. When a companion
+bridge return is absent or cannot be reused, retry the existing resolver
+after releasing both locks. Only a forward miss needs full TX setup.
 
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
-@@ -2555,6 +2555,98 @@
+@@ -2555,6 +2555,114 @@
  	dev_put(br_dev);
  }
  
@@ -44,34 +43,47 @@ The skb has already been marked and routed at this point.
 +	return NULL;
 +}
 +
-+static bool airoha_ppe_policy_pair_seen(struct airoha_ppe *ppe,
-+					struct airoha_flow_data *data, u8 proto,
-+					u32 mark, __be32 gw_ip, int egress_ifindex,
-+					int conduit_ifindex, u32 gen)
-+{
-+	struct airoha_ppe_policy_slot *fwd, *rev;
-+	struct airoha_foe_entry key = {};
-+	struct airoha_foe_ipv4_tuple *tuple = &key.ipv4.orig_tuple;
-+	bool hit = false;
++enum airoha_ppe_policy_match {
++	AIROHA_PPE_POLICY_MISS,
++	AIROHA_PPE_POLICY_FORWARD,
++	AIROHA_PPE_POLICY_FORWARD_AND_RETURN,
++};
 +
-+	/* Return-port moves and neighbour changes invalidate the generation.
-+	 * Without all three notifiers always resolve the client again.
-+	 */
-+	if (READ_ONCE(ppe->policy_flow.active_count) < 2 ||
-+	    !READ_ONCE(ppe->policy_flow.netdev_nb_registered) ||
-+	    !READ_ONCE(ppe->policy_flow.netevent_nb_registered))
++/* The packet supplies the forward egress and gateway. Only the optional
++ * bridge return relies on notifications for client moves and neighbour loss.
++ */
++static bool airoha_ppe_policy_can_reuse_return(struct airoha_ppe *ppe)
++{
++	if (ppe->policy_flow.active_count < 2)
 +		return false;
 +#if IS_ENABLED(CONFIG_NET_SWITCHDEV)
-+	if (!READ_ONCE(ppe->policy_flow.switchdev_nb_registered))
-+		return false;
++	return READ_ONCE(ppe->policy_flow.netdev_nb_registered) &&
++	       READ_ONCE(ppe->policy_flow.netevent_nb_registered) &&
++	       READ_ONCE(ppe->policy_flow.switchdev_nb_registered);
 +#else
 +	return false;
 +#endif
++}
++
++static enum airoha_ppe_policy_match
++airoha_ppe_policy_refresh(struct airoha_ppe *ppe,
++			  struct airoha_flow_data *data, u8 proto,
++			  u32 mark, __be32 gw_ip, int egress_ifindex,
++			  int conduit_ifindex, u32 gen)
++{
++	enum airoha_ppe_policy_match match = AIROHA_PPE_POLICY_MISS;
++	struct airoha_ppe_policy_slot *fwd, *rev;
++	struct airoha_foe_entry key = {};
++	struct airoha_foe_ipv4_tuple *tuple = &key.ipv4.orig_tuple;
++
++	if (!READ_ONCE(ppe->policy_flow.active_count))
++		return AIROHA_PPE_POLICY_MISS;
++
 +	key.ib1 = FIELD_PREP(AIROHA_FOE_IB1_BIND_PACKET_TYPE, PPE_PKT_TYPE_IPV4_HNAPT) |
 +		  FIELD_PREP(AIROHA_FOE_IB1_BIND_UDP, proto == IPPROTO_UDP) |
 +		  AIROHA_FOE_IB1_BIND_TTL;
 +	if (airoha_ppe_foe_entry_set_ipv4_tuple(&key, data, false))
-+		return false;
++		return AIROHA_PPE_POLICY_MISS;
 +
 +	spin_lock_bh(&ppe_lock);
 +	spin_lock(&ppe->policy_flow.lock);
@@ -86,34 +98,72 @@ The skb has already been marked and routed at this point.
 +	    !ether_addr_equal(fwd->gw_mac, data->eth.h_dest))
 +		goto out;
 +
++	fwd->last_seen = jiffies;
++	match = AIROHA_PPE_POLICY_FORWARD;
++	if (!airoha_ppe_policy_can_reuse_return(ppe))
++		goto out;
++
 +	swap(tuple->src_ip, tuple->dest_ip);
 +	swap(tuple->src_port, tuple->dest_port);
 +	key.ib1 &= ~AIROHA_FOE_IB1_BIND_TTL;
 +	rev = airoha_ppe_policy_lookup_locked(ppe, &key, mark, gen,
 +					      data->v4.src_addr, data->eth.h_dest);
-+	if (!rev)
-+		goto out;
-+
-+	fwd->last_seen = jiffies;
-+	rev->last_seen = fwd->last_seen;
-+	hit = true;
++	if (rev) {
++		rev->last_seen = fwd->last_seen;
++		match = AIROHA_PPE_POLICY_FORWARD_AND_RETURN;
++	}
 +out:
 +	spin_unlock(&ppe->policy_flow.lock);
 +	spin_unlock_bh(&ppe_lock);
-+	return hit;
++	return match;
 +}
 +
  int airoha_ppe_policy_candidate_xmit(struct airoha_eth *eth,
  				     struct sk_buff *skb,
  				     struct net_device *conduit,
-@@ -2646,6 +2738,10 @@
- 	data.v4.dst_addr = iph->daddr;
+@@ -2647,6 +2755,16 @@
  	rt = skb_rtable(skb);
  	gw_ip = mark_gw_ip ? mark_gw_ip : (rt ? rt_nexthop(rt, iph->daddr) : 0);
-+
-+	if (airoha_ppe_policy_pair_seen(ppe, &data, iph->protocol, skb->mark,
-+					gw_ip, egress->ifindex, conduit->ifindex, gen))
-+		return 0;
  
++	switch (airoha_ppe_policy_refresh(ppe, &data, iph->protocol, skb->mark,
++					  gw_ip, egress->ifindex, conduit->ifindex, gen)) {
++	case AIROHA_PPE_POLICY_FORWARD_AND_RETURN:
++		return 0;
++	case AIROHA_PPE_POLICY_FORWARD:
++		goto bridge_return;
++	case AIROHA_PPE_POLICY_MISS:
++		break;
++	}
++
  	memset(&foe_data, 0, sizeof(foe_data));
  	err = airoha_ppe_foe_entry_prepare(eth, &foe_data, egress,
+ 					   PPE_PKT_TYPE_IPV4_HNAPT, &data,
+@@ -2662,15 +2780,19 @@
+ 	if (memcmp(orig_tuple, new_tuple, sizeof(*orig_tuple)))
+ 		goto fallback;
+ 
+-	if (airoha_ppe_policy_register_slot(ppe, &foe_data, egress_dev,
+-					    skb->mark, gw_ip, eth_hdr->h_dest,
+-					    egress->ifindex, conduit->ifindex,
+-					    gen))
+-		airoha_ppe_policy_register_bridge_return(eth, egress, conduit,
+-							 &data, eth_hdr->h_dest,
+-							 iph->protocol,
+-							 iph->tos, skb->mark,
+-							 gen);
++	if (!airoha_ppe_policy_register_slot(ppe, &foe_data, egress_dev,
++					     skb->mark, gw_ip, eth_hdr->h_dest,
++					     egress->ifindex, conduit->ifindex,
++					     gen))
++		return 0;
++
++bridge_return:
++	/* Retry unresolved or aged Wi-Fi/cross-GDM returns outside both locks.
++	 * A missing return never blocks one-way forwarding.
++	 */
++	airoha_ppe_policy_register_bridge_return(eth, egress, conduit, &data,
++						 eth_hdr->h_dest, iph->protocol,
++						 iph->tos, skb->mark, gen);
+ 	return 0;
+ 
+ fallback:

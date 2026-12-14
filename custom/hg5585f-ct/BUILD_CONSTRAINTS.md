@@ -110,7 +110,7 @@ git reset --hard origin/master
 - 在构建工作副本中幂等修改 `target/linux/airoha/patches-6.18/991-net-airoha-ppe-direct-cpu-programming-for-AN7581.patch`，将 `REG_PPE_BIND_RATE(i)` 默认值从 `0x001e001e`（30 pps）调整为 `0x00050005`（5 pps），加快 PPE 硬件流表绑定。
 - 在构建工作副本中重写 `files/usr/libexec/ponwrt-net-tuning.sh`（保持 `0755` 可执行权限）、`files/etc/hotplug.d/iface/98-ponwrt-tuning` 与 `files/etc/uci-defaults/99-custom-settings`：恢复 HG5585F-CT 四核零冲突 IRQ 绑核（并吸收 `xhci-hcd -> CPU3` 与 `airoha_eth.[0-7]` 分核）、关闭常规网卡 RPS、保留 5GHz `phy1-ap0` 轻度 RPS/RFS（`rps_cpus=3`、`rps_flow_cnt=4096`）、关闭 `pon0` GRO、默认启用 `flow_offloading=1` / `flow_offloading_hw=1` / `packet_steering=0`，并移除对 Maofan 主题的 Bootstrap 覆盖（仍排除 Tailscale、Vantage、CPUFreq、TTYD）。
 - 不合入 `czghzh/ponwrt@63e46786` 的 `mt76` 补丁 `135`（上游已有更完整的 `137`/`138`）和 `airoha_wed` 补丁 `997`（避免 `MTK_WED_PCIE_INT_CTRL=0` 在 `mtk_wed_stop()` 影响 L1 SER 的 `MT_INT_MCU_CMD` 投递）。
-- 在构建工作副本中按顺序注入 Airoha 补丁 `999-08` 和 `999-09`。前者在策略出口复用同一代的双向候选，后者让 ARM64 以单次 32 位写发布对齐的审计共享环索引，避免 Core 5 读到逐字节更新的中间值。
+- 在构建工作副本中按顺序注入 Airoha 补丁 `999-08` 和 `999-09`。前者在策略出口独立复用同一代的正向候选，按需补建 Wi-Fi 或跨 GDM 的二层回程候选，后者让 ARM64 以单次 32 位写发布对齐的审计共享环索引，避免 Core 5 读到逐字节更新的中间值。
 - 后置脚本必须有幂等性，重复执行不能产生重复配置或累积修改。
 
 ## 6. CCS 复用约束
