@@ -88,7 +88,7 @@ class PpePolicyFlowKernelContractTest(unittest.TestCase):
         # the release path verifies its INVALID write by reading the entry back.
         sweep_fn = ppe_c.split("static void airoha_ppe_policy_sweep_work(")[1].split("static void airoha_ppe_policy_flow_init(")[0]
         self.assertIn("AIROHA_PPE_POLICY_SWEEP_CHUNK", sweep_fn)
-        self.assertIn("if (owned)", sweep_fn)
+        self.assertIn("test_bit(hash, owned)", sweep_fn)
         self.assertIn("AIROHA_FOE_STATE_INVALID", sweep_fn)
         self.assertIn("sweep_verify_fail++", sweep_fn)
         release_fn = ppe_c.split("airoha_ppe_policy_slot_release_locked(struct airoha_ppe *ppe,")[1].split("void airoha_ppe_policy_flow_flush(")[0]

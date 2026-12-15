@@ -23,7 +23,7 @@ policy entries deterministically and always fail open to Linux.
  	FLOW_TYPE_L2,
  	FLOW_TYPE_L2_SUBFLOW,
  };
-@@ -779,6 +780,87 @@
+@@ -779,8 +780,89 @@
  	u64 foe_packets;
  };
  
@@ -220,7 +220,7 @@ policy entries deterministically and always fail open to Linux.
  		if (!airoha_ppe_foe_compare_entry(e, hwe)) {
  			if (e == probe_candidate) {
  				spin_lock(&ppe->policy_probe.lock);
-@@ -1697,6 +1755,830 @@
+@@ -1697,8 +1755,854 @@
  	status->foe_packets = stats.packets;
  }
  
