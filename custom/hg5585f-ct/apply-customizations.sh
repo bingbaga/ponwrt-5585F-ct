@@ -203,10 +203,6 @@ uci -q batch <<'UCIEOF'
 set firewall.@defaults[0].flow_offloading='1'
 set firewall.@defaults[0].flow_offloading_hw='1'
 set firewall.@defaults[0].fullcone='0'
-set firewall.honk_ppe_gate=include
-set firewall.honk_ppe_gate.type='script'
-set firewall.honk_ppe_gate.path='/usr/libexec/honk-ppe-gate.sh'
-set firewall.honk_ppe_gate.fw4_compatible='1'
 commit firewall
 set system.@system[0].zonename='Asia/Shanghai'
 commit system
@@ -252,7 +248,7 @@ commit firewall
 UCIEOF
 fi
 
-chmod +x /usr/libexec/mt7916-cpu-affinity.sh /etc/hotplug.d/net/99-mt7916-cpu-affinity /etc/hotplug.d/net/50-fw4-bridge-reload /usr/libexec/ponwrt-net-tuning.sh /usr/libexec/honk-ppe-gate.sh /etc/hotplug.d/net/98-ponwrt-net /etc/hotplug.d/iface/98-ponwrt-tuning 2>/dev/null || true
+chmod +x /usr/libexec/mt7916-cpu-affinity.sh /etc/hotplug.d/net/99-mt7916-cpu-affinity /etc/hotplug.d/net/50-fw4-bridge-reload /usr/libexec/ponwrt-net-tuning.sh /etc/hotplug.d/net/98-ponwrt-net /etc/hotplug.d/iface/98-ponwrt-tuning 2>/dev/null || true
 exit 0
 UCI_EOF
 chmod 0755 files/etc/uci-defaults/99-custom-settings
@@ -479,6 +475,7 @@ chmod 0755 "$NPU_POLICY_PACKAGE_DST/files/usr/sbin/npu-policyctl" \
 	"$NPU_POLICY_PACKAGE_DST/files/etc/init.d/npu-policy" \
 	"$NPU_POLICY_PACKAGE_DST/files/usr/libexec/rpcd/luci.npu_policy"
 log "injected pure PPe-first npu-policy package (no Core 6 policy path)"
+log "disabled honk, yq, btrfs-progs and kmod-fs-btrfs"
 
 # 5) Native two-core NPU auditor. Core 4 merges the former Core 6 OAF,
 # watchlist and risk workload; Core 5 owns RX16/L7 parsing; Core 6 remains
@@ -545,11 +542,11 @@ assert_config 'CONFIG_PACKAGE_npu-policy=y'
 assert_config 'CONFIG_PACKAGE_airoha-npu-audit=y'
 [ -f package/supervisor-go/Makefile ] || die "supervisor-go source was not imported"
 grep -q 'START=95' package/supervisor-go/files/supervisord.init || die "supervisord init script is missing"
-for pkg in tailscale luci-app-tailscale-community luci-theme-vantage luci-app-vantage luci-app-cpufreq luci-i18n-cpufreq-zh-cn cpufreq luci-app-ttyd luci-i18n-ttyd-zh-cn ttyd; do
+for pkg in tailscale luci-app-tailscale-community luci-theme-vantage luci-app-vantage luci-app-cpufreq luci-i18n-cpufreq-zh-cn cpufreq luci-app-ttyd luci-i18n-ttyd-zh-cn ttyd honk luci-app-honk luci-i18n-honk-zh-cn yq btrfs-progs kmod-fs-btrfs; do
     disable_pkg "$pkg"
 done
 
-for pkg in tailscale luci-app-tailscale-community luci-theme-vantage luci-app-vantage luci-app-cpufreq luci-i18n-cpufreq-zh-cn cpufreq luci-app-ttyd luci-i18n-ttyd-zh-cn ttyd; do
+for pkg in tailscale luci-app-tailscale-community luci-theme-vantage luci-app-vantage luci-app-cpufreq luci-i18n-cpufreq-zh-cn cpufreq luci-app-ttyd luci-i18n-ttyd-zh-cn ttyd honk luci-app-honk luci-i18n-honk-zh-cn yq btrfs-progs kmod-fs-btrfs; do
     assert_disabled "$pkg"
 done
 grep -q 'LUCI_URL:=https://github.com/Enceka/luci-app-airoha-npu' package/luci-app-airoha-npu/Makefile || die "plugin replacement failed"
