@@ -102,10 +102,10 @@ policy entries deterministically and always fail open to Linux.
 +	unsigned int collisions;
 +	unsigned int stale;
 +	unsigned int fallback;
-+	unsigned int flushes;
 +	unsigned int release_verify_fail;
 +	unsigned int sweep_orphans;
 +	unsigned int sweep_verify_fail;
++	unsigned int flushes;
 +};
 +
  struct airoha_ppe {
