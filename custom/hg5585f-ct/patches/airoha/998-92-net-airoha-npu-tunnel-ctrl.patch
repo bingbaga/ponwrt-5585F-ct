@@ -88,25 +88,36 @@ ARP, broadcast, and Wi-Fi traffic seamlessly fall back to the Linux stack.
  		int data_len, len;
  		struct page *page;
  
-@@ -1016,14 +1063,16 @@
+@@ -1023,20 +1070,26 @@
  		if (!len || data_len < len)
  			goto free_frag;
  
 -		dev = airoha_qdma_get_gdm_dev(eth, desc);
 +		dev = airoha_qdma_get_gdm_dev(eth, desc, e->buf, len,
 +					      &cdm_fallback);
- 		if (IS_ERR(dev))
- 			goto free_frag;
+ 		if (IS_ERR(dev)) {
+ 			if (!q->skb)
+ 				goto free_frag;
+ 			netdev = q->skb->dev;
+ 			dev = netdev_priv(netdev);
+ 			msg0 = le32_to_cpu(READ_ONCE(desc->msg0));
+ 			msg1 = le32_to_cpu(READ_ONCE(desc->msg1));
+-			pon_control = false;
++			/* Continuation frags carry no source port: no PON
++			 * control dispatch and no checksum hint.
++			 */
++			pon_control = false;
++			cdm_fallback = true;
+ 		} else {
+ 			msg0 = le32_to_cpu(READ_ONCE(desc->msg0));
+ 			msg1 = le32_to_cpu(READ_ONCE(desc->msg1));
+ 			netdev = netdev_from_priv(dev);
+-			pon_control = airoha_qdma_is_pon_control(dev, msg0);
++			pon_control = !cdm_fallback &&
++				      airoha_qdma_is_pon_control(dev, msg0);
+ 		}
  
- 		msg0 = le32_to_cpu(READ_ONCE(desc->msg0));
- 		msg1 = le32_to_cpu(READ_ONCE(desc->msg1));
- 		netdev = netdev_from_priv(dev);
--		pon_control = airoha_qdma_is_pon_control(dev, msg0);
-+		pon_control = !cdm_fallback &&
-+			      airoha_qdma_is_pon_control(dev, msg0);
  		if (test_bit(AIROHA_DEV_F_PON, &dev->flags)) {
- 			u8 channel = FIELD_GET(QDMA_ETH_RXMSG_CHANNEL_MASK, msg0);
- 
 @@ -1074,8 +1123,8 @@
  			__skb_put(q->skb, len);
  			skb_mark_for_recycle(q->skb);
