@@ -91,13 +91,20 @@ start() {
 	[ "$enabled" = 1 ] || return 0
 	generate_rules || return 1
 	stop_tap || return 1
-	"$CLI" start --dpi-mode "$dpi_mode" --port-scan "$port_scan" \
+	# The NPU audit header can still be unset when this early service runs;
+	# retry a few times before giving up.
+	tries=0
+	until "$CLI" start --dpi-mode "$dpi_mode" --port-scan "$port_scan" \
 		--fanout "$fanout" --flow-flood "$flow_flood" \
 		--max-sample-pkts "$samples" --rules "$RULES" \
-		--oaf-db "$OAF_DB" --oaf-cfg "$OAF_CFG" || {
-		"$CLI" status --json | grep -q '"running":true' && start_tap
-		return 1
-	}
+		--oaf-db "$OAF_DB" --oaf-cfg "$OAF_CFG"; do
+		tries=$((tries + 1))
+		[ "$tries" -lt 10 ] || {
+			"$CLI" status --json | grep -q '"running":true' && start_tap
+			return 1
+		}
+		sleep 2
+	done
 	printf '%s\n' "$settings" > "$SETTINGS"
 	start_tap
 }
