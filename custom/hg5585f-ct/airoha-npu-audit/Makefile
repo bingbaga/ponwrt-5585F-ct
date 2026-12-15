@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=airoha-npu-audit
 PKG_VERSION:=3
-PKG_RELEASE:=15
+PKG_RELEASE:=16
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Enceka <enceka@yeah.net>
 PKG_FILE_DEPENDS:=$(TOPDIR)/custom/hg5585f-ct/npu-fw/audit/npu_audit_abi.h \
@@ -27,6 +27,7 @@ endef
 
 define Package/airoha-npu-audit/conffiles
 /etc/config/airoha_npu_audit
+/etc/airoha-npu-audit/custom_oaf.cfg
 endef
 
 define Build/Prepare
@@ -45,6 +46,7 @@ define Package/airoha-npu-audit/install
 	$(INSTALL_DATA) ./files/npu_audit.bin $(1)/lib/firmware/airoha/
 	$(INSTALL_CONF) ./files/airoha_npu_audit.config $(1)/etc/config/airoha_npu_audit
 	$(INSTALL_BIN) ./files/airoha-npu-audit.init $(1)/etc/init.d/airoha-npu-audit
+	$(INSTALL_DATA) ./oaf/custom_oaf_merged.cfg $(1)/etc/airoha-npu-audit/custom_oaf.cfg
 endef
 
 $(eval $(call BuildPackage,airoha-npu-audit))

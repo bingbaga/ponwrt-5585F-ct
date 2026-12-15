@@ -98,6 +98,17 @@ an empty database. Invalid files leave the live database unchanged. `oaf-clear`
 clears SHM only; it does not delete imported files. Add those files to
 `/etc/sysupgrade.conf` if they should survive a sysupgrade.
 
+The text importer accepts the OpenAppFilter v3 `feature.cfg` syntax: several
+rules may share one bracket group when separated by commas, `00:73:01:00`
+lists consecutive bytes, and the 7th and 8th fields may carry hex patterns.
+Plain text search terms, negative offsets and bytes beyond the 16 byte
+payload head are dropped. An application ID reused for another name keeps
+its first definition.
+
+`oaf/custom_oaf_merged.cfg` is the library installed by default. It is built
+with `tools/merge_oaf.py` from the OAF 2026.11.11 base library plus the OAF
+26.04.10 feature file, then extended with nDPI hosts by `tools/ndpi_to_oaf.py`.
+
 The compiler reads `#class` sections and OAF 3.0 application records, including
 continued app IDs, case-insensitive host suffixes and `*` wildcards, plaintext
 HTTP request-target substrings, TCP/UDP port ranges, and up to four hex byte

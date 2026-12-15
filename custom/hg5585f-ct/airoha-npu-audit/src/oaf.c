@@ -214,14 +214,20 @@ static int parse_ports(char *text, uint16_t *min, uint16_t *max)
 static int parse_block(struct oaf_builder *builder, int app, char *block)
 {
 	if (!*trim(block)) goto skip;
-	char *fields[6];
-	for (unsigned int index = 0; index < 6; index++) {
+	/* OpenAppFilter v3 writes [proto;sport;dport;host url;request;dict;
+	 * search str;ignore]. Only the first six fields carry match terms; hex
+	 * patterns found in the remaining fields are still checked at their
+	 * offsets, plain text search terms have no equivalent here. */
+	char *fields[8];
+	unsigned int count = 0;
+	for (; count < 8; count++) {
 		char *next = strchr(block, ';');
-		if ((next != NULL) != (index < 5)) goto invalid;
 		if (next) *next++ = 0;
-		fields[index] = trim(block);
+		fields[count] = trim(block);
 		block = next;
+		if (!next) break;
 	}
+	if (count < 5) goto invalid;
 	struct npu_oaf_rule rule = { .app_idx = (uint16_t)app };
 	if (!strcasecmp(fields[0], "tcp")) rule.proto = 6;
 	else if (!strcasecmp(fields[0], "udp")) rule.proto = 17;
@@ -229,22 +235,39 @@ static int parse_block(struct oaf_builder *builder, int app, char *block)
 		goto invalid;
 	if (parse_ports(fields[1], &rule.sport_min, &rule.sport_max) ||
 	    parse_ports(fields[2], &rule.dport_min, &rule.dport_max)) goto invalid;
-	char *signature = fields[5];
-	while (*signature) {
-		char *next = strchr(signature, '|');
-		if (next) *next++ = 0;
-		char *value = strchr(signature, ':');
-		if (!value || (next && !*next)) goto invalid;
-		*value++ = 0;
-		uint32_t offset, byte;
-		if (parse_uint(trim(signature), 16, 0, UINT32_MAX, &offset) ||
-		    parse_uint(trim(value), 16, 0, UINT8_MAX, &byte)) goto invalid;
-		if (offset >= sizeof(((struct npu_audit_l7_event *)0)->payload_head) || rule.sig_count == sizeof(rule.sig_off))
-			goto skip;
-		rule.sig_off[rule.sig_count] = (uint8_t)offset;
-		rule.sig_val[rule.sig_count++] = (uint8_t)byte;
-		if (!next) break;
-		signature = next;
+	for (unsigned int field = 5; field <= count; field++) {
+		char *signature = fields[field];
+		while (*signature) {
+			char *next = strchr(signature, '|');
+			if (next) *next++ = 0;
+			char *value = strchr(signature, ':');
+			if (!value || (next && !*next)) goto invalid;
+			*value++ = 0;
+			/* "00:73:01:00" lists consecutive bytes from one offset and
+			 * "-2:2f" searches from the payload tail. */
+			bool tail = *signature == '-';
+			uint32_t offset, byte;
+			char *more = strchr(value, ':');
+			if (more) *more++ = 0;
+			if (parse_uint(trim(signature + tail), 16, 0, UINT32_MAX, &offset) ||
+			    parse_uint(trim(value), 16, 0, UINT8_MAX, &byte)) goto invalid;
+			for (;;) {
+				/* The NPU keeps four bytes at offsets inside the 16 byte payload
+				 * head. Longer sequences keep their first four bytes. */
+				if (tail || offset >= sizeof(((struct npu_audit_l7_event *)0)->payload_head)) goto skip;
+				if (rule.sig_count == sizeof(rule.sig_off)) break;
+				rule.sig_off[rule.sig_count] = (uint8_t)offset;
+				rule.sig_val[rule.sig_count++] = (uint8_t)byte;
+				if (!more) break;
+				value = more;
+				more = strchr(value, ':');
+				if (more) *more++ = 0;
+				offset++;
+				if (parse_uint(trim(value), 16, 0, UINT8_MAX, &byte)) goto invalid;
+			}
+			if (!next) break;
+			signature = next;
+		}
 	}
 	char *host = fields[3];
 	if (!strcmp(host, "*")) host++;
@@ -283,6 +306,20 @@ skip:
 invalid:
 	errno = EINVAL;
 	return -1;
+}
+
+/* v3 packs several rules into one group: [tcp;;443;a;;,udp;;53;;;00:01].
+ * A comma followed by a protocol token and ';' starts the next rule. */
+static char *rule_boundary(char *rule)
+{
+	for (char *comma = strchr(rule, ','); comma; comma = strchr(comma + 1, ',')) {
+		char *token = comma + 1;
+		while (isspace((unsigned char)*token)) token++;
+		char *end = token;
+		while (isalnum((unsigned char)*end) || *end == '*') end++;
+		if (end != token && *end == ';' && end - token < 8) return comma;
+	}
+	return NULL;
 }
 
 static int parse_cfg(struct oaf_builder *builder, const char *path, bool optional)
@@ -324,16 +361,27 @@ static int parse_cfg(struct oaf_builder *builder, const char *path, bool optiona
 			name = trim(name);
 			if (!*name) goto invalid;
 			int app = add_app(builder, id, name, cat, true);
-			if (app < 0) goto line_error;
+			if (app < 0 && errno == EINVAL) {
+				/* The id is reused for another application: keep the first one. */
+				builder->skipped++;
+			} else if (app < 0) {
+				goto line_error;
+			}
 			blocks = trim(blocks);
-			while (*blocks == '[') {
+			while (app >= 0 && *blocks == '[') {
 				char *end = strchr(++blocks, ']');
 				if (!end) goto invalid;
 				*end++ = 0;
-				if (parse_block(builder, app, blocks)) goto line_error;
+				char *rule = blocks;
+				while (rule) {
+					char *split = rule_boundary(rule);
+					if (split) *split++ = 0;
+					if (parse_block(builder, app, rule)) goto line_error;
+					rule = split;
+				}
 				blocks = trim(end);
 			}
-			if (*blocks && *blocks != '@' && *blocks != '#') goto invalid;
+			if (app >= 0 && *blocks && *blocks != '@' && *blocks != '#') goto invalid;
 		}
 	}
 	if (feof(file) && !ferror(file)) {
