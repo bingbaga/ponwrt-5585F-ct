@@ -168,7 +168,9 @@ for path in \
     files/www/luci-static/resources/view/vantage \
     files/www/luci-static/resources/vantage \
     files/www/luci-static/resources/menu-vantage.js \
-    files/www/luci-static/vantage; do
+    files/www/luci-static/vantage \
+    files/usr/libexec/honk-ppe-gate.sh \
+    package/network/config/firewall4/patches/002-firewall4-add-honk-ppe-offload-gate.patch; do
     rm -rf -- "$path"
 done
 mkdir -p files/etc/hotplug.d/iface files/etc/uci-defaults files/usr/libexec files/usr/share/luci/menu.d files/usr/share/rpcd/acl.d files/www/luci-static/resources
@@ -207,6 +209,10 @@ commit firewall
 set system.@system[0].zonename='Asia/Shanghai'
 commit system
 UCIEOF
+
+# honk is no longer built: drop the stale include that pointed at the removed gate script
+uci -q delete firewall.honk_ppe_gate 2>/dev/null || true
+uci -q commit firewall
 
 if [ -z "$(uci -q get firewall.upnp_ssdp_notrack)" ]; then
     uci -q batch <<'UCIEOF'
@@ -475,7 +481,7 @@ chmod 0755 "$NPU_POLICY_PACKAGE_DST/files/usr/sbin/npu-policyctl" \
 	"$NPU_POLICY_PACKAGE_DST/files/etc/init.d/npu-policy" \
 	"$NPU_POLICY_PACKAGE_DST/files/usr/libexec/rpcd/luci.npu_policy"
 log "injected pure PPe-first npu-policy package (no Core 6 policy path)"
-log "disabled honk, yq, btrfs-progs and kmod-fs-btrfs"
+log "disabled honk, yq, btrfs-progs, kmod-fs-btrfs, v2ray-geoip and v2ray-geosite"
 
 # 5) Native two-core NPU auditor. Core 4 merges the former Core 6 OAF,
 # watchlist and risk workload; Core 5 owns RX16/L7 parsing; Core 6 remains
@@ -542,13 +548,15 @@ assert_config 'CONFIG_PACKAGE_npu-policy=y'
 assert_config 'CONFIG_PACKAGE_airoha-npu-audit=y'
 [ -f package/supervisor-go/Makefile ] || die "supervisor-go source was not imported"
 grep -q 'START=95' package/supervisor-go/files/supervisord.init || die "supervisord init script is missing"
-for pkg in tailscale luci-app-tailscale-community luci-theme-vantage luci-app-vantage luci-app-cpufreq luci-i18n-cpufreq-zh-cn cpufreq luci-app-ttyd luci-i18n-ttyd-zh-cn ttyd honk luci-app-honk luci-i18n-honk-zh-cn yq btrfs-progs kmod-fs-btrfs luci-app-diskman_INCLUDE_btrfs_progs; do
+for pkg in tailscale luci-app-tailscale-community luci-theme-vantage luci-app-vantage luci-app-cpufreq luci-i18n-cpufreq-zh-cn cpufreq luci-app-ttyd luci-i18n-ttyd-zh-cn ttyd honk luci-app-honk luci-i18n-honk-zh-cn yq btrfs-progs kmod-fs-btrfs luci-app-diskman_INCLUDE_btrfs_progs v2ray-geoip v2ray-geosite; do
     disable_pkg "$pkg"
 done
 
-for pkg in tailscale luci-app-tailscale-community luci-theme-vantage luci-app-vantage luci-app-cpufreq luci-i18n-cpufreq-zh-cn cpufreq luci-app-ttyd luci-i18n-ttyd-zh-cn ttyd honk luci-app-honk luci-i18n-honk-zh-cn yq btrfs-progs kmod-fs-btrfs luci-app-diskman_INCLUDE_btrfs_progs; do
+for pkg in tailscale luci-app-tailscale-community luci-theme-vantage luci-app-vantage luci-app-cpufreq luci-i18n-cpufreq-zh-cn cpufreq luci-app-ttyd luci-i18n-ttyd-zh-cn ttyd honk luci-app-honk luci-i18n-honk-zh-cn yq btrfs-progs kmod-fs-btrfs luci-app-diskman_INCLUDE_btrfs_progs v2ray-geoip v2ray-geosite; do
     assert_disabled "$pkg"
 done
+[ ! -e files/usr/libexec/honk-ppe-gate.sh ] || die 'honk-ppe-gate.sh must not be shipped'
+[ ! -e package/network/config/firewall4/patches/002-firewall4-add-honk-ppe-offload-gate.patch ] || die 'honk firewall4 gate patch must not be applied'
 grep -q 'LUCI_URL:=https://github.com/Enceka/luci-app-airoha-npu' package/luci-app-airoha-npu/Makefile || die "plugin replacement failed"
 grep -q '+npu-policy' package/luci-app-airoha-npu/Makefile || die 'npu-policy LuCI dependency missing'
 grep -q '+airoha-npu-audit' package/luci-app-airoha-npu/Makefile || die 'airoha-npu-audit LuCI dependency missing'
