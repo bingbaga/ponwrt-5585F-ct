@@ -1,0 +1,28 @@
+Subject: [PATCH] net: airoha: preserve AN7581's 5 pps bind rate in common init
+
+AN7581's CPU initialization programs a 5 pps bind threshold before calling
+airoha_ppe_hw_init(). The common initializer then overwrites both PPEs with
+30 pps. Select the AN7581 threshold in that final initializer as well, so
+initial setup and reinitialization consistently use 5 pps.
+
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -258,6 +258,7 @@ static void airoha_ppe_hw_init(struct airoha_ppe *ppe)
+ 	u32 sram_ppe_num_data_entries = PPE_SRAM_NUM_ENTRIES, sram_num_entries;
+ 	u32 sram_tb_size, dram_num_entries;
+ 	struct airoha_eth *eth = ppe->eth;
++	u32 bind_rate = airoha_is_7581(eth) ? 5 : 30;
+ 	int i, sram_num_stats_entries;
+ 
+ 	sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
+@@ -313,8 +314,8 @@ static void airoha_ppe_hw_init(struct airoha_ppe *ppe)
+ 		airoha_fe_rmw(eth, REG_PPE_BIND_RATE(i),
+ 			      PPE_BIND_RATE_L2B_BIND_MASK |
+ 			      PPE_BIND_RATE_BIND_MASK,
+-			      FIELD_PREP(PPE_BIND_RATE_L2B_BIND_MASK, 0x1e) |
+-			      FIELD_PREP(PPE_BIND_RATE_BIND_MASK, 0x1e));
++			      FIELD_PREP(PPE_BIND_RATE_L2B_BIND_MASK, bind_rate) |
++			      FIELD_PREP(PPE_BIND_RATE_BIND_MASK, bind_rate));
+ 
+ 		airoha_fe_wr(eth, REG_PPE_HASH_SEED(i), PPE_HASH_SEED);
+ 		airoha_fe_clear(eth, REG_PPE_PPE_FLOW_CFG(i),

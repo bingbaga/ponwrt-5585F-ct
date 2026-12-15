@@ -7,6 +7,8 @@ PATCH_FILE="$SCRIPT_DIR/config-patches/hg5585f-ct.config"
 FULLCONE_PATCH_SRC="$SCRIPT_DIR/patches/fullconenat-nft"
 FULLCONE_DIR=package/network/utils/fullconenat-nft
 PPE_BIND_PATCH=target/linux/airoha/patches-6.18/991-net-airoha-ppe-direct-cpu-programming-for-AN7581.patch
+PPE_BIND_FINAL_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-10-net-airoha-ppe-an7581-bind-rate.patch"
+PPE_BIND_FINAL_PATCH_DST=target/linux/airoha/patches-6.18/999-10-net-airoha-ppe-an7581-bind-rate.patch
 NPU_AUX_PATCH_SRC="$SCRIPT_DIR/patches/airoha/998-90-net-airoha-npu-amp-idle-cores.patch"
 NPU_AUX_PATCH_DST=target/linux/airoha/patches-6.18/998-90-net-airoha-npu-amp-idle-cores.patch
 NPU_TUNNEL_RING_PATCH_SRC="$SCRIPT_DIR/patches/airoha/998-91-net-airoha-npu-exclusive-tunnel-rx17.patch"
@@ -417,10 +419,12 @@ done
 sed -i 's/^PKG_RELEASE:=.*/PKG_RELEASE:=5/' "$FULLCONE_DIR/Makefile"
 log "injected fullconenat-nft patches (011, 012) and bumped PKG_RELEASE=5"
 
-# 2) AN7581 PPE default bind rate threshold: 30 pps (0x001e001e) -> 5 pps (0x00050005)
+# 2) Set AN7581's bind rate in both early CPU setup and the final common init.
 [ -f "$PPE_BIND_PATCH" ] || die "missing $PPE_BIND_PATCH"
+[ -f "$PPE_BIND_FINAL_PATCH_SRC" ] || die "missing $PPE_BIND_FINAL_PATCH_SRC"
 sed -i 's/airoha_fe_wr(eth, REG_PPE_BIND_RATE(i), 0x001e001e);/airoha_fe_wr(eth, REG_PPE_BIND_RATE(i), 0x00050005);/' "$PPE_BIND_PATCH"
-log "patched worktree AN7581 PPE default bind_rate to 0x00050005"
+cp -f "$PPE_BIND_FINAL_PATCH_SRC" "$PPE_BIND_FINAL_PATCH_DST"
+log "patched worktree AN7581 PPE bind_rate to 5 pps in early and final initialization"
 
 # 3) Hot-loadable NPU AMP Stub on idle Cores 4/5/6 (0x84400000) + Core 6 Tunnel slice, exclusive RX17/TX31 rings, automatic tunnel control plane, and PPe-first policy flow manager
 [ -f "$NPU_AUX_PATCH_SRC" ] || die "missing $NPU_AUX_PATCH_SRC"
@@ -582,6 +586,7 @@ grep -q 'c6_step(&c6' "$NPU_AUDIT_FW_SRC/npu_audit.c" || die 'Core 4 OAF/risk st
 [ -f "$FULLCONE_DIR/patches/012-avoid-quadratic-tuple-scans-and-lock-stalls.patch" ] || die "fullconenat-nft 012 patch missing"
 grep -qx 'PKG_RELEASE:=5' "$FULLCONE_DIR/Makefile" || die "fullconenat-nft PKG_RELEASE was not bumped to 5"
 grep -q 'airoha_fe_wr(eth, REG_PPE_BIND_RATE(i), 0x00050005);' "$PPE_BIND_PATCH" || die "PPE bind_rate patch (0x00050005) missing"
+cmp -s "$PPE_BIND_FINAL_PATCH_SRC" "$PPE_BIND_FINAL_PATCH_DST" || die "PPE final bind_rate initialization patch missing or different"
 [ -f "$NPU_AUX_PATCH_DST" ] || die "NPU AMP stub kernel patch missing"
 [ -f "$NPU_TUNNEL_RING_PATCH_DST" ] || die "NPU exclusive tunnel RX17/TX31 kernel patch missing"
 [ -f "$NPU_TUNNEL_CTRL_PATCH_DST" ] || die "NPU automatic tunnel control plane kernel patch missing"
