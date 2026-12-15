@@ -210,6 +210,8 @@ static int wait_core(int fd, unsigned int core)
 {
 	struct npu_audit_hdr header;
 	struct npu_audit_core6_hdr core6;
+	uint32_t previous = 0;
+	bool previous_valid = false;
 	for (unsigned int poll = 0; poll <= 50; poll++) {
 		if (transfer(fd, &header, sizeof(header), 0, false) ||
 		    transfer(fd, &core6, sizeof(core6), NPU_AUDIT_OFF_CORE6_HDR, false))
@@ -218,9 +220,18 @@ static int wait_core(int fd, unsigned int core)
 			core == 5 ? header.core5_state : core6.core6_state;
 		uint32_t error = core == 4 ? header.core4_error :
 			core == 5 ? header.core5_error : core6.core6_error;
-		if (header.magic == NPU_AUDIT_MAGIC && header.version == NPU_AUDIT_ABI_VERSION &&
-		    state == NPU_AUDIT_STATE_RUNNING && !error)
+		uint32_t heartbeat = core == 4 ? header.core4_heartbeat :
+				     core == 5 ? header.core5_heartbeat : core6.core6_heartbeat;
+		bool valid = header.magic == NPU_AUDIT_MAGIC &&
+			     header.version == NPU_AUDIT_ABI_VERSION &&
+			     state == NPU_AUDIT_STATE_RUNNING && !error;
+		/* The header lives in NPU DRAM and survives a warm reboot. A stale
+		 * RUNNING state must not count: the core is only up once its
+		 * heartbeat advances between two polls. */
+		if (valid && previous_valid && heartbeat != previous)
 			return 0;
+		previous_valid = valid;
+		previous = heartbeat;
 		if (poll < 50)
 			pause_poll();
 	}
