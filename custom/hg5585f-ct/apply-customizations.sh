@@ -170,6 +170,7 @@ for path in \
     files/www/luci-static/resources/menu-vantage.js \
     files/www/luci-static/vantage \
     files/usr/libexec/honk-ppe-gate.sh \
+    files/usr/bin/sb-honk \
     package/network/config/firewall4/patches/002-firewall4-add-honk-ppe-offload-gate.patch; do
     rm -rf -- "$path"
 done
@@ -556,6 +557,7 @@ for pkg in tailscale luci-app-tailscale-community luci-theme-vantage luci-app-va
     assert_disabled "$pkg"
 done
 [ ! -e files/usr/libexec/honk-ppe-gate.sh ] || die 'honk-ppe-gate.sh must not be shipped'
+[ ! -e files/usr/bin/sb-honk ] || die 'sb-honk must not be shipped'
 [ ! -e package/network/config/firewall4/patches/002-firewall4-add-honk-ppe-offload-gate.patch ] || die 'honk firewall4 gate patch must not be applied'
 grep -q 'LUCI_URL:=https://github.com/Enceka/luci-app-airoha-npu' package/luci-app-airoha-npu/Makefile || die "plugin replacement failed"
 grep -q '+npu-policy' package/luci-app-airoha-npu/Makefile || die 'npu-policy LuCI dependency missing'

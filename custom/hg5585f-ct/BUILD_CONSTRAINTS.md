@@ -13,7 +13,7 @@
 - 排查 ponwrt 网络或 DNS 问题时，必须先区分跳板机、ponwrt WAN/LAN 与 ponwrt 下级设备三层，不得把 192.168.199.100 当作跳板机网关。
 
 - 排查 ponwrt 网络或 DNS 问题时，必须先区分跳板机、ponwrt WAN/LAN 与 ponwrt 下级设备三层，不得把 192.168.199.100 当作跳板机网关。
-- **禁止把 honk 编入固件**。后置脚本必须禁用 `honk`、`luci-app-honk`、`luci-i18n-honk-zh-cn`、`yq`、`btrfs-progs`、`kmod-fs-btrfs` 和 `luci-app-diskman_INCLUDE_btrfs_progs`（diskman 对 btrfs 的可选依赖会把它们重新拉回）。honk 关闭后 `v2ray-geoip`、`v2ray-geosite` 不再有依赖方，一并禁用。后置脚本还必须删除上游的 `files/usr/libexec/honk-ppe-gate.sh` 和 firewall4 的 `002-firewall4-add-honk-ppe-offload-gate.patch`（它只服务于 honk 的 PPE mark 门控），让 forward 链回到 fw4 默认的 `flow offload @ft`。生成的 `99-custom-settings` 要删除 `firewall.honk_ppe_gate` include，避免保留配置升级后 fw4 引用已不存在的脚本。设备上保留的 `/etc/honk`、`/etc/config/honk` 不再被任何进程使用。
+- **禁止把 honk 编入固件**。后置脚本必须禁用 `honk`、`luci-app-honk`、`luci-i18n-honk-zh-cn`、`yq`、`btrfs-progs`、`kmod-fs-btrfs` 和 `luci-app-diskman_INCLUDE_btrfs_progs`（diskman 对 btrfs 的可选依赖会把它们重新拉回）。honk 关闭后 `v2ray-geoip`、`v2ray-geosite` 不再有依赖方，一并禁用。后置脚本还必须删除上游的 `files/usr/libexec/honk-ppe-gate.sh`、`files/usr/bin/sb-honk`（honk/sing-box 管理脚本）和 firewall4 的 `002-firewall4-add-honk-ppe-offload-gate.patch`（它只服务于 honk 的 PPE mark 门控），让 forward 链回到 fw4 默认的 `flow offload @ft`。生成的 `99-custom-settings` 要删除 `firewall.honk_ppe_gate` include，避免保留配置升级后 fw4 引用已不存在的脚本。设备上保留的 `/etc/honk`、`/etc/config/honk` 不再被任何进程使用。
 
 ## 1. 目的与适用范围
 
