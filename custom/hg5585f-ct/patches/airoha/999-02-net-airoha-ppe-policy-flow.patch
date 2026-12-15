@@ -218,7 +218,7 @@ policy entries deterministically and always fail open to Linux.
  		if (!airoha_ppe_foe_compare_entry(e, hwe)) {
  			if (e == probe_candidate) {
  				spin_lock(&ppe->policy_probe.lock);
-@@ -1697,6 +1755,826 @@
+@@ -1697,6 +1755,830 @@
  	status->foe_packets = stats.packets;
  }
  
@@ -268,20 +268,24 @@ policy entries deterministically and always fail open to Linux.
 +	lockdep_assert_held(&ppe_lock);
 +
 +	if (slot->entry.hash != 0xffff) {
++		u32 hash = slot->entry.hash;
++
 +		/* Invalidate our entry whatever state the mirror shows, then
 +		 * confirm the write; a still bound entry is counted and the
 +		 * periodic sweep retries it. */
-+		hwe = airoha_ppe_foe_get_entry_locked(ppe, slot->entry.hash);
++		hwe = airoha_ppe_foe_get_entry_locked(ppe, hash);
 +		if (hwe && airoha_ppe_foe_compare_entry(&slot->entry, hwe))
 +			airoha_ppe_foe_remove_flow(ppe, &slot->entry);
 +		else
 +			hlist_del_init(&slot->entry.list);
-+		slot->entry.hash = 0xffff;
-+		hwe = airoha_ppe_foe_get_entry_locked(ppe, slot->entry.hash);
++		hwe = airoha_ppe_foe_get_entry_locked(ppe, hash);
 +		if (hwe && FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1) ==
 +		    AIROHA_FOE_STATE_BIND)
 +			ppe->policy_flow.release_verify_fail++;
++		slot->entry.hash = 0xffff;
 +	} else {
++		hlist_del_init(&slot->entry.list);
++	}
 +
 +	if (slot->state == AIROHA_PPE_POLICY_PENDING &&
 +	    ppe->policy_flow.pending)
