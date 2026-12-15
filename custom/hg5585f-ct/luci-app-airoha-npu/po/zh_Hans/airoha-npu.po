@@ -1841,3 +1841,19 @@ msgstr "User-Agent"
 #: htdocs/luci-static/resources/view/airoha_npu/audit.js
 msgid "Fingerprint"
 msgstr "指纹"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js
+msgid "PPE Bind Rate"
+msgstr "PPE 绑定阈值"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js
+msgid "current"
+msgstr "当前"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js
+msgid "PPE bind rate set to %d pps"
+msgstr "PPE 绑定阈值已设为 %d pps"
+
+#: htdocs/luci-static/resources/view/airoha_npu/status.js
+msgid "PPE bind rate is saved to /etc/config/airoha_npu and re-applied at boot."
+msgstr "PPE 绑定阈值保存在 /etc/config/airoha_npu，开机自动应用。"

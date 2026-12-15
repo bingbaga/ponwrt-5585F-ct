@@ -41,7 +41,7 @@ NPU_AUDIT_PACKAGE_SRC="$SCRIPT_DIR/airoha-npu-audit"
 NPU_AUDIT_PACKAGE_DST=package/network/utils/airoha-npu-audit
 NPU_AUDIT_FW_SRC="$SCRIPT_DIR/npu-fw/audit"
 NPU_AUDIT_BUILD="$NPU_AUDIT_FW_SRC/npu_audit_build.sh"
-NPU_LUCI_OVERLAY="$SCRIPT_DIR/luci-app-airoha-npu-overlay"
+NPU_LUCI_SRC="$SCRIPT_DIR/luci-app-airoha-npu"
 NPU_AUX_FW_GEN="$SCRIPT_DIR/npu-fw/gen_amp_tunnel_poc.py"
 NPU_AUX_FW_SRC="$SCRIPT_DIR/npu-fw/tunnel_poc_rv32.bin"
 NPU_AUX_FW_DST=files/usr/share/airoha-npu-poc/tunnel_poc_rv32.bin
@@ -50,8 +50,6 @@ NPU_TUNNEL_FW_DST=files/usr/share/airoha-npu-poc/tunnel_core6.bin
 NPU_TUNNEL_FW_LIB_DST=files/lib/firmware/airoha/tunnel_core6.bin
 NPU_AUX_VERIFY_SRC="$SCRIPT_DIR/npu-fw/verify-npu-amp.sh"
 NPU_AUX_VERIFY_DST=files/usr/libexec/verify-npu-amp.sh
-NPU_REPO=https://github.com/Enceka/luci-app-airoha-npu
-NPU_COMMIT=${NPU_COMMIT:-6bfd3877bae156ce6376cedf307259eccd1693b2}
 
 SUPERVISOR_REPO=${SUPERVISOR_REPO:-https://git.routeros.cc/david/supervisor-go.git}
 SUPERVISOR_BRANCH=${SUPERVISOR_BRANCH:-main}
@@ -144,27 +142,15 @@ fi
 if [ ! -d .git ]; then
     die "build root is not a Git checkout; refusing to modify package sources"
 fi
-mkdir -p "${TMPDIR:-/data/tmp}/ponwrt-hg5585f-ct"
-npu_clone=$(mktemp -d "${TMPDIR:-/data/tmp}/ponwrt-hg5585f-ct/npu-clone.XXXXXX")
-git clone --no-checkout "$NPU_REPO" "$npu_clone"
-git -C "$npu_clone" checkout --detach "$NPU_COMMIT"
-[ -f "$npu_clone/Makefile" ] || die "Enceka NPU Makefile not found"
-grep -q 'LUCI_NAME:=luci-app-airoha-npu' "$npu_clone/Makefile" || die "unexpected Enceka NPU Makefile"
+# 2) Luci app: our own copy of Enceka luci-app-airoha-npu (commit 6bfd3877 plus
+# the HG5585F-CT policy and audit pages) replaces the upstream download.
+[ -f "$NPU_LUCI_SRC/Makefile" ] || die "missing custom luci-app-airoha-npu package"
+grep -q 'LUCI_NAME:=luci-app-airoha-npu' "$NPU_LUCI_SRC/Makefile" || die "unexpected custom luci-app-airoha-npu"
 rm -rf package/luci-app-airoha-npu
 mkdir -p package/luci-app-airoha-npu
-cp -a "$npu_clone"/. package/luci-app-airoha-npu/
-cp -a "$NPU_LUCI_OVERLAY"/. package/luci-app-airoha-npu/
+cp -a "$NPU_LUCI_SRC/." package/luci-app-airoha-npu/
 sed -i '/^LUCI_DEPENDS:=/s/$/ +npu-policy +airoha-npu-audit/' package/luci-app-airoha-npu/Makefile
-sed -i 's/^PKG_VERSION:=.*/PKG_VERSION:=1.5.6/' package/luci-app-airoha-npu/Makefile
-npu_luci_base_release=$(sed -n 's/^PKG_RELEASE:=//p' package/luci-app-airoha-npu/Makefile)
-case "$npu_luci_base_release" in
-    ''|*[!0-9]*) die "invalid luci-app-airoha-npu PKG_RELEASE: $npu_luci_base_release" ;;
-esac
-npu_luci_release=$((npu_luci_base_release + 7))
-sed -i "s/^PKG_RELEASE:=.*/PKG_RELEASE:=$npu_luci_release/" package/luci-app-airoha-npu/Makefile
-rm -rf -- "$npu_clone"
-printf "%s\n" "$NPU_COMMIT" > package/luci-app-airoha-npu/.hg5585f-source-commit
-log "installed Enceka luci-app-airoha-npu at $NPU_COMMIT"
+log "installed custom luci-app-airoha-npu from $NPU_LUCI_SRC"
 
 for path in \
     files/etc/init.d/tailscale \
@@ -570,7 +556,7 @@ grep -q 'LUCI_URL:=https://github.com/Enceka/luci-app-airoha-npu' package/luci-a
 grep -q '+npu-policy' package/luci-app-airoha-npu/Makefile || die 'npu-policy LuCI dependency missing'
 grep -q '+airoha-npu-audit' package/luci-app-airoha-npu/Makefile || die 'airoha-npu-audit LuCI dependency missing'
 grep -qx 'PKG_VERSION:=1.5.6' package/luci-app-airoha-npu/Makefile || die 'luci-app-airoha-npu PKG_VERSION update missing'
-grep -qx "PKG_RELEASE:=$npu_luci_release" package/luci-app-airoha-npu/Makefile || die 'luci-app-airoha-npu PKG_RELEASE bump missing'
+grep -qx 'PKG_RELEASE:=9' package/luci-app-airoha-npu/Makefile || die 'luci-app-airoha-npu PKG_RELEASE bump missing'
 grep -q '"luci.npu_policy"' package/luci-app-airoha-npu/root/usr/share/rpcd/acl.d/luci-app-airoha-npu.json || die 'luci.npu_policy ACL entry missing'
 [ -f package/luci-app-airoha-npu/htdocs/luci-static/resources/view/airoha_npu/mangle_rules.js ] || die 'NPU mangle LuCI view missing'
 [ -f package/luci-app-airoha-npu/htdocs/luci-static/resources/view/airoha_npu/audit.js ] || die 'NPU audit LuCI view missing'

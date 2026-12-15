@@ -8,7 +8,7 @@ import unittest
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-OVERLAY = ROOT / "luci-app-airoha-npu-overlay"
+OVERLAY = ROOT / "luci-app-airoha-npu"
 MENU = OVERLAY / "root/usr/share/luci/menu.d/luci-app-airoha-npu.json"
 ACL = OVERLAY / "root/usr/share/rpcd/acl.d/luci-app-airoha-npu.json"
 VIEWS = (
@@ -184,8 +184,13 @@ class LuCiPolicyContractTest(unittest.TestCase):
 
     def test_custom_luci_changes_bump_package_release_and_assert_acl(self):
         script = (ROOT / "apply-customizations.sh").read_text()
-        self.assertIn("sed -i 's/^PKG_VERSION:=.*/PKG_VERSION:=1.5.6/'", script)
+        # The plugin is our own copy under custom/, no download or release arithmetic.
+        makefile = (OVERLAY / "Makefile").read_text()
+        self.assertIn("PKG_VERSION:=1.5.6", makefile)
+        self.assertIn("PKG_RELEASE:=9", makefile)
         self.assertIn("grep -qx 'PKG_VERSION:=1.5.6'", script)
+        self.assertIn("grep -qx 'PKG_RELEASE:=9'", script)
+        self.assertNotIn("git clone --no-checkout", script)
         self.assertIn('"luci.npu_policy"', script)
         self.assertNotIn("NPU_POLICY_PATCH_SRC", script)
         self.assertNotIn("npu-policy-netlink.c", script)

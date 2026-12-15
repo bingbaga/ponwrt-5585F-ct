@@ -1181,12 +1181,12 @@ get_status() {
 		to_uint "$pll_freq"; pll_freq=$_U
 	fi
 
-	printf '{"board_model":"%s","has_wifi":%s,"wed_active":%s,"npu_mt7916_rx":%s,"npu_version":"%s","npu_loaded":%s,"npu_device":"%s","npu_clock":%d,"npu_cores":%d,"offload_bound":%d,"offload_total":%d,"memory_regions":%s,"qdma_regions":%s,"qdma_pool_profile":"%s","intra_bss":%s,"smac_map":%s,"cpu_cur_freq":%d,"cpu_hw_freq":%d,"cpu_governor":"%s","cpu_avail_governors":"%s","cpu_min_freq":%d,"cpu_max_freq":%d,"cpu_avail_freqs":"%s","cpu_count":%d,"pll_freq_mhz":%d,"soc":"%s","oc_min_mhz":%d,"oc_max_mhz":%d,"cpu_temp":%d}' \
+	printf '{"board_model":"%s","has_wifi":%s,"wed_active":%s,"npu_mt7916_rx":%s,"npu_version":"%s","npu_loaded":%s,"npu_device":"%s","npu_clock":%d,"npu_cores":%d,"offload_bound":%d,"offload_total":%d,"memory_regions":%s,"qdma_regions":%s,"qdma_pool_profile":"%s","intra_bss":%s,"smac_map":%s,"cpu_cur_freq":%d,"cpu_hw_freq":%d,"cpu_governor":"%s","cpu_avail_governors":"%s","cpu_min_freq":%d,"cpu_max_freq":%d,"cpu_avail_freqs":"%s","cpu_count":%d,"pll_freq_mhz":%d,"soc":"%s","oc_min_mhz":%d,"oc_max_mhz":%d,"cpu_temp":%d,"ppe_bind_rate":%s,"ppe_bind_rate_saved":%s}' \
 		"$C_BOARD_MODEL_E" "${C_HAS_WIFI:-false}" "$C_WED_ACTIVE" "$C_NPU_MT7916_RX" \
 		"$C_NPU_VER_E" "$C_NPU_LOADED" "$C_NPU_DEVICE_E" "$C_NPU_CLOCK" "$C_NPU_CORES" "$offload_bound" "$offload_total" "$C_REGIONS" \
 		"$C_QDMA_REGIONS" "$C_QDMA_POOL_PROFILE_E" "$intra_json" "$C_SMAC_MAP_JSON" \
 		"$cpu_cur_freq" "$cpu_hw_freq" "${cpu_governor:-unknown}" "$cpu_avail_governors" "$cpu_min_freq" "$cpu_max_freq" "$cpu_avail_freqs" "$C_CPU_COUNT" "$pll_freq" "${soc:-unknown}" \
-		"$AIROHA_OC_MIN_MHZ" "$AIROHA_OC_MAX_MHZ" "$cpu_temp"
+		"$AIROHA_OC_MIN_MHZ" "$AIROHA_OC_MAX_MHZ" "$cpu_temp" "$(ppe_bind_rate_current)" "$(ppe_bind_rate_saved)"
 }
 
 get_ppe_entries() {
@@ -2320,9 +2320,126 @@ set_audit_rules() (
 	printf '{"ok":true,"count":%s,"hot_reloaded":%s}\n' "$count" "$hot"
 )
 
+PPE_BIND_RATE=${PPE_BIND_RATE:-/sys/kernel/debug/ppe/bind_rate}
+PPE_BIND_RATE_MAX=30
+
+ppe_bind_rate_saved() {
+	local rate
+	rate=$(uci -q get airoha_npu.@ppe[0].bind_rate 2>/dev/null)
+	case "$rate" in ''|*[!0-9]*) echo 5 ;; *) echo "$rate" ;; esac
+}
+
+ppe_bind_rate_current() {
+	local text
+	text=$(cat "$PPE_BIND_RATE" 2>/dev/null) || return 1
+	case "$text" in
+		ppe*:*) echo "$text" | sed -n 's/^ppe0: l2b=\([0-9]*\).*/\1/p' | head -1 ;;
+		*[!0-9\ ]*) return 1 ;;
+		*) set -- $text; echo "$1" ;;
+	esac
+}
+
+apply_ppe_bind_rate() {
+	local rate="$1"
+	[ -w "$PPE_BIND_RATE" ] || return 1
+	echo "$rate $rate" > "$PPE_BIND_RATE" 2>/dev/null || return 1
+	[ "$(ppe_bind_rate_current)" = "$rate" ]
+}
+
+set_ppe_bind_rate() {
+	local rate warning=""
+	rate=$(echo "$1" | jsonfilter -e '@.rate' 2>/dev/null | head -1)
+	case "$rate" in
+		''|*[!0-9]*) echo '{"error":"missing or invalid rate parameter"}'; return ;;
+	esac
+	if [ "$rate" -lt 1 ] || [ "$rate" -gt "$PPE_BIND_RATE_MAX" ]; then
+		printf '{"error":"rate must be between 1 and %d pps"}' "$PPE_BIND_RATE_MAX"
+		return
+	fi
+	apply_ppe_bind_rate "$rate" || { echo '{"error":"failed to write PPE bind rate"}'; return; }
+	uci -q get airoha_npu.@ppe[0] > /dev/null 2>&1 || uci -q set airoha_npu.ppe=ppe || warning=',"warning":"rate applied but not saved; it will not survive a reboot"'
+	if [ -z "$warning" ]; then
+		uci -q set "airoha_npu.@ppe[0].bind_rate=$rate" && uci -q commit airoha_npu || warning=',"warning":"rate applied but not saved; it will not survive a reboot"'
+	fi
+	printf '{"result":"ok","rate":%s,"current":%s%s}' "$rate" "$(ppe_bind_rate_current)" "$warning"
+}
+
+# ── Policy route lookup: PPE cache first, then the live rule set ──
+PPE_ENTRIES_FILE=${PPE_ENTRIES_FILE:-/sys/kernel/debug/ppe/entries}
+PPE_MARKS_FILE=${PPE_MARKS_FILE:-/sys/kernel/debug/ppe/policy_marks}
+
+valid_ipv4() {
+	local IFS=. o
+	set -- $1
+	[ $# -eq 4 ] || return 1
+	for o in "$@"; do
+		[ -n "$o" ] && [ "$o" -le 255 ] 2>/dev/null || return 1
+	done
+}
+
+lookup_policy_route() (
+	local ip gw_ip gw_mac mark mark_num direct_nh direction="" line
+	local entries="[" count=0 orig eth sip dip rest smac dmac kind route via
+	ip=$(echo "$1" | jsonfilter -e '@.ip' 2>/dev/null | head -1)
+	valid_ipv4 "$ip" || { echo '{"error":"invalid IPv4 address"}'; return; }
+	gw_ip=$(ip -4 route show table 100 2>/dev/null | awk '/^default via/ { print $3; exit }')
+	gw_mac=$(ip neigh show "$gw_ip" 2>/dev/null | awk '/lladdr/ { print $5; exit }')
+	direct_nh=$(ip -4 route show default 2>/dev/null | awk '/^default via/ { print $3; exit }')
+	mark=$(awk '{ print $NF }' "$PPE_MARKS_FILE" 2>/dev/null)
+	mark_num=$((mark))
+	while IFS= read -r line; do
+		case "$line" in *' BND '*) ;; *) continue ;; esac
+		orig=$(echo "$line" | sed -n 's/.* orig=\([^ ]*\) .*/\1/p')
+		eth=$(echo "$line" | sed -n 's/.* eth=\([^ ]*\) .*/\1/p')
+		[ -n "$orig" ] && [ -n "$eth" ] || continue
+		sip=${orig%%:*}
+		rest=${orig#*->}
+		dip=${rest%%:*}
+		smac=${eth%%->*}
+		dmac=${eth#*->}
+		if [ "$dip" = "$ip" ]; then
+			direction=forward
+		elif [ "$sip" = "$ip" ]; then
+			direction=return
+		else
+			continue
+		fi
+		count=$((count + 1))
+		[ "$count" -le 8 ] || continue
+		[ "$entries" != "[" ] && entries="$entries,"
+		entries="$entries{\"index\":\"${line%% *}\",\"direction\":\"$direction\",\"src_mac\":\"$smac\",\"dst_mac\":\"$dmac\",\"tuple\":\"$orig\"}"
+	done < "$PPE_ENTRIES_FILE"
+	entries="$entries]"
+	if [ "$count" -gt 0 ]; then
+		if [ -n "$gw_mac" ] && echo "$entries" | grep -q "$gw_mac"; then
+			via=policy
+		else
+			via=direct
+		fi
+		printf '{"ip":"%s","cached":true,"entries":%s,"via":"%s","gateway":"%s","mark":"%s","direct_nh":"%s"}' \
+			"$ip" "$entries" "$via" "$gw_ip" "$mark" "$direct_nh"
+		return
+	fi
+	kind=policy
+	if nft get element bridge npu_policy npu_reserved_v4 { "$ip" } > /dev/null 2>&1; then
+		kind=reserved
+	elif nft get element bridge npu_policy list_cnip { "$ip" } > /dev/null 2>&1; then
+		kind=cn
+	fi
+	if [ "$kind" = policy ]; then
+		route=$(ip route get "$ip" mark "$mark_num" 2>/dev/null | head -1)
+		via=policy
+	else
+		route=$(ip route get "$ip" 2>/dev/null | head -1)
+		via=direct
+	fi
+	printf '{"ip":"%s","cached":false,"entries":[],"via":"%s","rule":"%s","gateway":"%s","mark":"%s","route":"%s"}' \
+		"$ip" "$via" "$kind" "$gw_ip" "$mark" "$(echo "$route" | sed 's/ uid 0//')"
+)
+
 case "$1" in
 	list)
-		echo '{"getStatus":{"skip_ppe_counts":"bool"},"getPpeEntries":{},"getFrameEngine":{},"setGovernor":{"governor":"str"},"setMinFreq":{"freq":"int"},"setMaxFreq":{"freq":"int"},"setOverclock":{"freq_mhz":"int"},"resetCpuFreq":{},"getAuditSnapshot":{},"readOafFile":{"target":"str","offset":"int","length":"int"},"setAuditConfig":{"enabled":"int","dpi_mode":"int","port_scan_thresh":"int","fanout_thresh":"int","flow_flood_thresh":"int","max_sample_pkts":"int"},"setAuditRules":{"rules":"array"},"uploadOafFile":{"target":"str","mode":"str","hex":"str"},"compileOafDb":{},"clearOafRules":{"target":"str"}}'
+		echo '{"getStatus":{"skip_ppe_counts":"bool"},"getPpeEntries":{},"getFrameEngine":{},"setGovernor":{"governor":"str"},"setMinFreq":{"freq":"int"},"setMaxFreq":{"freq":"int"},"setOverclock":{"freq_mhz":"int"},"setPpeBindRate":{"rate":"int"},"lookupPolicyRoute":{"ip":"str"},"resetCpuFreq":{},"getAuditSnapshot":{},"readOafFile":{"target":"str","offset":"int","length":"int"},"setAuditConfig":{"enabled":"int","dpi_mode":"int","port_scan_thresh":"int","fanout_thresh":"int","flow_flood_thresh":"int","max_sample_pkts":"int"},"setAuditRules":{"rules":"array"},"uploadOafFile":{"target":"str","mode":"str","hex":"str"},"compileOafDb":{},"clearOafRules":{"target":"str"}}'
 		;;
 	call)
 		case "$2" in
@@ -2352,6 +2469,14 @@ case "$1" in
 				;;
 			resetCpuFreq)
 				reset_cpufreq
+				;;
+			setPpeBindRate)
+				read input
+				set_ppe_bind_rate "$input"
+				;;
+			lookupPolicyRoute)
+				read input
+				lookup_policy_route "$input"
 				;;
 			getAuditSnapshot)
 				get_audit_snapshot

@@ -10,6 +10,7 @@
 var callStatus = rpc.declare({ object: 'luci.npu_policy', method: 'getStatus' });
 var callReload = rpc.declare({ object: 'luci.npu_policy', method: 'reload' });
 var callFlush = rpc.declare({ object: 'luci.npu_policy', method: 'flush' });
+var callLookupRoute = rpc.declare({ object: 'luci.airoha_npu', method: 'lookupPolicyRoute', params: ['ip'] });
 
 var IGNORED_DEVICES = {
 	lo: true,
@@ -367,6 +368,94 @@ return view.extend({
 		}, _('清空 PPE 策略表'));
 
 		var kpiBoundVal = E('div', { 'class': 'npup-kpi' }, '0');
+		/* ── Route lookup: an IP is checked against the PPE cache first, then
+		   against the live rule set when nothing is cached. ── */
+		var lookupInput = E('input', {
+			'type': 'text', 'placeholder': _('例如 1.1.1.1'),
+			'class': 'cbi-input-text npup-mono', 'style': 'flex:1;min-width:160px;height:28px;font-size:12px;'
+		});
+		var lookupResult = E('div', { 'style': 'margin-top:10px;font-size:12px;line-height:1.6;' });
+		var lookupGo = E('button', {
+			'type': 'button', 'class': 'btn cbi-button cbi-button-apply',
+			'style': 'height:28px;padding:0 12px;font-size:12px;',
+			'click': function() {
+				var ip = (lookupInput.value || '').trim();
+				if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) {
+					lookupResult.textContent = _('请输入一个合法的 IPv4 地址');
+					return;
+				}
+				lookupResult.textContent = _('查询中…');
+				return L.resolveDefault(callLookupRoute(ip), { error: _('RPC 调用失败') }).then(function(res) {
+					lookupResult.replaceChildren(renderLookupResult(res || {}));
+				}).catch(function(e) {
+					lookupResult.textContent = _('查询失败：%s').format(e.message);
+				});
+			}
+		}, _('查询'));
+		lookupInput.addEventListener('keydown', function(ev) {
+			if (ev.key === 'Enter') lookupGo.click();
+		});
+		var lookupBtn = E('button', {
+			'type': 'button', 'class': 'btn cbi-button',
+			'style': 'height:28px;padding:0 10px;font-size:12px;',
+			'click': function() {
+				lookupInput.value = '';
+				lookupResult.textContent = '';
+				ui.showModal(_('查询策略路由路径'), [
+					E('p', { 'class': 'npup-sub', 'style': 'margin:0 0 8px 0;font-size:12px;' },
+						_('输入目的 IP：已在 PPE 缓存中的流直接显示实际转发路径并标记 cached，未缓存的按当前规则返回将命中的路径。')),
+					E('div', { 'style': 'display:flex;gap:8px;align-items:center;' }, [ lookupInput, lookupGo ]),
+					lookupResult
+				], _('关闭'));
+				lookupInput.focus();
+			}
+		}, _('查询路由'));
+
+		function renderLookupResult(res) {
+			if (res.error)
+				return E('p', { 'class': 'npup-sub' }, _('查询失败：%s').format(res.error));
+			var cached = !!res.cached;
+			var viaPolicy = res.via === 'policy';
+			var body = E('div', {});
+			body.appendChild(E('div', { 'style': 'display:flex;align-items:center;gap:8px;margin-bottom:8px;' }, [
+				E('span', { 'class': 'npup-mono', 'style': 'font-size:13px;font-weight:600;' }, res.ip),
+				cached
+					? E('span', { 'class': 'npup-badge npup-badge-ok' }, 'cached')
+					: E('span', { 'class': 'npup-badge npup-badge-off' }, _('未缓存，按当前规则预测'))
+			]));
+			var steps = [
+				E('li', {}, _('客户端 → 本机（%s）').format(cached ? _('PPE 硬件表项转发') : _('首包进入 Linux')))
+			];
+			if (viaPolicy) {
+				steps.push(E('li', {}, _('本机 → 旁路由 %s（策略路由 table 100，mark %s）').format(res.gateway || '-', res.mark || '-')));
+				steps.push(E('li', {}, _('旁路由 → %s（非 CN 目标）').format(res.ip)));
+			} else {
+				var nh = cached ? (res.direct_nh || '-') : ((res.route || '').match(/via ([\d.]+)/) || [])[1];
+				steps.push(E('li', {}, nh ? _('本机 → %s（默认路由直连）').format(nh) : _('本机 → 目标（直连）')));
+			}
+			body.appendChild(E('ol', { 'style': 'margin:0 0 8px 18px;padding:0;' }, steps));
+			if (cached) {
+				var rows = (res.entries || []).map(function(e) {
+					return E('tr', {}, [
+						E('td', { 'class': 'npup-mono' }, e.index),
+						E('td', {}, e.direction === 'return' ? _('回程') : _('正向')),
+						E('td', { 'class': 'npup-mono' }, e.src_mac + ' → ' + e.dst_mac),
+						E('td', { 'class': 'npup-mono' }, e.tuple)
+					]);
+				});
+				body.appendChild(E('table', { 'class': 'npup-table', 'style': 'width:100%;font-size:11.5px;' }, [
+					E('tr', {}, [ E('th', {}, _('表项')), E('th', {}, _('方向')), E('th', {}, _('MAC')), E('th', {}, _('五元组')) ]),
+					rows
+				]));
+			} else {
+				var ruleText = { cn: _('命中 list_cnip：CN 目标，直连'), reserved: _('命中 npu_reserved_v4：保留地址，直连'), policy: _('未命中 CN 列表：打 mark %s，走策略路由').format(res.mark || '-') }[res.rule] || res.rule;
+				body.appendChild(E('p', { 'class': 'npup-sub', 'style': 'margin:0 0 4px 0;' }, ruleText));
+				if (res.route)
+					body.appendChild(E('p', { 'class': 'npup-mono', 'style': 'margin:0;font-size:11.5px;' }, res.route));
+			}
+			return body;
+		}
+
 		var kpiBoundBar = E('div', { 'class': 'npup-bar-fill', style: 'width:0%;background:var(--npup-ok);' });
 		var kpiBoundSub = E('div', { 'class': 'npup-sub' }, '');
 
@@ -538,6 +627,7 @@ return view.extend({
 			]),
 			E('div', { 'class': 'npup-hdr-r' }, [
 				clockEl,
+				lookupBtn,
 				pauseBtn,
 				flushBtn
 			])

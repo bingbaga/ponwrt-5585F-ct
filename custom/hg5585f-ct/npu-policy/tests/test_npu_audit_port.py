@@ -16,7 +16,7 @@ AUDIT_ROOT = Path(__file__).resolve().parents[2]
 PATCH_ROOT = AUDIT_ROOT / "patches/airoha"
 FIRMWARE_ROOT = AUDIT_ROOT / "npu-fw/audit"
 PACKAGE_ROOT = AUDIT_ROOT / "airoha-npu-audit"
-LUCI_ROOT = AUDIT_ROOT / "luci-app-airoha-npu-overlay"
+LUCI_ROOT = AUDIT_ROOT / "luci-app-airoha-npu"
 
 
 def read(path: Path) -> str:
@@ -310,7 +310,7 @@ class LuCIAndBuildContractTest(unittest.TestCase):
         readable = set(acl["read"]["ubus"]["luci.airoha_npu"])
         writable = set(acl["write"]["ubus"]["luci.airoha_npu"])
         for method in published:
-            if method.startswith(("get", "read")):
+            if method.startswith(("get", "read", "lookup")):
                 self.assertIn(method, readable, method)
             else:
                 self.assertIn(method, writable, method)
@@ -376,7 +376,7 @@ class LuCIAndBuildContractTest(unittest.TestCase):
             "npu_audit_build.sh",
             "npu_audit.bin",
             "+airoha-npu-audit",
-            "npu_luci_release=$((npu_luci_base_release + 7))",
+            'cp -a "$NPU_LUCI_SRC/." package/luci-app-airoha-npu/',
         ):
             self.assertIn(needle, build)
         self.assertIn('"path": "airoha_npu/audit"', build)
