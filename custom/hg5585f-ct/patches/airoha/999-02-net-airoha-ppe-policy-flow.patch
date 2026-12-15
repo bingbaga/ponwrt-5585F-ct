@@ -7,9 +7,10 @@ marks via /sys/kernel/debug/ppe/policy_marks and inspects counters via
 /sys/kernel/debug/ppe/policy_status.
 
 Marked routed packets register a preallocated software candidate in the normal
-foe_flow hash table without ever committing directly from xmit; existing PPe
-miss arbitration binds exact-tuple matches without overwriting unrelated bound
-slots. Neighbor, bridge FDB, netdev, egress, reload, and deinit events flush
+foe_flow hash table. While the table is below three quarters of the slot limit,
+the first packet already binds the candidate through the regular commit path;
+near the limit candidates stay pending and existing PPe miss arbitration binds
+exact-tuple matches without overwriting unrelated bound slots. Neighbor, bridge FDB, netdev, egress, reload, and deinit events flush
 policy entries deterministically and always fail open to Linux.
 
 ---
@@ -23,12 +24,13 @@ policy entries deterministically and always fail open to Linux.
  	FLOW_TYPE_L2,
  	FLOW_TYPE_L2_SUBFLOW,
  };
-@@ -779,6 +780,79 @@
+@@ -779,6 +780,82 @@
  	u64 foe_packets;
  };
  
 +#define AIROHA_PPE_POLICY_MAX_MARKS		8
 +#define AIROHA_PPE_POLICY_MAX_FLOWS		2048
++#define AIROHA_PPE_POLICY_DIRECT_WATERMARK	(AIROHA_PPE_POLICY_MAX_FLOWS * 3 / 4)
 +
 +enum airoha_ppe_policy_slot_state {
 +	AIROHA_PPE_POLICY_FREE = 0,
@@ -68,6 +70,7 @@ policy entries deterministically and always fail open to Linux.
 +	unsigned int candidates;
 +	unsigned int bound;
 +	unsigned int pending;
++	unsigned int direct;
 +	unsigned int commit_errors;
 +	unsigned int removed;
 +	unsigned int collisions;
@@ -92,6 +95,7 @@ policy entries deterministically and always fail open to Linux.
 +	unsigned int candidates;
 +	unsigned int bound;
 +	unsigned int pending;
++	unsigned int direct;
 +	unsigned int commit_errors;
 +	unsigned int removed;
 +	unsigned int collisions;
@@ -210,7 +214,7 @@ policy entries deterministically and always fail open to Linux.
  		if (!airoha_ppe_foe_compare_entry(e, hwe)) {
  			if (e == probe_candidate) {
  				spin_lock(&ppe->policy_probe.lock);
-@@ -1697,6 +1755,761 @@
+@@ -1697,6 +1755,796 @@
  	status->foe_packets = stats.packets;
  }
  
@@ -652,6 +656,38 @@ policy entries deterministically and always fail open to Linux.
 +	airoha_ppe_policy_flow_clear(ppe);
 +}
 +
++/* Bind a fresh candidate on its first packet while the table has room, so
++ * the second packet already takes the hardware path. Near the slot limit
++ * candidates stay pending and bind on their next miss instead. */
++static void airoha_ppe_policy_commit_fresh(struct airoha_ppe *ppe,
++					   struct airoha_ppe_policy_slot *slot)
++{
++	u32 hash;
++
++	if (ppe->policy_flow.active_count >= AIROHA_PPE_POLICY_DIRECT_WATERMARK)
++		return;
++
++	hash = airoha_ppe_foe_get_entry_hash(ppe, &slot->entry.data);
++	spin_lock_bh(&ppe_lock);
++	spin_lock(&ppe->policy_flow.lock);
++	if (slot->state != AIROHA_PPE_POLICY_PENDING ||
++	    slot->generation != (u32)atomic_read(&ppe->policy_flow.generation))
++		goto unlock;
++	if (airoha_ppe_foe_commit_entry(ppe, &slot->entry.data, hash, false)) {
++		ppe->policy_flow.commit_errors++;
++		goto unlock;
++	}
++	slot->entry.hash = hash;
++	slot->state = AIROHA_PPE_POLICY_BOUND;
++	if (ppe->policy_flow.pending)
++		ppe->policy_flow.pending--;
++	ppe->policy_flow.bound++;
++	ppe->policy_flow.direct++;
++unlock:
++	spin_unlock(&ppe->policy_flow.lock);
++	spin_unlock_bh(&ppe_lock);
++}
++
 +static bool airoha_ppe_policy_register_slot(struct airoha_ppe *ppe,
 +					    const struct airoha_foe_entry *foe_data,
 +					    struct airoha_gdm_dev *egress_dev,
@@ -721,6 +757,8 @@ policy entries deterministically and always fail open to Linux.
 +
 +	schedule_delayed_work(&ppe->policy_flow.gc_work,
 +			      AIROHA_PPE_POLICY_GC_INTERVAL);
++
++	airoha_ppe_policy_commit_fresh(ppe, slot);
 +	return true;
 +
 +unlock_out:
@@ -960,6 +998,7 @@ policy entries deterministically and always fail open to Linux.
 +	status->candidates = ppe->policy_flow.candidates;
 +	status->bound = ppe->policy_flow.bound;
 +	status->pending = ppe->policy_flow.pending;
++	status->direct = ppe->policy_flow.direct;
 +	status->commit_errors = ppe->policy_flow.commit_errors;
 +	status->removed = ppe->policy_flow.removed;
 +	status->collisions = ppe->policy_flow.collisions;
@@ -1014,7 +1053,7 @@ policy entries deterministically and always fail open to Linux.
  		       FIELD_PREP(QDMA_ETH_TXMSG_QUEUE_MASK,
 --- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
-@@ -375,6 +375,120 @@
+@@ -375,6 +375,121 @@
  	.write = airoha_ppe_policy_probe_write,
  };
  
@@ -1113,6 +1152,7 @@ policy entries deterministically and always fail open to Linux.
 +		   "policy_candidates=%u\n"
 +		   "policy_bound=%u\n"
 +		   "policy_pending=%u\n"
++		   "policy_direct=%u\n"
 +		   "policy_commit_errors=%u\n"
 +		   "policy_removed=%u\n"
 +		   "policy_collisions=%u\n"
@@ -1122,7 +1162,7 @@ policy entries deterministically and always fail open to Linux.
 +		   "policy_max_flows=%u\n"
 +		   "rx17_dma=%u\n",
 +		   ifc_enabled, ifc_enabled, status.generation, status.marks,
-+		   status.candidates, status.bound, status.pending,
++		   status.candidates, status.bound, status.pending, status.direct,
 +		   status.commit_errors, status.removed, status.collisions,
 +		   status.stale, status.fallback, status.flushes,
 +		   AIROHA_PPE_POLICY_MAX_FLOWS,

@@ -67,7 +67,7 @@ class PpePolicyFlowKernelContractTest(unittest.TestCase):
         self.assertIn("return -ENOSPC;", add_fn)
         self.assertIn("airoha_ppe_offload_setup(ppe->eth)", add_fn)
 
-    def test_xmit_is_default_off_supports_dsa_and_direct_and_never_commits_hw(self):
+    def test_xmit_supports_dsa_direct_and_first_packet_commit_is_watermarked(self):
         ppe_c = self.text.split("+++ b/drivers/net/ethernet/airoha/airoha_ppe.c")[1]
         reg_fn = ppe_c.split("static bool airoha_ppe_policy_register_slot(")[1].split("static void airoha_ppe_policy_register_bridge_return(")[0]
         br_ret_fn = ppe_c.split("static void airoha_ppe_policy_register_bridge_return(")[1].split("int airoha_ppe_policy_candidate_xmit(")[0]
@@ -79,10 +79,18 @@ class PpePolicyFlowKernelContractTest(unittest.TestCase):
         self.assertIn("PPE_PKT_TYPE_IPV4_HNAPT", xmit_fn)
         self.assertIn("memcmp(orig_tuple, new_tuple, sizeof(*orig_tuple))", xmit_fn)
         self.assertIn("FLOW_TYPE_L4_POLICY", reg_fn)
-        # Candidate insertion must never call direct hardware commit from xmit.
-        self.assertNotIn("airoha_ppe_foe_commit_entry", reg_fn)
+        # xmit and the bridge return path only register candidates; the
+        # first packet commit lives in one helper behind the watermark.
         self.assertNotIn("airoha_ppe_foe_commit_entry", br_ret_fn)
         self.assertNotIn("airoha_ppe_foe_commit_entry", xmit_fn)
+        fresh_fn = ppe_c.split("static void airoha_ppe_policy_commit_fresh(")[1].split("static bool airoha_ppe_policy_register_slot(")[0]
+        self.assertIn("if (ppe->policy_flow.active_count >= AIROHA_PPE_POLICY_DIRECT_WATERMARK)", fresh_fn)
+        self.assertIn("airoha_ppe_foe_commit_entry(ppe, &slot->entry.data, hash, false)", fresh_fn)
+        self.assertIn("slot->generation != (u32)atomic_read(&ppe->policy_flow.generation)", fresh_fn)
+        self.assertIn("airoha_ppe_policy_commit_fresh(ppe, slot);", reg_fn)
+        self.assertIn("#define AIROHA_PPE_POLICY_DIRECT_WATERMARK\t(AIROHA_PPE_POLICY_MAX_FLOWS * 3 / 4)", self.text)
+        self.assertIn('"policy_direct=%u', self.text)
+        self.assertIn("status.direct,", self.text)
         # Lock order must always be ppe_lock -> policy_flow.lock.
         self.assertLess(
             reg_fn.index("spin_lock_bh(&ppe_lock);"),
