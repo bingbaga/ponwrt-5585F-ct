@@ -131,7 +131,7 @@ ABI v7 flow cache 修复后的第二轮 Cursor 复审逐项确认：跨 clear ep
 | 大规模 CN `in`/`not in` | **实机 PASS**：4,137 个 IPv4 CIDR 在 Linux interval set 中约 4 秒加载；IPv6 忽略 |
 | 多规则、拖拽排序、最多 8 条 NPU 等价前缀 | 已实现并通过主机与 LuCI 契约测试 |
 | 精确 mark、最多 8 条策略路由、网关 IP 绑定 | **实机 PASS**：双 mark 并发注册和清理正常 |
-| 首包后软件候选与 PPe miss 仲裁 | **实机 PASS**：10 个多客户端流 10/10 绑定，0 collision、0 commit error。策略槽位低于 75%（1536 个）时首包直接提交 FOE，正向和回程都从第 2 个包起走硬件；达到水位后自动退回两包模式，避免单包短流占满表项 |
+| 首包后软件候选与 PPe miss 仲裁 | **实机 PASS**：10 个多客户端流 10/10 绑定，0 collision、0 commit error。绑定只在 miss 路径按硬件上报的索引提交。曾试验首包按软件哈希直接提交，结果写入 DRAM 区而硬件只查 SRAM 索引，形成永不老化的孤儿表项，已撤回；现由周期扫描清理无属主 BND 表项，释放时写 INVALID 后读回校验 |
 | PPe 单向 FOE、TTL 递减、IPv4 checksum、L2 重写 | **实机 PASS**：同 LAN 非对称旁路由路径由独立 wire sink 验证 |
 | 非 CN UDP/TCP 多流转发 | **实机 PASS**：UDP 10,302/10,302、TCP 5,300/5,300，零丢包/重复 |
 | CN 直连保持 Linux/conntrack 路径 | **实机 PASS**：CN 侧路由泄露 0/10，raw/mangle 均不 `notrack` |

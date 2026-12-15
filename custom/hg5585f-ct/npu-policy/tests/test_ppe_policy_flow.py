@@ -79,18 +79,21 @@ class PpePolicyFlowKernelContractTest(unittest.TestCase):
         self.assertIn("PPE_PKT_TYPE_IPV4_HNAPT", xmit_fn)
         self.assertIn("memcmp(orig_tuple, new_tuple, sizeof(*orig_tuple))", xmit_fn)
         self.assertIn("FLOW_TYPE_L4_POLICY", reg_fn)
-        # xmit and the bridge return path only register candidates; the
-        # first packet commit lives in one helper behind the watermark.
+        # Candidates only register; binding happens at the hardware reported
+        # index in the miss path, never from xmit or the bridge return path.
+        self.assertNotIn("airoha_ppe_foe_commit_entry", reg_fn)
         self.assertNotIn("airoha_ppe_foe_commit_entry", br_ret_fn)
         self.assertNotIn("airoha_ppe_foe_commit_entry", xmit_fn)
-        fresh_fn = ppe_c.split("static void airoha_ppe_policy_commit_fresh(")[1].split("static bool airoha_ppe_policy_register_slot(")[0]
-        self.assertIn("if (ppe->policy_flow.active_count >= AIROHA_PPE_POLICY_DIRECT_WATERMARK)", fresh_fn)
-        self.assertIn("airoha_ppe_foe_commit_entry(ppe, &slot->entry.data, hash, false)", fresh_fn)
-        self.assertIn("slot->generation != (u32)atomic_read(&ppe->policy_flow.generation)", fresh_fn)
-        self.assertIn("airoha_ppe_policy_commit_fresh(ppe, slot);", reg_fn)
-        self.assertIn("#define AIROHA_PPE_POLICY_DIRECT_WATERMARK\t(AIROHA_PPE_POLICY_MAX_FLOWS * 3 / 4)", self.text)
-        self.assertIn('"policy_direct=%u', self.text)
-        self.assertIn("status.direct,", self.text)
+        # The sweep invalidates ownerless bound entries in bounded chunks and
+        # the release path verifies its INVALID write by reading the entry back.
+        sweep_fn = ppe_c.split("static void airoha_ppe_policy_sweep_work(")[1].split("static void airoha_ppe_policy_flow_init(")[0]
+        self.assertIn("AIROHA_PPE_POLICY_SWEEP_CHUNK", sweep_fn)
+        self.assertIn("if (owned)", sweep_fn)
+        self.assertIn("AIROHA_FOE_STATE_INVALID", sweep_fn)
+        self.assertIn("sweep_verify_fail++", sweep_fn)
+        release_fn = ppe_c.split("airoha_ppe_policy_slot_release_locked(struct airoha_ppe *ppe,")[1].split("void airoha_ppe_policy_flow_flush(")[0]
+        self.assertIn("release_verify_fail++", release_fn)
+        self.assertIn('"policy_sweep_orphans=%u', self.text)
         # Lock order must always be ppe_lock -> policy_flow.lock.
         self.assertLess(
             reg_fn.index("spin_lock_bh(&ppe_lock);"),
