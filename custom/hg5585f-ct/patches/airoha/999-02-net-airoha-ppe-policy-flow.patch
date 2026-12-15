@@ -1035,10 +1035,10 @@ policy entries deterministically and always fail open to Linux.
 +	status->collisions = ppe->policy_flow.collisions;
 +	status->stale = ppe->policy_flow.stale;
 +	status->fallback = ppe->policy_flow.fallback;
-+	status->flushes = ppe->policy_flow.flushes;
 +	status->release_verify_fail = ppe->policy_flow.release_verify_fail;
 +	status->sweep_orphans = ppe->policy_flow.sweep_orphans;
 +	status->sweep_verify_fail = ppe->policy_flow.sweep_verify_fail;
++	status->flushes = ppe->policy_flow.flushes;
 +	spin_unlock_bh(&ppe->policy_flow.lock);
 +}
 +
