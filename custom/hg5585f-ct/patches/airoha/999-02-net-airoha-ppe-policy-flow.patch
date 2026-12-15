@@ -78,6 +78,8 @@ policy entries deterministically and always fail open to Linux.
 +	unsigned int sweep_orphans;
 +	unsigned int sweep_verify_fail;
 +	u32 sweep_next;
+	u32 sweep_now;
+	unsigned long *sweep_owned;
 +	struct work_struct flush_work;
 +	struct delayed_work sweep_work;
 +	struct delayed_work gc_work;
@@ -590,12 +592,17 @@ policy entries deterministically and always fail open to Linux.
 +}
 +#endif
 +
-+/* AN7581 only looks up a bound entry at the index of the UNBIND entry it
-+ * learned itself; a bound entry written elsewhere is never hit and never
-+ * aged. Invalidate every bound entry without a software owner in chunks, so
-+ * the table lock is held only briefly. */
++/* A bound entry that lost its software owner is never hit and never aged.
++ * Invalidate such entries in chunks so the table lock is held only briefly. */
 +#define AIROHA_PPE_POLICY_SWEEP_CHUNK	8192
 +#define AIROHA_PPE_POLICY_SWEEP_INTERVAL	(30 * HZ)
++
++/* Slots and flow table entries hang off the software hash bucket while the
++ * hardware entry lives at the hardware index, so ownership is collected
++ * into a bitmap once per round instead of looking the index up in its own
++ * bucket. Entries hit recently are left alone so a flow that is being
++ * bound while the sweep runs is never treated as an orphan. */
++#define AIROHA_PPE_POLICY_SWEEP_AGE	60
 +
 +static void airoha_ppe_policy_sweep_work(struct work_struct *work)
 +{
@@ -604,26 +611,38 @@ policy entries deterministically and always fail open to Linux.
 +	u32 total = airoha_ppe_get_total_num_entries(ppe);
 +	u32 first = ppe->policy_flow.sweep_next;
 +	u32 last = min_t(u32, first + AIROHA_PPE_POLICY_SWEEP_CHUNK, total);
-+	u32 hash;
++	unsigned long *owned = ppe->policy_flow.sweep_owned;
++	u32 hash, now = ppe->policy_flow.sweep_now;
++
++	if (!first) {
++		struct airoha_flow_table_entry *e;
++
++		owned = bitmap_zalloc(total, GFP_KERNEL);
++		if (!owned)
++			goto again;
++		spin_lock_bh(&ppe_lock);
++		for (hash = 0; hash < total; hash++)
++			hlist_for_each_entry(e, &ppe->foe_flow[hash], list)
++				if (e->hash < total)
++					set_bit(e->hash, owned);
++		now = airoha_ppe_get_timestamp(ppe);
++		spin_unlock_bh(&ppe_lock);
++		ppe->policy_flow.sweep_owned = owned;
++		ppe->policy_flow.sweep_now = now;
++	}
 +
 +	spin_lock_bh(&ppe_lock);
 +	for (hash = first; hash < last; hash++) {
 +		struct airoha_foe_entry *hwe = ppe->foe + hash * sizeof(*hwe);
-+		struct airoha_flow_table_entry *e;
 +		struct airoha_foe_entry dead;
-+		bool owned = false;
++		u32 ts;
 +
 +		if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1) !=
 +		    AIROHA_FOE_STATE_BIND)
 +			continue;
-+		hlist_for_each_entry(e, &ppe->foe_flow[hash], list) {
-+			if (e->hash == hash &&
-+			    airoha_ppe_foe_compare_entry(e, hwe)) {
-+				owned = true;
-+				break;
-+			}
-+		}
-+		if (owned)
++		ts = FIELD_GET(AIROHA_FOE_IB1_BIND_TIMESTAMP, hwe->ib1);
++		if (((now - ts) & AIROHA_FOE_IB1_BIND_TIMESTAMP) <
++		    AIROHA_PPE_POLICY_SWEEP_AGE || test_bit(hash, owned))
 +			continue;
 +		dead = *hwe;
 +		dead.ib1 &= ~AIROHA_FOE_IB1_BIND_STATE;
@@ -639,6 +658,11 @@ policy entries deterministically and always fail open to Linux.
 +	}
 +	spin_unlock_bh(&ppe_lock);
 +
++	if (last >= total) {
++		bitmap_free(ppe->policy_flow.sweep_owned);
++		ppe->policy_flow.sweep_owned = NULL;
++	}
++again:
 +	ppe->policy_flow.sweep_next = last < total ? last : 0;
 +	schedule_delayed_work(&ppe->policy_flow.sweep_work,
 +			      last < total ? msecs_to_jiffies(20) :
@@ -723,6 +747,8 @@ policy entries deterministically and always fail open to Linux.
 +	cancel_work_sync(&ppe->policy_flow.flush_work);
 +	cancel_delayed_work_sync(&ppe->policy_flow.gc_work);
 +	cancel_delayed_work_sync(&ppe->policy_flow.sweep_work);
+	bitmap_free(ppe->policy_flow.sweep_owned);
+	ppe->policy_flow.sweep_owned = NULL;
 +	airoha_ppe_policy_flow_clear(ppe);
 +}
 +

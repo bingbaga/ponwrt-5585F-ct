@@ -405,8 +405,12 @@ return view.extend({
 					E('p', { 'class': 'npup-sub', 'style': 'margin:0 0 8px 0;font-size:12px;' },
 						_('输入目的 IP：已在 PPE 缓存中的流直接显示实际转发路径并标记 cached，未缓存的按当前规则返回将命中的路径。')),
 					E('div', { 'style': 'display:flex;gap:8px;align-items:center;' }, [ lookupInput, lookupGo ]),
-					lookupResult
-				], _('关闭'));
+					lookupResult,
+					E('div', { 'class': 'right', 'style': 'margin-top:14px' }, E('button', {
+						'type': 'button', 'class': 'btn cbi-button-neutral',
+						'click': function() { ui.hideModal(); }
+					}, _('关闭')))
+				]);
 				lookupInput.focus();
 			}
 		}, _('查询路由'));
@@ -443,10 +447,8 @@ return view.extend({
 						E('td', { 'class': 'npup-mono' }, e.tuple)
 					]);
 				});
-				body.appendChild(E('table', { 'class': 'npup-table', 'style': 'width:100%;font-size:11.5px;' }, [
-					E('tr', {}, [ E('th', {}, _('表项')), E('th', {}, _('方向')), E('th', {}, _('MAC')), E('th', {}, _('五元组')) ]),
-					rows
-				]));
+				rows.unshift(E('tr', {}, [ E('th', {}, _('表项')), E('th', {}, _('方向')), E('th', {}, _('MAC')), E('th', {}, _('五元组')) ]));
+				body.appendChild(E('table', { 'class': 'npup-table', 'style': 'width:100%;font-size:11.5px;' }, rows));
 			} else {
 				var ruleText = { cn: _('命中 list_cnip：CN 目标，直连'), reserved: _('命中 npu_reserved_v4：保留地址，直连'), policy: _('未命中 CN 列表：打 mark %s，走策略路由').format(res.mark || '-') }[res.rule] || res.rule;
 				body.appendChild(E('p', { 'class': 'npup-sub', 'style': 'margin:0 0 4px 0;' }, ruleText));
