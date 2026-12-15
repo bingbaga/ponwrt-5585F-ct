@@ -36,17 +36,18 @@ if [ ! -d "./package/luci-theme-footstrap" ]; then
     rm -rf "$tmp_theme"
 fi
 
-# 3.1 集成 MaoFan（猫点饭）主题与仪表盘 (maofan-data + luci-theme-maofan + luci-app-maofan)
-MAOFAN_COMMIT="938b93a515b83aab98c50393a21174984af80de6"
-if [ ! -d "./package/maofan-data" ] || [ ! -d "./package/luci-theme-maofan" ] || [ ! -d "./package/luci-app-maofan" ]; then
-    echo "--> Importing huladabang/luci-theme-maofan@${MAOFAN_COMMIT} packages..."
+# 3.1 集成 MaoFan（猫点饭）v1.3.0 主题与仪表盘 (maofan-data + maofan-stun + luci-theme-maofan + luci-app-maofan)
+MAOFAN_COMMIT="721ab754242ca4e39cacb31aaa04b3aae6328709"
+MAOFAN_STAMP="./package/maofan-data/.maofan-commit"
+if [ ! -d "./package/maofan-data" ] || [ ! -d "./package/maofan-stun" ] || [ ! -d "./package/luci-theme-maofan" ] || [ ! -d "./package/luci-app-maofan" ] || [ "$(cat "$MAOFAN_STAMP" 2>/dev/null || true)" != "$MAOFAN_COMMIT" ]; then
+    echo "--> Importing huladabang/luci-theme-maofan@${MAOFAN_COMMIT} (v1.3.0) packages..."
     tmp_maofan="$(mktemp -d)"
     git clone --depth 1 https://github.com/huladabang/luci-theme-maofan.git "$tmp_maofan/maofan"
     if ! git -C "$tmp_maofan/maofan" cat-file -e "${MAOFAN_COMMIT}^{commit}" 2>/dev/null; then
         git -C "$tmp_maofan/maofan" fetch --depth 1 origin "$MAOFAN_COMMIT"
     fi
     git -C "$tmp_maofan/maofan" checkout --detach "$MAOFAN_COMMIT"
-    for pkg in maofan-data luci-theme-maofan luci-app-maofan; do
+    for pkg in maofan-data maofan-stun luci-theme-maofan luci-app-maofan; do
         if [ ! -f "$tmp_maofan/maofan/packages/$pkg/Makefile" ]; then
             echo "Error: missing packages/$pkg in luci-theme-maofan" >&2
             rm -rf "$tmp_maofan"
@@ -55,8 +56,10 @@ if [ ! -d "./package/maofan-data" ] || [ ! -d "./package/luci-theme-maofan" ] ||
         rm -rf "./package/$pkg"
         cp -a "$tmp_maofan/maofan/packages/$pkg" "./package/$pkg"
     done
+    printf '%s\n' "$MAOFAN_COMMIT" > "$MAOFAN_STAMP"
     chmod 0755 ./package/maofan-data/root/etc/init.d/maofan-collector \
         ./package/maofan-data/root/usr/libexec/maofan-run \
+        ./package/maofan-data/root/usr/libexec/maofan-upgrade.sh \
         ./package/maofan-data/root/usr/libexec/rpcd/maofan 2>/dev/null || true
     chmod 0755 ./package/luci-theme-maofan/root/etc/uci-defaults/* 2>/dev/null || true
     rm -rf "$tmp_maofan"
@@ -65,7 +68,7 @@ fi
 if [ -d "./package/maofan-data/root" ] && [ -f "./patches/06-maofan-collector-fast-conntrack-accounting.patch" ]; then
     if ! grep -q "fast_canon_ct_ip" "./package/maofan-data/root/usr/share/maofan/collector.uc" 2>/dev/null; then
         echo "--> Applying fast conntrack accounting patch to maofan-data..."
-        patch -d ./package/maofan-data/root -p1 -N --fuzz=0 < "./patches/06-maofan-collector-fast-conntrack-accounting.patch"
+        patch -d ./package/maofan-data/root -p1 -N --fuzz=0 --no-backup-if-mismatch < "./patches/06-maofan-collector-fast-conntrack-accounting.patch"
     fi
 fi
 
@@ -73,6 +76,13 @@ fi
 if [ -f "./scripts/integrate-temperature.py" ]; then
     echo "--> Running temperature integration..."
     python3 ./scripts/integrate-temperature.py . || true
+fi
+
+# 4.1 确保 /sbin/tempinfo 与 /sbin/cpuusage 可执行权限，并将 LuCI getCPUUsage 指向分核采集脚本
+chmod 0755 ./files/sbin/tempinfo ./files/sbin/cpuusage 2>/dev/null || true
+if [ -f "./scripts/patch-luci-cpuusage.sh" ]; then
+    echo "--> Patching LuCI getCPUUsage to per-core /sbin/cpuusage..."
+    bash ./scripts/patch-luci-cpuusage.sh || true
 fi
 
 # 5. 集成 NNdroid 关键优化：EN7572 激光冷启动防抖 & LOID 补零方向与原始报文字节展示
