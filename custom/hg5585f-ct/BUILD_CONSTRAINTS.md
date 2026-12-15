@@ -13,7 +13,7 @@
 - 排查 ponwrt 网络或 DNS 问题时，必须先区分跳板机、ponwrt WAN/LAN 与 ponwrt 下级设备三层，不得把 192.168.199.100 当作跳板机网关。
 
 - 排查 ponwrt 网络或 DNS 问题时，必须先区分跳板机、ponwrt WAN/LAN 与 ponwrt 下级设备三层，不得把 192.168.199.100 当作跳板机网关。
-- **禁止把 honk 编入固件**。后置脚本必须禁用 `honk`、`luci-app-honk`、`luci-i18n-honk-zh-cn`、`yq`、`btrfs-progs` 和 `kmod-fs-btrfs`，并删除 `firewall.honk_ppe_gate` 对 `honk-ppe-gate.sh` 的 include。设备上保留的 `/etc/honk` 配置不再被任何进程使用。
+- **禁止把 honk 编入固件**。后置脚本必须禁用 `honk`、`luci-app-honk`、`luci-i18n-honk-zh-cn`、`yq`、`btrfs-progs`、`kmod-fs-btrfs` 和 `luci-app-diskman_INCLUDE_btrfs_progs`（diskman 对 btrfs 的可选依赖会把它们重新拉回），并删除 `firewall.honk_ppe_gate` 对 `honk-ppe-gate.sh` 的 include。设备上保留的 `/etc/honk` 配置不再被任何进程使用。
 
 ## 1. 目的与适用范围
 
