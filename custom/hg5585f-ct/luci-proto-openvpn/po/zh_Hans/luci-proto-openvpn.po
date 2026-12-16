@@ -1,0 +1,120 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8"
+
+
+msgid "OpenVPN"
+msgstr "OpenVPN"
+
+msgid "Connection"
+msgstr "连接"
+
+msgid "Routing"
+msgstr "路由"
+
+msgid "Import .ovpn profile"
+msgstr "导入 .ovpn 配置文件"
+
+msgid "Paste the .ovpn profile here or choose a file above"
+msgstr "在此粘贴 .ovpn 配置文件内容，或在上方选择文件"
+
+msgid "Imported: %s. Review the fields, then click \"Save & Apply\" at the bottom."
+msgstr "已导入：%s。请检查各项内容，然后点击页面底部的\"保存并应用\"。"
+
+msgid "no server"
+msgstr "未找到服务器"
+
+msgid "Ignored directives:"
+msgstr "已忽略的指令："
+
+msgid "Parse profile"
+msgstr "解析配置"
+
+msgid "Server"
+msgstr "服务器"
+
+msgid "Server address, optionally \"address:port\" when the server uses a custom port."
+msgstr "服务器地址；端口不是默认值时写成\"地址:端口\"。"
+
+msgid "Protocol"
+msgstr "协议"
+
+msgid "Username"
+msgstr "用户名"
+
+msgid "Only needed when the server uses password authentication."
+msgstr "仅服务器使用账号密码认证时需要。"
+
+msgid "Password"
+msgstr "密码"
+
+msgid "CA certificate"
+msgstr "CA 证书"
+
+msgid "Paste the <ca> block from the profile."
+msgstr "粘贴配置文件中 <ca> 段的内容。"
+
+msgid "Client certificate"
+msgstr "客户端证书"
+
+msgid "Optional: paste the <cert> block for certificate authentication."
+msgstr "可选：证书认证时粘贴 <cert> 段的内容。"
+
+msgid "Client key"
+msgstr "客户端私钥"
+
+msgid "Optional: paste the <key> block for certificate authentication."
+msgstr "可选：证书认证时粘贴 <key> 段的内容。"
+
+msgid "TLS auth / crypt key"
+msgstr "TLS 认证密钥"
+
+msgid "Optional: paste the <tls-auth> or <tls-crypt> block."
+msgstr "可选：粘贴 <tls-auth> 或 <tls-crypt> 段的内容。"
+
+msgid "Data channel cipher"
+msgstr "数据通道加密算法"
+
+msgid "HMAC digest"
+msgstr "HMAC 摘要算法"
+
+msgid "Verify server certificate"
+msgstr "校验服务器证书"
+
+msgid "Require the server certificate to carry the \"server\" role."
+msgstr "要求服务器证书带有 server 用途标记。"
+
+msgid "Enabled"
+msgstr "启用"
+
+msgid "Disabled"
+msgstr "禁用"
+
+msgid "Disable data channel offload"
+msgstr "禁用数据通道卸载"
+
+msgid "This firmware has no ovpn-dco kernel module, keep this enabled."
+msgstr "当前固件没有 ovpn-dco 内核模块，请保持启用。"
+
+msgid "Renegotiate after (seconds)"
+msgstr "TLS 重协商间隔（秒）"
+
+msgid "0 disables periodic TLS renegotiation."
+msgstr "0 表示关闭定时重协商。"
+
+msgid "Log verbosity"
+msgstr "日志级别"
+
+msgid "0 to 6; 3 is enough for normal use."
+msgstr "0 到 6，日常使用 3 即可。"
+
+msgid "Accept routes pushed by the server"
+msgstr "接收服务器推送的路由"
+
+msgid "When disabled, no route is installed through the tunnel."
+msgstr "关闭后不安装任何经隧道的路由。"
+
+msgid "Use the tunnel as default route"
+msgstr "通过隧道接管默认路由"
+
+msgid "When enabled, all traffic uses the tunnel. When disabled, only the pushed subnets use the tunnel and the WAN keeps the default route."
+msgstr "开启后全部流量走隧道；关闭后只有服务器推送的网段走隧道，默认路由仍由 WAN 提供。"

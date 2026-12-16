@@ -1,0 +1,18 @@
+{
+	"luci-proto-openvpn": {
+		"description": "Grant access to LuCI OpenVPN client procedures",
+		"read": {
+			"file": {
+				"/etc/openvpn/*": [ "read" ]
+			},
+			"uci": [ "network" ]
+		},
+		"write": {
+			"file": {
+				"/bin/mkdir -p /etc/openvpn/*": [ "exec" ],
+				"/etc/openvpn/*": [ "write", "remove" ]
+			},
+			"uci": [ "network" ]
+		}
+	}
+}

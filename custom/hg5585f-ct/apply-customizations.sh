@@ -152,6 +152,13 @@ cp -a "$NPU_LUCI_SRC/." package/luci-app-airoha-npu/
 sed -i '/^LUCI_DEPENDS:=/s/$/ +npu-policy +airoha-npu-audit/' package/luci-app-airoha-npu/Makefile
 log "installed custom luci-app-airoha-npu from $NPU_LUCI_SRC"
 
+# Replace the feed's luci-proto-openvpn with the simplified client-only form.
+rm -rf package/feeds/luci/luci-proto-openvpn
+cp -a "$SCRIPT_DIR/luci-proto-openvpn" package/feeds/luci/luci-proto-openvpn
+grep -q 'Vendored replacement' package/feeds/luci/luci-proto-openvpn/Makefile || die "custom luci-proto-openvpn replacement failed"
+[ -x package/feeds/luci/luci-proto-openvpn/root/etc/hotplug.d/openvpn/90-ovpn-default-route ] || die "openvpn default-route hotplug hook missing"
+log "installed custom luci-proto-openvpn from $SCRIPT_DIR/luci-proto-openvpn"
+
 for path in \
     files/etc/init.d/tailscale \
     files/etc/config/vantage \
@@ -544,6 +551,7 @@ assert_config 'CONFIG_PACKAGE_luci-proto-wireguard=y'
 assert_config 'CONFIG_PACKAGE_xl2tpd=y'
 assert_config 'CONFIG_PACKAGE_openvpn-openssl=y'
 assert_config 'CONFIG_PACKAGE_luci-proto-openvpn=y'
+assert_config 'CONFIG_PACKAGE_luci-i18n-proto-openvpn-zh-cn=y'
 assert_config 'CONFIG_PACKAGE_luci-app-airoha-npu=y'
 assert_config 'CONFIG_PACKAGE_nano=y'
 assert_config 'CONFIG_PACKAGE_supervisord=y'
