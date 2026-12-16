@@ -16,11 +16,10 @@ function readFile(path) {
 }
 
 function writeFile(path, content) {
+	// /etc/openvpn is created by the openvpn package; no mkdir (and no ACL for it) needed.
 	if (!content || !content.trim())
 		return content ? fs.remove(path).catch(function() {}) : Promise.resolve();
-	return fs.exec('/bin/mkdir', [ '-p', '/etc/openvpn' ]).then(function() {
-		return fs.write(path, content.trim() + '\n');
-	});
+	return fs.write(path, content.trim() + '\n').catch(function() {});
 }
 
 // Parse an .ovpn profile into the fields this form exposes.
