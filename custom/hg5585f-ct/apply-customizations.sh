@@ -157,9 +157,9 @@ rm -rf package/feeds/luci/luci-proto-openvpn
 cp -a "$SCRIPT_DIR/luci-proto-openvpn" package/feeds/luci/luci-proto-openvpn
 grep -q 'Vendored replacement' package/feeds/luci/luci-proto-openvpn/Makefile || die "custom luci-proto-openvpn replacement failed"
 [ -x package/feeds/luci/luci-proto-openvpn/root/etc/hotplug.d/openvpn/90-ovpn-default-route ] || die "openvpn default-route hotplug hook missing"
-# Refresh the package metadata so defconfig sees the vendored package.
-mkdir -p tmp/info
-make -s -C package/feeds/luci/luci-proto-openvpn DUMP=1 TOPDIR="$BUILD_ROOT" > tmp/info/.packageinfo-feeds_luci_luci-proto-openvpn 2>/dev/null
+# cp -a keeps the source mtimes, and the package-metadata scan only looks at
+# files newer than its stamp, so touch the Makefiles to force a rescan.
+touch package/feeds/luci/luci-proto-openvpn/Makefile package/luci-app-airoha-npu/Makefile
 log "installed custom luci-proto-openvpn from $SCRIPT_DIR/luci-proto-openvpn"
 
 for path in \
