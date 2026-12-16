@@ -156,6 +156,7 @@ log "installed custom luci-app-airoha-npu from $NPU_LUCI_SRC"
 rm -rf package/feeds/luci/luci-proto-openvpn
 cp -a "$SCRIPT_DIR/luci-proto-openvpn" package/feeds/luci/luci-proto-openvpn
 grep -q 'Vendored replacement' package/feeds/luci/luci-proto-openvpn/Makefile || die "custom luci-proto-openvpn replacement failed"
+grep -q 'call BuildPackage,luci-proto-openvpn' package/feeds/luci/luci-proto-openvpn/Makefile || die "luci-proto-openvpn BuildPackage line missing"
 [ -x package/feeds/luci/luci-proto-openvpn/root/etc/hotplug.d/openvpn/90-ovpn-default-route ] || die "openvpn default-route hotplug hook missing"
 # cp -a keeps the source mtimes, and the package-metadata scan only looks at
 # files newer than its stamp, so touch the Makefiles to force a rescan and

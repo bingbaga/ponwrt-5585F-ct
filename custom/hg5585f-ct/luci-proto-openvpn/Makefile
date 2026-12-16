@@ -11,3 +11,5 @@ PKG_RELEASE:=1
 PKG_LICENSE:=Apache-2.0
 
 include $(TOPDIR)/feeds/luci/luci.mk
+
+$(eval $(call BuildPackage,luci-proto-openvpn))
