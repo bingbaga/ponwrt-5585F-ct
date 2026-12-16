@@ -539,6 +539,8 @@ assert_disabled() {
 }
 assert_config 'CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_fiberhome_hg5585f-ct=y'
 assert_config 'CONFIG_PACKAGE_kmod-nft-tproxy=y'
+assert_config 'CONFIG_PACKAGE_wireguard-tools=y'
+assert_config 'CONFIG_PACKAGE_luci-proto-wireguard=y'
 assert_config 'CONFIG_PACKAGE_luci-app-airoha-npu=y'
 assert_config 'CONFIG_PACKAGE_nano=y'
 assert_config 'CONFIG_PACKAGE_supervisord=y'
