@@ -134,7 +134,7 @@ return network.registerProtocol('openvpn', {
 		// Import: upload or paste an .ovpn profile.
 		var imp = s.taboption('general', form.DummyValue, '_import', _('Import .ovpn profile'));
 		imp.rawhtml = true;
-		imp.renderWidget = function(node) {
+		imp.renderWidget = function(sectionId) {
 			var area = E('textarea', { 'class': 'cbi-input-textarea', 'rows': 6, 'style': 'width:100%', 'placeholder': _('Paste the .ovpn profile here or choose a file above') });
 			var status = E('div', { 'class': 'label', 'style': 'margin-top:4px' });
 			var file = E('input', { 'type': 'file', 'accept': '.ovpn,.conf,.txt', 'style': 'margin-bottom:4px' });
@@ -148,11 +148,10 @@ return network.registerProtocol('openvpn', {
 			var apply = function() {
 				var cfg = parseProfile(area.value);
 				var set = function(name, value) {
-					var opt = null;
-					s.children.forEach(function(c) { if (c.option === name) opt = c; });
-					if (opt) {
-						opt.getUIElement(s.section).then(function(w) { w.setValue(value); });
-					}
+					s.children.forEach(function(opt) {
+						if (opt.option === name && opt.getUIElement)
+							opt.getUIElement(sectionId).then(function(w) { w.setValue(value); });
+					});
 				};
 				set('remote', cfg.remote);
 				set('rport', cfg.rport);
@@ -168,18 +167,18 @@ return network.registerProtocol('openvpn', {
 				set('_key', cfg.key || '');
 				set('_tls_auth', cfg.tls_auth || '');
 				if (cfg.auth_user_pass)
-					set('username', uci.get('network', s.section, 'username') || '');
+					set('username', uci.get('network', sectionId, 'username') || '');
 				status.textContent = _('Imported: %s. Review the fields, then click "Save & Apply" at the bottom.').format(cfg.remote || _('no server')) +
 					(cfg.unknown.length ? ' ' + _('Ignored directives:') + ' ' + cfg.unknown.join(', ') : '');
 			};
-			node.appendChild(E('div', { 'class': 'cbi-value-field' }, [
+			return E('div', { 'class': 'cbi-value-field', 'style': 'flex:1 1 100%' }, [
 				E('div', {}, [ file ]),
 				area,
 				E('div', { 'style': 'margin-top:4px' }, [
 					E('button', { 'type': 'button', 'class': 'btn cbi-button-action', 'click': apply }, _('Parse profile'))
 				]),
 				status
-			]));
+			]);
 		};
 
 		// Connection. netifd does not imply --client, so keep it explicit.
