@@ -118,3 +118,9 @@ msgstr "通过隧道接管默认路由"
 
 msgid "When enabled, all traffic uses the tunnel. When disabled, only the pushed subnets use the tunnel and the WAN keeps the default route."
 msgstr "开启后全部流量走隧道；关闭后只有服务器推送的网段走隧道，默认路由仍由 WAN 提供。"
+
+msgid "Client mode"
+msgstr "客户端模式"
+
+msgid "Connect to a server and accept pushed settings."
+msgstr "以客户端方式连接服务器并接收服务端推送的设置。"

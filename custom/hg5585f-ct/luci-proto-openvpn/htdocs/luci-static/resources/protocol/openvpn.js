@@ -178,7 +178,12 @@ network.registerProtocol('openvpn', {
 			]));
 		};
 
-		// Connection.
+		// Connection. netifd does not imply --client, so keep it explicit.
+		var client = s.taboption('general', form.Flag, 'client', _('Client mode'), _('Connect to a server and accept pushed settings.'));
+		client.default = '1';
+		client.rmempty = false;
+		client.readonly = true;
+
 		var remote = s.taboption('general', form.Value, 'remote', _('Server'), _('Server address, optionally "address:port" when the server uses a custom port.'));
 		remote.datatype = 'or(host, hostport)';
 		remote.rmempty = false;
