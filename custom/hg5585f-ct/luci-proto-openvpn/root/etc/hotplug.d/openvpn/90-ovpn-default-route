@@ -3,27 +3,43 @@
 # route through the tunnel. When the interface has defaultroute != 1, remove
 # that route so only the pushed subnets use the tunnel and WAN keeps the
 # default route.
-[ "$ACTION" = "up" ] || exit 0
 [ -n "$INSTANCE" ] || exit 0
 . /lib/functions.sh
+
+restore_wan_default() {
+	# After a metric-0 tunnel default displaced the WAN default, netifd
+	# does not restore the WAN route by itself (and the tunnel cannot
+	# reconnect without it). Bring every interface owning a gateway back up.
+	if ! ip -4 route show default 2>/dev/null | grep -q .; then
+		for i in $(uci show network 2>/dev/null | sed -n 's/^network\.\([^.]*\)\.gateway=.*/\1/p'); do
+			ifup "$i" >/dev/null 2>&1
+		done
+	fi
+}
+
+case "$ACTION" in
+down)
+	restore_wan_default
+	exit 0
+	;;
+up)
+	;;
+*)
+	exit 0
+	;;
+esac
+
 [ "$(uci_get network "$INSTANCE" defaultroute)" = "1" ] && exit 0
-dev="$(ubus call network.interface.$INSTANCE status 2>/dev/null | jsonfilter -e '@.l3_device')"
-[ -n "$dev" ] || exit 0
+
 i=0
 while [ $i -lt 10 ]; do
-	if ip -4 route show default dev "$dev" 2>/dev/null | grep -q .; then
+	dev="$(ubus call "network.interface.$INSTANCE" status 2>/dev/null | jsonfilter -e '@.l3_device')"
+	if [ -n "$dev" ] && ip -4 route show default dev "$dev" 2>/dev/null | grep -q .; then
 		ip -4 route del default dev "$dev" 2>/dev/null
-		# When a metric-0 tunnel default had replaced the WAN default,
-		# netifd does not restore the WAN route by itself. Bring every
-		# interface that owns a gateway back up so a default route exists.
-		if ! ip -4 route show default 2>/dev/null | grep -q .; then
-			for i in $(uci show network 2>/dev/null | sed -n "s/^network\.\([^.]*\)\.gateway=.*/\1/p"); do
-				ifup "$i" >/dev/null 2>&1
-			done
-		fi
-		exit 0
+		break
 	fi
 	sleep 0.3
 	i=$((i + 1))
 done
+restore_wan_default
 exit 0
