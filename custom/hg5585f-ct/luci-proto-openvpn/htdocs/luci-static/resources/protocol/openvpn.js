@@ -25,7 +25,7 @@ function writeFile(path, content) {
 
 // Parse an .ovpn profile into the fields this form exposes.
 function parseProfile(text) {
-	var cfg = { remote: '', proto: 'udp', remote_cert_tls: 'server', data_ciphers: '', auth: 'SHA256',
+	var cfg = { remote: '', rport: '', proto: 'udp', remote_cert_tls: 'server', data_ciphers: '', auth: 'SHA256',
 		reneg_sec: '0', verb: '3', disable_dco: '0', auth_user_pass: false, unknown: [] };
 	var block = null, buf = [];
 	(text || '').replace(/\r/g, '').split('\n').forEach(function(line) {
@@ -44,8 +44,11 @@ function parseProfile(text) {
 			cfg.proto = (args[0] === 'tcp' || args[0] === 'tcp-client') ? 'tcp-client' : 'udp';
 			break;
 		case 'remote':
-			if (!cfg.remote)
-				cfg.remote = args[0] + (args[1] ? ':' + args[1] : '');
+			if (!cfg.remote) {
+				var m = /^(.+):(\d+)$/.exec(args[0]);
+				if (m) { cfg.remote = m[1]; cfg.rport = m[2]; }
+				else { cfg.remote = args[0]; cfg.rport = args[1] || ''; }
+			}
 			break;
 		case 'remote-cert-tls': cfg.remote_cert_tls = args[0] || 'server'; break;
 		case 'data-ciphers': cfg.data_ciphers = args[0]; break;
@@ -152,6 +155,7 @@ return network.registerProtocol('openvpn', {
 					}
 				};
 				set('remote', cfg.remote);
+				set('rport', cfg.rport);
 				set('ovpnproto', cfg.proto);
 				set('data_ciphers', cfg.data_ciphers);
 				set('auth', cfg.auth);
@@ -184,9 +188,15 @@ return network.registerProtocol('openvpn', {
 		client.rmempty = false;
 		client.readonly = true;
 
-		var remote = s.taboption('general', form.Value, 'remote', _('Server'), _('Server address, optionally "address:port" when the server uses a custom port.'));
-		remote.datatype = 'or(host, hostport)';
+		var remote = s.taboption('general', form.Value, 'remote', _('Server'), _('Server address or host name.'));
+		remote.datatype = 'host';
 		remote.rmempty = false;
+
+		var rport = s.taboption('general', form.Value, 'rport', _('Server port'), _('Default OpenVPN port is 1194.'));
+		rport.datatype = 'port';
+		rport.placeholder = '1194';
+		rport.optional = true;
+		rport.rmempty = true;
 
 		var proto = s.taboption('general', form.ListValue, 'ovpnproto', _('Protocol'));
 		proto.value('udp', 'UDP');

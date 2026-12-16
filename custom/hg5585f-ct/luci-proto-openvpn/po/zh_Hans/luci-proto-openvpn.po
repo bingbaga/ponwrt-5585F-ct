@@ -32,8 +32,8 @@ msgstr "解析配置"
 msgid "Server"
 msgstr "服务器"
 
-msgid "Server address, optionally \"address:port\" when the server uses a custom port."
-msgstr "服务器地址；端口不是默认值时写成\"地址:端口\"。"
+msgid "Server address or host name."
+msgstr "服务器地址或主机名。"
 
 msgid "Protocol"
 msgstr "协议"
@@ -124,3 +124,9 @@ msgstr "客户端模式"
 
 msgid "Connect to a server and accept pushed settings."
 msgstr "以客户端方式连接服务器并接收服务端推送的设置。"
+
+msgid "Server port"
+msgstr "服务器端口"
+
+msgid "Default OpenVPN port is 1194."
+msgstr "OpenVPN 默认端口是 1194。"
