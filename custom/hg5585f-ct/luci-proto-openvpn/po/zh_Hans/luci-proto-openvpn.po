@@ -130,3 +130,6 @@ msgstr "服务器端口"
 
 msgid "Default OpenVPN port is 1194."
 msgstr "OpenVPN 默认端口是 1194。"
+
+msgid "General Settings"
+msgstr "基本设置"

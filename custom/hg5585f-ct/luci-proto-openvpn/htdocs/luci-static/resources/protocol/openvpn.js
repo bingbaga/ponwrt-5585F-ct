@@ -128,8 +128,11 @@ return network.registerProtocol('openvpn', {
 	renderFormOptions: function(s) {
 		var map = s.map;
 
-		s.tab('general', _('Connection'));
-		s.tab('routes', _('Routing'));
+		// The interface page already declares the "general" tab.
+		if (!s.tabs['general'])
+			s.tab('general', _('General Settings'));
+		if (!s.tabs['routes'])
+			s.tab('routes', _('Routing'));
 
 		// Import: upload or paste an .ovpn profile.
 		var imp = s.taboption('general', form.DummyValue, '_import', _('Import .ovpn profile'));
