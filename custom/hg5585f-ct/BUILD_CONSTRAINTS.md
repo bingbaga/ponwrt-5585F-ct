@@ -145,6 +145,7 @@ git -C /workspace/repo reset --hard origin/master
 - 禁用包的 Kconfig 为 not set；
 - CONFIG_PACKAGE_kmod-nft-tproxy=y；
 - CONFIG_PACKAGE_wireguard-tools=y 和 CONFIG_PACKAGE_luci-proto-wireguard=y（WireGuard 接口依赖 wg 命令和 netifd 协议脚本；kmod-wireguard 已随基础配置编入）；
+- CONFIG_PACKAGE_xl2tpd=y（L2TP 客户端；LuCI 的 l2tp 协议界面随 luci-proto-ppp 已有，但依赖 xl2tpd 和 ppp-mod-pppol2tp）；
 - 构建工作副本中的 package/luci-app-airoha-npu/Makefile 指向 Enceka 仓库；
 - 最终固件中没有 tailscale、vantage、cpufreq、ttyd 安装包；
 - 最终只发布 HG5585F-CT 的固件文件。
