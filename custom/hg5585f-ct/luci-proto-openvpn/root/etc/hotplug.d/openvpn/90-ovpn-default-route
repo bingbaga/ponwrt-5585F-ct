@@ -58,22 +58,36 @@ done
 want_default=0
 [ "$(uci_get network "$INSTANCE" defaultroute)" = "1" ] && want_default=1
 
+# hotplug-call does not pass the openvpn up-script environment, so read the
+# pushed routes back from netifd (it stores them after processing the update)
+# and wait briefly until they show up.
+i=0
+while [ $i -lt 15 ]; do
+	[ -n "$(echo "$status" | jsonfilter -e '@.route[0].target')" ] && break
+	sleep 0.3
+	status="$(iface_status)"
+	i=$((i + 1))
+done
+
+tun_gw="$(echo "$status" | jsonfilter -e '@.route[0].nexthop')"
+[ -n "$tun_gw" ] && [ "$tun_gw" != "0.0.0.0" ] && ip -4 route replace "$tun_gw/32" dev "$dev" 2>/dev/null
+
 n=0
 while :; do
 	target="$(echo "$status" | jsonfilter -e "@.route[$n].target")"
 	[ -n "$target" ] || break
 	mask="$(echo "$status" | jsonfilter -e "@.route[$n].mask")"
 	gw="$(echo "$status" | jsonfilter -e "@.route[$n].nexthop")"
-	if [ "$target" = "0.0.0.0" ] && [ "$mask" = "0" ]; then
+	case $mask in
+		*.*) plen=$(mask2prefix "$mask") ;;
+		*) plen=$mask ;;
+	esac
+	if [ "$target" = "0.0.0.0" ] && [ "$plen" = "0" ]; then
 		[ "$want_default" = "1" ] || ip -4 route del default dev "$dev" 2>/dev/null
+	elif [ -n "$gw" ] && [ "$gw" != "0.0.0.0" ]; then
+		ip -4 route replace "$target/$plen" via "$gw" dev "$dev" 2>/dev/null
 	else
-		[ -n "$gw" ] && [ "$gw" != "0.0.0.0" ] && ip -4 route replace "$gw/32" dev "$dev" 2>/dev/null
-		plen=$(mask2prefix "$mask")
-		if [ -n "$gw" ] && [ "$gw" != "0.0.0.0" ]; then
-			ip -4 route replace "$target/$plen" via "$gw" dev "$dev" 2>/dev/null
-		else
-			ip -4 route replace "$target/$plen" dev "$dev" 2>/dev/null
-		fi
+		ip -4 route replace "$target/$plen" dev "$dev" 2>/dev/null
 	fi
 	n=$((n + 1))
 done
