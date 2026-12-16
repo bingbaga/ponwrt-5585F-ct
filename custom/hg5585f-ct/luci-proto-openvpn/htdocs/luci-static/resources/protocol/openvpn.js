@@ -236,9 +236,9 @@ return network.registerProtocol('openvpn', {
 		certField(s, 'key', _('Client key'), _('Optional: paste the <key> block for certificate authentication.'));
 		certField(s, 'tls_auth', _('TLS auth / crypt key'), _('Optional: paste the <tls-auth> or <tls-crypt> block.'));
 
-		// A combobox: the list offers the common AEAD ciphers, but profiles
-		// may legitimately use others (e.g. AES-256-CBC with an HMAC).
-		var ciphers = s.taboption('general', form.Combobox, 'data_ciphers', _('Data channel cipher'));
+		// A value field with suggestions: profiles may legitimately use
+		// ciphers outside the suggested AEAD list (e.g. AES-256-CBC with an HMAC).
+		var ciphers = s.taboption('general', form.Value, 'data_ciphers', _('Data channel cipher'));
 		CIPHERS.forEach(function(c) { ciphers.value(c, c); });
 		ciphers.default = 'AES-128-GCM';
 		ciphers.rmempty = false;
