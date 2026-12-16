@@ -86,7 +86,7 @@ function certField(s, kind, label, description) {
 	return o;
 }
 
-network.registerProtocol('openvpn', {
+return network.registerProtocol('openvpn', {
 	getI18n: function() {
 		return _('OpenVPN');
 	},
