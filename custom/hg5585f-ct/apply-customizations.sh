@@ -157,6 +157,9 @@ rm -rf package/feeds/luci/luci-proto-openvpn
 cp -a "$SCRIPT_DIR/luci-proto-openvpn" package/feeds/luci/luci-proto-openvpn
 grep -q 'Vendored replacement' package/feeds/luci/luci-proto-openvpn/Makefile || die "custom luci-proto-openvpn replacement failed"
 [ -x package/feeds/luci/luci-proto-openvpn/root/etc/hotplug.d/openvpn/90-ovpn-default-route ] || die "openvpn default-route hotplug hook missing"
+# Refresh the package metadata so defconfig sees the vendored package.
+mkdir -p tmp/info
+make -s -C package/feeds/luci/luci-proto-openvpn DUMP=1 TOPDIR="$BUILD_ROOT" > tmp/info/.packageinfo-feeds_luci_luci-proto-openvpn 2>/dev/null
 log "installed custom luci-proto-openvpn from $SCRIPT_DIR/luci-proto-openvpn"
 
 for path in \
@@ -551,7 +554,7 @@ assert_config 'CONFIG_PACKAGE_luci-proto-wireguard=y'
 assert_config 'CONFIG_PACKAGE_xl2tpd=y'
 assert_config 'CONFIG_PACKAGE_openvpn-openssl=y'
 assert_config 'CONFIG_PACKAGE_luci-proto-openvpn=y'
-assert_config 'CONFIG_PACKAGE_luci-i18n-proto-openvpn-zh-cn=y'
+assert_config 'CONFIG_PACKAGE_luci-i18n-openvpn-zh-cn=y'
 assert_config 'CONFIG_PACKAGE_luci-app-airoha-npu=y'
 assert_config 'CONFIG_PACKAGE_nano=y'
 assert_config 'CONFIG_PACKAGE_supervisord=y'
