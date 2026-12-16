@@ -301,6 +301,18 @@ msgstr "PPE 硬件流表"
 msgid "Index"
 msgstr "索引"
 
+msgid "PPE"
+msgstr "PPE"
+
+msgid "DRAM"
+msgstr "共享 DRAM"
+
+msgid "SRAM flow table of PPE%d"
+msgstr "PPE%d 的 SRAM 流表"
+
+msgid "Shared DRAM table (PPE0 and PPE1)"
+msgstr "PPE0 与 PPE1 共用的 DRAM 流表"
+
 #: htdocs/luci-static/resources/view/airoha_npu/status.js:468
 msgid "State"
 msgstr "状态"

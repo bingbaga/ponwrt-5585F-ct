@@ -1376,8 +1376,14 @@ get_ppe_entries() {
 		if (match($0, /bytes=[0-9]+/)) bytes = substr($0, RSTART+6, RLENGTH-6) + 0
 
 		type_str = (subtype != "") ? (type " " subtype) : type
-		row = sprintf("{\"index\":\"%s\",\"state\":\"%s\",\"type\":\"%s\",\"orig\":\"%s\",\"new_flow\":\"%s\",\"eth\":\"%s\",\"smac_id\":%d,\"pppoe_sid\":%d,\"packets\":%.0f,\"bytes\":%.0f}",
-			index_val, state, type_str, orig, new_flow, eth, smac_id, pppoe_sid, pkts, bytes)
+		# The debugfs index is the global hash: 0-0x1fff PPE0 SRAM,
+		# 0x2000-0x3fff PPE1 SRAM, >= 0x4000 the DRAM table shared by both PPEs.
+		idx = 0
+		for (c = 1; c <= length(index_val); c++)
+			idx = idx * 16 + index("0123456789abcdef", tolower(substr(index_val, c, 1))) - 1
+		ppe = (idx < 8192) ? 0 : (idx < 16384) ? 1 : -1
+		row = sprintf("{\"index\":\"%s\",\"ppe\":%d,\"state\":\"%s\",\"type\":\"%s\",\"orig\":\"%s\",\"new_flow\":\"%s\",\"eth\":\"%s\",\"smac_id\":%d,\"pppoe_sid\":%d,\"packets\":%.0f,\"bytes\":%.0f}",
+			index_val, ppe, state, type_str, orig, new_flow, eth, smac_id, pppoe_sid, pkts, bytes)
 		if (state == "BND") {
 			bnd[++bnd_n] = row
 		} else {

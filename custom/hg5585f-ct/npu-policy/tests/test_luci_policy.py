@@ -187,9 +187,9 @@ class LuCiPolicyContractTest(unittest.TestCase):
         # The plugin is our own copy under custom/, no download or release arithmetic.
         makefile = (OVERLAY / "Makefile").read_text()
         self.assertIn("PKG_VERSION:=1.5.6", makefile)
-        self.assertIn("PKG_RELEASE:=9", makefile)
+        self.assertIn("PKG_RELEASE:=10", makefile)
         self.assertIn("grep -qx 'PKG_VERSION:=1.5.6'", script)
-        self.assertIn("grep -qx 'PKG_RELEASE:=9'", script)
+        self.assertIn("grep -qx 'PKG_RELEASE:=10'", script)
         self.assertNotIn("git clone --no-checkout", script)
         self.assertIn('"luci.npu_policy"', script)
         self.assertNotIn("NPU_POLICY_PATCH_SRC", script)

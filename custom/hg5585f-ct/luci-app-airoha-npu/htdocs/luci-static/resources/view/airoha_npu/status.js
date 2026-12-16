@@ -266,6 +266,16 @@ function buildNeighMap(raw) {
 	return out;
 }
 
+function ppeLabel(e) {
+	if (e.ppe === 0 || e.ppe === 1) return 'PPE' + e.ppe;
+	return _('DRAM');
+}
+
+function ppeTitle(e) {
+	if (e.ppe === 0 || e.ppe === 1) return _('SRAM flow table of PPE%d').format(e.ppe);
+	return _('Shared DRAM table (PPE0 and PPE1)');
+}
+
 function extractEndpointIPs(flowStr) {
 	var out = [];
 	if (!flowStr) return out;
@@ -1796,6 +1806,7 @@ function renderBottomSection() {
 	}
 
 	// 2. PPE Raw Flow Details (sorted by live rate desc, then BND first)
+	// ppe: 0/1 = SRAM of that PPE, -1 = DRAM table shared by both PPEs
 	var smacMap = M.smacMap || {}, neighMap = M.neighMap || {}, flowRates = _st.latest.flowRates || {}, flowClientTags = _st.latest.flowClientTags || {};
 	var fFlows = entries.filter(function(e) {
 		if (_st.boundOnly && e.state !== 'BND') return false;
@@ -1806,7 +1817,7 @@ function renderBottomSection() {
 		var key = e.index + '|' + (e.orig || '');
 		var ethObj = formatPpeEth(e, smacMap, neighMap);
 		var origFmt = formatPpeFlow(e.orig), newFmt = formatPpeFlow(e.new_flow);
-		return [e.index, e.state, e.type, e.orig, origFmt, e.new_flow, newFmt, e.eth, ethObj.text, flowClientTags[key] || ''].join(' ').toLowerCase().indexOf(q) !== -1;
+		return [e.index, ppeLabel(e), e.state, e.type, e.orig, origFmt, e.new_flow, newFmt, e.eth, ethObj.text, flowClientTags[key] || ''].join(' ').toLowerCase().indexOf(q) !== -1;
 	}).sort(function(a, b) {
 		var ra = flowRates[a.index + '|' + (a.orig || '')] || 0;
 		var rb = flowRates[b.index + '|' + (b.orig || '')] || 0;
@@ -1833,7 +1844,7 @@ function renderBottomSection() {
 	if (fTbody && fMob) {
 		clearNode(fTbody); clearNode(fMob);
 		if (!fFlows.length) {
-			fTbody.appendChild(E('tr', {}, [E('td', { 'colspan': '7', 'class': 'anpu-muted', 'style': 'text-align:center!important;padding:16px!important' }, _('No matching PPE entries'))]));
+			fTbody.appendChild(E('tr', {}, [E('td', { 'colspan': '8', 'class': 'anpu-muted', 'style': 'text-align:center!important;padding:16px!important' }, _('No matching PPE entries'))]));
 			fMob.appendChild(E('div', { 'class': 'anpu-mob-card anpu-muted', 'style': 'text-align:center' }, _('No matching PPE entries')));
 		} else {
 			fFlows.slice(0, 150).forEach(function(e) {
@@ -1849,6 +1860,7 @@ function renderBottomSection() {
 				}
 				fTbody.appendChild(E('tr', {}, [
 					E('td', { 'class': 'anpu-mono anpu-nowrap' }, e.index),
+					E('td', { 'class': 'anpu-mono anpu-nowrap', 'title': ppeTitle(e) }, ppeLabel(e)),
 					E('td', { 'class': 'anpu-nowrap' }, E('span', { 'class': 'anpu-badge ' + (bnd ? 'anpu-badge-ok' : 'anpu-badge-off') }, e.state)),
 					E('td', { 'class': 'anpu-nowrap' }, e.type),
 					E('td', { 'class': 'anpu-mono anpu-break', 'title': e.orig || '' }, formatPpeFlow(e.orig)),
@@ -1866,7 +1878,8 @@ function renderBottomSection() {
 					E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;gap:6px' }, [
 						E('div', { 'style': 'display:flex;align-items:center;gap:6px' }, [
 							E('span', { 'class': 'anpu-badge ' + (bnd ? 'anpu-badge-ok' : 'anpu-badge-off') }, e.state),
-							E('strong', {}, e.type + ' #' + e.index)
+							E('strong', {}, e.type + ' #' + e.index),
+							E('span', { 'class': 'anpu-badge anpu-badge-npu', 'title': ppeTitle(e) }, ppeLabel(e))
 						]),
 						E('span', { 'class': 'anpu-mono', 'style': 'font-weight:700' }, rate > 0.005 ? fmtRate(rate) : traffic)
 					]),
@@ -2555,6 +2568,7 @@ return view.extend({
 						E('table', { 'class': 'table anpu-tbl' }, [
 							E('thead', {}, [E('tr', {}, [
 								E('th', {}, _('Index')),
+								E('th', {}, _('PPE')),
 								E('th', {}, _('State')),
 								E('th', {}, _('Type')),
 								E('th', {}, _('Original Flow')),
