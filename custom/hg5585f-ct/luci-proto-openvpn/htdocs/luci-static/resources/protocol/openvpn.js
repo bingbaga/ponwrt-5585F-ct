@@ -54,11 +54,12 @@ function parseProfile(text) {
 		case 'cipher': cfg.cipher = args[0]; break;
 		case 'auth': cfg.auth = args[0]; break;
 		case 'reneg-sec': cfg.reneg_sec = args[0]; break;
+		case 'redirect-gateway': cfg.defaultroute = '1'; break;
 		case 'verb': cfg.verb = args[0]; break;
 		case 'disable-dco': cfg.disable_dco = '1'; break;
 		case 'auth-user-pass': cfg.auth_user_pass = true; break;
-		case 'client': case 'dev': case 'dev-type': case 'resolv-retry': case 'nobind':
-		case 'persist-key': case 'persist-tun': case 'pull':
+		case 'client': case 'tls-client': case 'dev': case 'dev-type': case 'resolv-retry': case 'nobind':
+		case 'persist-key': case 'persist-tun': case 'pull': case 'script-security': case 'float':
 			break;
 		default:
 			cfg.unknown.push(t);
@@ -151,8 +152,15 @@ return network.registerProtocol('openvpn', {
 				var cfg = parseProfile(area.value);
 				var set = function(name, value) {
 					s.children.forEach(function(opt) {
-						if (opt.option === name && opt.getUIElement)
-							opt.getUIElement(sectionId).then(function(w) { w.setValue(value); });
+						if (opt.option !== name || !opt.getUIElement)
+							return;
+						// getUIElement() resolves a promise until the widget is rendered,
+						// and returns the widget itself afterwards.
+						var el = opt.getUIElement(sectionId);
+						if (el && typeof el.then === 'function')
+							el.then(function(w) { w.setValue(value); });
+						else if (el)
+							el.setValue(value);
 					});
 				};
 				set('remote', cfg.remote);
@@ -164,6 +172,8 @@ return network.registerProtocol('openvpn', {
 				set('reneg_sec', cfg.reneg_sec);
 				set('verb', cfg.verb);
 				set('disable_dco', cfg.disable_dco);
+				if (cfg.defaultroute)
+					set('defaultroute', '1');
 				set('_ca', cfg.ca || '');
 				set('_cert', cfg.cert || '');
 				set('_key', cfg.key || '');
@@ -226,7 +236,9 @@ return network.registerProtocol('openvpn', {
 		certField(s, 'key', _('Client key'), _('Optional: paste the <key> block for certificate authentication.'));
 		certField(s, 'tls_auth', _('TLS auth / crypt key'), _('Optional: paste the <tls-auth> or <tls-crypt> block.'));
 
-		var ciphers = s.taboption('general', form.ListValue, 'data_ciphers', _('Data channel cipher'));
+		// A combobox: the list offers the common AEAD ciphers, but profiles
+		// may legitimately use others (e.g. AES-256-CBC with an HMAC).
+		var ciphers = s.taboption('general', form.Combobox, 'data_ciphers', _('Data channel cipher'));
 		CIPHERS.forEach(function(c) { ciphers.value(c, c); });
 		ciphers.default = 'AES-128-GCM';
 		ciphers.rmempty = false;
