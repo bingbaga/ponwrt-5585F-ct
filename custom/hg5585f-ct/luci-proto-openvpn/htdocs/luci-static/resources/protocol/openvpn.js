@@ -195,6 +195,16 @@ return network.registerProtocol('openvpn', {
 		remote.rmempty = false;
 
 		var rport = s.taboption('general', form.Value, 'rport', _('Server port'), _('Default OpenVPN port is 1194.'));
+
+		var dev = s.taboption('general', form.Value, 'dev', _('TUN device name'), _('Fixed interface name, e.g. "ovpn-szt", so firewall zones and scripts can reference it. Leave empty for an automatic tun0, tun1...'));
+		dev.optional = true;
+		dev.rmempty = true;
+		dev.placeholder = 'ovpn-szt';
+		dev.validate = function(sid, value) {
+			if (!value)
+				return true;
+			return /^[a-zA-Z0-9_-]{1,15}$/.test(value) ? true : _('Use 1 to 15 letters, digits, "-" or "_".');
+		};
 		rport.datatype = 'port';
 		rport.placeholder = '1194';
 		rport.optional = true;

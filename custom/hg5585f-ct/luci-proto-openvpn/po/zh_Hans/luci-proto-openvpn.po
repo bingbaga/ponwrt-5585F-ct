@@ -133,3 +133,12 @@ msgstr "OpenVPN 默认端口是 1194。"
 
 msgid "General Settings"
 msgstr "基本设置"
+
+msgid "TUN device name"
+msgstr "TUN 设备名"
+
+msgid "Fixed interface name, e.g. \"ovpn-szt\", so firewall zones and scripts can reference it. Leave empty for an automatic tun0, tun1..."
+msgstr "固定的网卡名称，例如 ovpn-szt，便于防火墙区域和脚本引用。留空则由系统自动分配 tun0、tun1 等。"
+
+msgid "Use 1 to 15 letters, digits, \"-\" or \"_\"."
+msgstr "只能使用 1 到 15 个字母、数字、横线或下划线。"
