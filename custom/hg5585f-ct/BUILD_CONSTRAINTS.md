@@ -153,6 +153,23 @@ git -C /workspace/repo reset --hard origin/master
 
 最终成品固件与日志可以通过 SSH 从 CCS 下载到 local output 目录；源码、配置、脚本、构建中间产物和缓存不得通过 SSH 传输。
 
-## 8. 失败处理
+## 8. CCS 构建工作区纪律
+
+CCS 上的构建工作区（容器 \`ponwrt-5585f-ct-builder\` 内的 \`/workspace/repo\`）只能以 git 为准，禁止在 CCS 上直接编辑文件后再编译、出包或刷机。
+
+- 每次构建前必须先把工作区对齐到远端分支，丢弃所有本地修改：
+
+  \`\`\`
+  cd /workspace/repo
+  git fetch origin exp/master1214
+  git reset --hard origin/exp/master1214
+  \`\`\`
+
+  然后再运行 \`custom/hg5585f-ct/apply-customizations.sh\`、\`make defconfig\` 和 \`make\`。后置脚本生成的文件属于构建产物，不在 git 里，由脚本每次重新生成。
+- 需要在 CCS 上做临时试验时可以修改，但试验结束后必须再次执行上面的 \`git reset --hard\`；有效的修改必须先提交并推送到 \`exp/master1214\`，再重新执行完整的构建流程。
+- 构建日志、镜像和哈希以 git 提交号为准；任何本地修改状态下编出的镜像都不得刷机。
+- 新增或修改内核补丁后，重编内核的同时必须清理并重编 \`package/kernel/linux\`、\`package/kernel/mt76\`、\`package/kernel/mac80211\`、\`package/kernel/gpio-button-hotplug\`，并在刷机后检查 module compat 错误和各模块的 vermagic 一致。
+
+## 9. 失败处理
 
 Git 状态不一致、目标仓库不可访问、CCS 镜像缺失、构建失败、关键验证失败或产物缺失时必须停止，不得通过修改上游源码绕过问题。日志和 CCS 工作区必须保留以便诊断。
