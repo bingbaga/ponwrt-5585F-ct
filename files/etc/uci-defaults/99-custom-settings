@@ -150,13 +150,19 @@ if [ -f /etc/config/tailscale ]; then
     uci -q commit tailscale
 fi
 
+# 3.1 默认停用空转的 ttyd 开机自启（保留软件包与 LuCI 入口，按需启用即可，节省 ~4MiB 常驻内存）
+if [ -x /etc/init.d/ttyd ]; then
+    /etc/init.d/ttyd disable 2>/dev/null || true
+    /etc/init.d/ttyd stop 2>/dev/null || true
+fi
+
 # 4. 代理与网络配置目录预置、赋予统一调优与门控脚本权限并清理旧冲突脚本残留
 mkdir -p /etc/honk
 rm -f /etc/hotplug.d/iface/90-ipv6-fix /etc/hotplug.d/net/99-wifi-affinity /usr/sbin/pin-wifi-cpus.sh /etc/hotplug.d/net/98-pppoe-rps /etc/hotplug.d/net/99-multicast /etc/sysctl.d/98-bt-conntrack.conf /etc/sysctl.d/99-bt-ppe-tuning.conf /etc/sysctl.d/99-custom-net-optimization.conf /etc/sysctl.d/99-memory-optimized.conf /etc/sysctl.d/30-network-buffers.conf /etc/sysctl.d/20-airoha-memory.conf /etc/init.d/mt7916_affinity /etc/rc.d/S99mt7916_affinity 2>/dev/null || true
 if [ -f /etc/crontabs/root ] && grep -q "npu-p7-watchdog.sh" /etc/crontabs/root 2>/dev/null; then
     sed -i '/npu-p7-watchdog\.sh/d' /etc/crontabs/root 2>/dev/null || true
 fi
-chmod +x /usr/libexec/mt7916-cpu-affinity.sh /etc/hotplug.d/net/99-mt7916-cpu-affinity /etc/hotplug.d/net/50-fw4-bridge-reload /usr/libexec/ponwrt-net-tuning.sh /usr/libexec/honk-ppe-gate.sh /etc/hotplug.d/net/98-ponwrt-net /etc/hotplug.d/iface/98-ponwrt-tuning 2>/dev/null || true
+chmod +x /usr/libexec/mt7916-cpu-affinity.sh /etc/hotplug.d/net/99-mt7916-cpu-affinity /etc/hotplug.d/net/50-fw4-bridge-reload /etc/hotplug.d/net/55-fw4-pppoe-reload /etc/hotplug.d/iface/55-fw4-offload-check /usr/libexec/fw4-offload-check.sh /usr/libexec/ponwrt-net-tuning.sh /usr/libexec/honk-ppe-gate.sh /etc/hotplug.d/net/98-ponwrt-net /etc/hotplug.d/iface/98-ponwrt-tuning 2>/dev/null || true
 chmod +x /etc/hotplug.d/iface/95-iptv-m3u-ip 2>/dev/null || true
 
 LAN_IP=$(uci -q get network.lan.ipaddr | cut -d/ -f1)
