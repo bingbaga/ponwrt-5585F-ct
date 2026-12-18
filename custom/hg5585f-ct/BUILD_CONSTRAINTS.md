@@ -100,6 +100,8 @@ git reset --hard origin/master
 
 15. 当 CCS 无法访问 git.routeros.cc 时，允许在 local checkout 中从私有仓库拉取 supervisor-go 源码，并把它作为构建工作副本的外部包导入 CCS；该例外仅限 supervisor-go 这一个包，仍禁止 SSH/SFTP 上传通用源码，凭据不得写入仓库、日志或产物。执行前必须先提交并推送本目录变更。
 
+16. 必须编译 UPnP IGD 服务端 `miniupnpd-nftables` 与管理页面 `luci-app-upnp`。防火墙是 nftables/fw4，只能使用 nftables 变体，`miniupnpd-iptables` 必须保持未选中。构建前必须验证 `CONFIG_PACKAGE_miniupnpd-nftables=y` 与 `CONFIG_PACKAGE_luci-app-upnp=y`，最终 manifest 中必须同时存在 `miniupnpd-nftables`、`luci-app-upnp`，且不存在 `miniupnpd-iptables`。`files/etc/uci-defaults/99-custom-settings` 在首次启动时把 `upnpd.config.enabled` 设为 1，并把 `ext_allow_private_ipv4` 设为 1，因为本机型的 WAN 通常是私网地址，miniupnpd 默认拒绝为私网 WAN 建立端口转发。
+
 ## 5. 定制内容
 
 - 将原版 package/luci-app-airoha-npu 替换为 https://github.com/Enceka/luci-app-airoha-npu 的 main 分支。当前固定 commit 为 `6bfd3877bae156ce6376cedf307259eccd1693b2`。替换发生在构建工作副本，并固定记录 commit。
@@ -148,6 +150,7 @@ git -C /workspace/repo reset --hard origin/master
 - CONFIG_PACKAGE_xl2tpd=y（L2TP 客户端；LuCI 的 l2tp 协议界面随 luci-proto-ppp 已有，但依赖 xl2tpd 和 ppp-mod-pppol2tp）；
 - CONFIG_PACKAGE_openvpn-openssl=y 和 CONFIG_PACKAGE_luci-proto-openvpn=y（OpenVPN 客户端，OpenSSL 加密后端，libopenssl 已在基础配置中；LuCI 的 openvpn 接口协议由 luci-proto-openvpn 提供）；luci-proto-openvpn 使用 custom/hg5585f-ct/luci-proto-openvpn 下的自研精简版替换上游包：只保留连接和路由两组字段，支持导入 .ovpn、直接粘贴证书和填写用户名密码，可选择是否接收服务端推送路由、是否由隧道接管默认路由（不接管时通过 /etc/hotplug.d/openvpn/90-ovpn-default-route 删除 netifd 因 route-gateway 加入的隧道默认路由）；
 - 构建工作副本中的 package/luci-app-airoha-npu/Makefile 指向 Enceka 仓库；
+- 最终 manifest 中包含 miniupnpd-nftables 和 luci-app-upnp，不包含 miniupnpd-iptables；
 - 最终固件中没有 tailscale、vantage、cpufreq、ttyd 安装包；
 - 最终只发布 HG5585F-CT 的固件文件。
 

@@ -230,6 +230,16 @@ UCIEOF
 uci -q delete firewall.honk_ppe_gate 2>/dev/null || true
 uci -q commit firewall
 
+# UPnP IGD ships enabled; the WAN of this model is normally a private address,
+# which miniupnpd refuses to forward for unless explicitly allowed.
+if [ -f /etc/config/upnpd ]; then
+    uci -q batch <<'UCIEOF'
+set upnpd.config.enabled='1'
+set upnpd.config.ext_allow_private_ipv4='1'
+commit upnpd
+UCIEOF
+fi
+
 if [ -z "$(uci -q get firewall.upnp_ssdp_notrack)" ]; then
     uci -q batch <<'UCIEOF'
 set firewall.upnp_ssdp_notrack=rule
@@ -563,6 +573,9 @@ assert_config 'CONFIG_PACKAGE_luci-i18n-openvpn-zh-cn=y'
 assert_config 'CONFIG_PACKAGE_luci-app-airoha-npu=y'
 assert_config 'CONFIG_PACKAGE_nano=y'
 assert_config 'CONFIG_PACKAGE_supervisord=y'
+assert_config 'CONFIG_PACKAGE_miniupnpd-nftables=y'
+assert_config 'CONFIG_PACKAGE_luci-app-upnp=y'
+assert_disabled 'miniupnpd-iptables'
 assert_config 'CONFIG_PACKAGE_kmod-vxlan=y'
 assert_config 'CONFIG_PACKAGE_kmod-gre=y'
 assert_config 'CONFIG_PACKAGE_kmod-ipip=y'
