@@ -2258,12 +2258,12 @@ static int qdma_rl_wait(uint32_t qdma_base)
 	return 0;
 }
 
-static int qdma_rl_read(uint32_t qdma_base, uint32_t meter_id, uint32_t param,
+static int qdma_rl_read(uint32_t qdma_base, uint32_t meter_id, uint32_t ptype,
 			uint32_t *lo, uint32_t *hi)
 {
-	uint32_t cmd = ((meter_id & 0x7fU) << 16) | ((param & 0x3U) << 12);
-	wr32(qdma_base + QDMA_INGRESS_TRTCM_PAR, cmd);
+	uint32_t cmd = ((ptype & 3U) << 28) | ((meter_id & 0xffU) << 16);
 	mem_fence();
+	wr32(qdma_base + QDMA_INGRESS_TRTCM_PAR, cmd);
 	if (!qdma_rl_wait(qdma_base))
 		return 0;
 	if (lo)
@@ -2274,23 +2274,27 @@ static int qdma_rl_read(uint32_t qdma_base, uint32_t meter_id, uint32_t param,
 }
 
 static int qdma_rl_write_verify(uint32_t qdma_base, uint32_t meter_id,
-				uint32_t param, uint32_t lo, uint32_t hi,
+				uint32_t ptype, uint32_t lo, uint32_t hi,
 				int verify)
 {
-	uint32_t cmd = 0x80000000U | ((meter_id & 0x7fU) << 16) | ((param & 0x3U) << 12);
-	wr32(qdma_base + QDMA_INGRESS_TRTCM_LO, lo);
-	wr32(qdma_base + QDMA_INGRESS_TRTCM_HI, hi);
-	mem_fence();
-	wr32(qdma_base + QDMA_INGRESS_TRTCM_PAR, cmd);
-	mem_fence();
-	if (!qdma_rl_wait(qdma_base))
-		return 0;
-	if (!verify)
-		return 1;
-	uint32_t rlo = 0U, rhi = 0U;
-	if (!qdma_rl_read(qdma_base, meter_id, param, &rlo, &rhi))
-		return 0;
-	return rlo == lo && rhi == hi;
+	uint32_t cmd = 0x80000000U | ((ptype & 3U) << 28) | ((meter_id & 0xffU) << 16);
+	uint32_t tries = verify ? 2U : 1U;
+
+	for (uint32_t t = 0; t < tries; t++) {
+		mem_fence();
+		wr32(qdma_base + QDMA_INGRESS_TRTCM_LO, lo);
+		wr32(qdma_base + QDMA_INGRESS_TRTCM_HI, hi);
+		mem_fence();
+		wr32(qdma_base + QDMA_INGRESS_TRTCM_PAR, cmd);
+		if (!qdma_rl_wait(qdma_base))
+			continue;
+		if (!verify)
+			return 1;
+		uint32_t rlo = 0U, rhi = 0U;
+		if (qdma_rl_read(qdma_base, meter_id, ptype, &rlo, &rhi) && rlo == lo)
+			return 1;
+	}
+	return 0;
 }
 
 static int sqm_prog_meter(uint32_t qdma_base, uint32_t meter_id,
@@ -2555,6 +2559,12 @@ static uint32_t run_core4(uint32_t arg, volatile struct airoha_npu_aux_slot *slo
 	zero_mem32((volatile uint32_t *)sets,
 		   (NPU_AUDIT_MAX_CLIENTS * sizeof(struct npu_audit_client_set)) / 4U);
 	zero_mem32((volatile uint32_t *)sqm_stats, sizeof(*sqm_stats) / 4U);
+	/* Clear uninitialized DRAM garbage in sqm_cfg body on fresh boot. */
+	if (sqm_cfg_shm->gen > 0x10000000U || (sqm_cfg_shm->gen & 1U)) {
+		zero_mem32((volatile uint32_t *)&sqm_cfg_shm->gen,
+			   (sizeof(*sqm_cfg_shm) - sizeof(sqm_cfg_shm->meter_lock)) / 4U);
+		sqm_cfg_shm->policy_qos_mode = NPU_SQM_POLICY_SHAPE_NO_CHAN;
+	}
 	zero_mem32((volatile uint32_t *)sqm_pol,
 		   (NPU_SQM_FLOW_POL_CAP * sizeof(struct npu_sqm_flow_pol)) / 4U);
 	zero_mem32((volatile uint32_t *)sqm_foe_mark, NPU_AUDIT_FOE_MAX / 4U);
