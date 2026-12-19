@@ -54,5 +54,13 @@
 			"type": "view",
 			"path": "airoha_npu/policy_routes"
 		}
+	},
+	"admin/network/npu_policy/qos": {
+		"title": "NPU QoS",
+		"order": 40,
+		"action": {
+			"type": "view",
+			"path": "airoha_npu/qos"
+		}
 	}
 }
