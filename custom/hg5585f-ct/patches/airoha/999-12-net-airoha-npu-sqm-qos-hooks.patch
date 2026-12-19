@@ -13,13 +13,12 @@ a failed reset can be retried.
 
 Also add sqm_sram_sync to gate airoha_ppe_sram_npu_lock() so Core 4 FOE
 word[10] rewrites remain serialized with ARM64 999-02 policy route bind and
-sweep even when audit_dpi_mode == 0.
-
-Add single-queue indirect WRR weight update helper (from 999-30).
+sweep even when audit_dpi_mode == 0, and add single-queue indirect WRR
+weight update helper.
 
 --- a/drivers/net/ethernet/airoha/airoha_eth.h
 +++ b/drivers/net/ethernet/airoha/airoha_eth.h
-@@ -137,6 +137,7 @@ enum airoha_ppe_audit_dpi_mode {
+@@ -153,6 +153,7 @@ enum airoha_ppe_audit_dpi_mode {
  };
  
  #define AIROHA_NPU_AUDIT_SRAM_LOCK_OFFSET	0x520040
@@ -27,7 +26,7 @@ Add single-queue indirect WRR weight update helper (from 999-30).
  
  enum airoha_gdm_index {
  	AIROHA_GDM1_IDX = 1,
-@@ -807,6 +808,21 @@ struct airoha_ppe {
+@@ -914,6 +915,21 @@ struct airoha_ppe {
  	u32 audit_saved_cdm2_qsel6;
  	bool audit_qsel_saved;
  	bool audit_sram_sync;
@@ -46,10 +45,10 @@ Add single-queue indirect WRR weight update helper (from 999-30).
 +	u32 sqm_saved_cngst_cfg[AIROHA_MAX_NUM_QDMA];
 +	bool sqm_cntr_armed[AIROHA_MAX_NUM_QDMA];
 +	u8 sqm_cntr_chan[AIROHA_MAX_NUM_QDMA];
- };
- 
- struct airoha_eth_soc_data {
-@@ -941,6 +957,11 @@ void airoha_ppe_foe_entry_get_stats(struct airoha_ppe *ppe, u32 hash,
+ 	u32 audit_dpi_punt_limit;
+ 	atomic_t audit_dpi_punts;
+ 	atomic_t audit_dpi_sw_clears;
+@@ -1083,6 +1099,11 @@ void airoha_ppe_foe_entry_get_stats(struct airoha_ppe *ppe, u32 hash,
  				    struct airoha_foe_stats64 *stats);
  int airoha_ppe_set_audit_dpi_mode(struct airoha_ppe *ppe, u32 mode);
  
@@ -63,7 +62,7 @@ Add single-queue indirect WRR weight update helper (from 999-30).
  #else
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
-@@ -82,7 +82,8 @@ airoha_ppe_sram_npu_lock(struct airoha_ppe *ppe)
+@@ -52,12 +52,15 @@ airoha_ppe_sram_npu_lock(struct airoha_ppe *ppe)
  	struct airoha_npu *npu;
  	int i;
  
@@ -73,10 +72,18 @@ Add single-queue indirect WRR weight update helper (from 999-30).
  	    !READ_ONCE(ppe->eth->qdma[0].npu_rx16_owned))
  		return NULL;
  
-@@ -162,6 +163,21 @@ static bool airoha_ppe_should_mark_dpi(struct airoha_ppe *ppe,
+ 	rcu_read_lock();
+ 	npu = rcu_dereference(ppe->eth->npu);
++	if (!npu)
++		npu = rcu_dereference(ppe->audit_npu);
+ 	if (!npu || !npu->binary_base || !npu->aux_mask ||
+ 	    npu->binary_size < AIROHA_NPU_AUDIT_SRAM_LOCK_OFFSET +
+ 			       sizeof(*lock)) {
+@@ -135,6 +138,18 @@ static bool airoha_ppe_should_mark_dpi(struct airoha_ppe *ppe,
  	return false;
  }
  
++/* Caller must hold flow_offload_mutex. */
 +int airoha_ppe_set_sqm_sram_sync(struct airoha_ppe *ppe, bool en)
 +{
 +	if (!ppe)
@@ -88,9 +95,12 @@ Add single-queue indirect WRR weight update helper (from 999-30).
 +	return 0;
 +}
 +
+ static const struct rhashtable_params airoha_flow_table_params = {
+ 	.head_offset = offsetof(struct airoha_flow_table_entry, node),
+ 	.key_offset = offsetof(struct airoha_flow_table_entry, cookie),
 --- a/drivers/net/ethernet/airoha/airoha_eth.c
 +++ b/drivers/net/ethernet/airoha/airoha_eth.c
-@@ -13,6 +13,7 @@
+@@ -11,6 +11,7 @@
  #include <linux/of_reserved_mem.h>
  #include <linux/pcs/pcs.h>
  #include <linux/platform_device.h>
@@ -98,8 +108,8 @@ Add single-queue indirect WRR weight update helper (from 999-30).
  #include <linux/slab.h>
  #include <linux/tcp.h>
  #include <linux/u64_stats_sync.h>
-@@ -3628,15 +3629,63 @@ static int airoha_dev_tc_setup_qdisc_mqprio(struct net_device *dev,
- 	return 0;
+@@ -3815,15 +3816,69 @@ static int airoha_dev_tc_setup_qdisc_mqprio(struct net_device *dev,
+ 	return phylink_ethtool_ksettings_set(dev->phylink, cmd);
  }
  
 -static int airoha_qdma_set_chan_tx_sched(struct net_device *netdev,
@@ -174,7 +184,7 @@ Add single-queue indirect WRR weight update helper (from 999-30).
  	for (i = 0; i < AIROHA_NUM_QOS_QUEUES; i++)
  		airoha_qdma_clear(qdma, REG_QUEUE_CLOSE_CFG(channel),
  				  TXQ_DISABLE_CHAN_QUEUE_MASK(channel, i));
-@@ -3665,6 +3714,16 @@ static int airoha_qdma_set_chan_tx_sched(struct net_device *netdev,
+@@ -3849,4 +3898,14 @@ static int airoha_qdma_set_chan_tx_sched(struct net_device *netdev,
  	return 0;
  }
  
@@ -189,9 +199,7 @@ Add single-queue indirect WRR weight update helper (from 999-30).
 +}
 +
  static int airoha_qdma_set_tx_prio_sched(struct net_device *dev, int channel)
- {
- 	static const u16 w[AIROHA_NUM_QOS_QUEUES] = {};
-@@ -4004,15 +4063,12 @@ static int airoha_qdma_set_trtcm_token_bucket(struct airoha_qdma *qdma,
+@@ -4196,15 +4255,12 @@ static int airoha_qdma_set_trtcm_token_bucket(struct airoha_qdma *qdma,
  					   mode, val);
  }
  
@@ -210,7 +218,7 @@ Add single-queue indirect WRR weight update helper (from 999-30).
  	for (i = 0; i <= TRTCM_PEAK_MODE; i++) {
  		err = airoha_qdma_set_trtcm_config(qdma, channel,
  						   REG_EGRESS_TRTCM_CFG, i,
-@@ -4029,6 +4085,16 @@ static int airoha_qdma_set_tx_rate_limit(struct net_device *netdev,
+@@ -4221,4 +4277,14 @@ static int airoha_qdma_set_tx_rate_limit(struct net_device *netdev,
  	return 0;
  }
  
@@ -225,9 +233,7 @@ Add single-queue indirect WRR weight update helper (from 999-30).
 +}
 +
  static int airoha_tc_htb_modify_queue(struct net_device *dev,
- 				      struct tc_htb_qopt_offload *opt)
- {
-@@ -4096,30 +4162,438 @@ error:
+@@ -4286,30 +4352,458 @@ static int airoha_qdma_set_rx_meter(struct airoha_gdm_dev *dev,
  	return err;
  }
  
@@ -694,7 +700,7 @@ Add single-queue indirect WRR weight update helper (from 999-30).
  static int airoha_tc_matchall_act_validate(struct tc_cls_matchall_offload *f)
 --- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
-@@ -286,6 +286,49 @@ static const struct file_operations airoha_ppe_debugfs_audit_dpi_fops = {
+@@ -344,6 +344,49 @@ static const struct file_operations airoha_ppe_debugfs_audit_dpi_fops = {
  	.write = airoha_ppe_debugfs_audit_dpi_write,
  };
  
@@ -744,10 +750,10 @@ Add single-queue indirect WRR weight update helper (from 999-30).
  int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
  {
  	ppe->debugfs_dir = debugfs_create_dir("ppe", NULL);
-@@ -295,6 +338,8 @@ int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
- 			    &airoha_ppe_debugfs_bind_rate_fops);
- 	debugfs_create_file("audit_dpi_mode", 0644, ppe->debugfs_dir, ppe,
+@@ -601,6 +644,8 @@ int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
  			    &airoha_ppe_debugfs_audit_dpi_fops);
+ 	debugfs_create_file("audit_dpi_punt_limit", 0644, ppe->debugfs_dir, ppe,
+ 			    &airoha_ppe_debugfs_audit_dpi_punt_limit_fops);
 +	debugfs_create_file("sqm_qos", 0644, ppe->debugfs_dir, ppe,
 +			    &airoha_ppe_debugfs_sqm_qos_fops);
  	debugfs_create_file("entries", 0444, ppe->debugfs_dir, ppe,

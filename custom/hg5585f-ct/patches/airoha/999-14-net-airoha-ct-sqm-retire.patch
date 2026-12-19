@@ -6,12 +6,9 @@ marker 0x61d100) both when:
 2. 999-02 removes/invalidates a FLOW_TYPE_L4_POLICY slot (notrack policy-routed
    flows never trigger nf_conntrack deletion).
 
-Only word 9 (retired_seq) is written by ARM64 with the exact committed seq
-observed, preventing retirement of a newer connection reusing the same slot.
-
 --- a/include/linux/netfilter.h
 +++ b/include/linux/netfilter.h
-@@ -513,4 +513,7 @@ extern u8 nf_ctnetlink_has_listener;
+@@ -516,4 +516,7 @@ extern u8 nf_ctnetlink_has_listener;
  
  typedef void (*nf_flow_prebind_tap_t)(struct sk_buff *skb, u32 offset);
  extern nf_flow_prebind_tap_t __rcu nf_flow_prebind_tap;
@@ -21,7 +18,7 @@ observed, preventing retirement of a newer connection reusing the same slot.
  #endif /*__LINUX_NETFILTER_H*/
 --- a/net/netfilter/core.c
 +++ b/net/netfilter/core.c
-@@ -810,3 +810,6 @@ err:
+@@ -834,3 +834,6 @@ err:
  
  nf_flow_prebind_tap_t __rcu nf_flow_prebind_tap __read_mostly;
  EXPORT_SYMBOL_GPL(nf_flow_prebind_tap);
@@ -30,11 +27,10 @@ observed, preventing retirement of a newer connection reusing the same slot.
 +EXPORT_SYMBOL_GPL(nf_flow_retire_tap);
 --- a/net/netfilter/nf_conntrack_core.c
 +++ b/net/netfilter/nf_conntrack_core.c
-@@ -618,6 +618,18 @@ __nf_ct_delete_from_lists(struct nf_conn *ct)
- 	struct net *net = nf_ct_net(ct);
+@@ -619,6 +619,18 @@ __nf_ct_delete_from_lists(struct nf_conn *ct)
  	unsigned int hash, reply_hash;
  	unsigned int sequence;
-+
+ 
 +	if (unlikely(rcu_access_pointer(nf_flow_retire_tap)) && net_eq(net, &init_net) &&
 +	    nf_ct_is_confirmed(ct) && !nf_ct_zone(ct)->id) {
 +		nf_flow_retire_tap_t retire;
@@ -46,20 +42,32 @@ observed, preventing retirement of a newer connection reusing the same slot.
 +			       &ct->tuplehash[IP_CT_DIR_REPLY].tuple);
 +		rcu_read_unlock();
 +	}
- 
++
  	do {
  		sequence = read_seqcount_begin(&nf_conntrack_generation);
+ 		hash = hash_conntrack(net,
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -1104,6 +1104,8 @@ struct seq_file;
+ int airoha_npu_sqm_qos_write(struct airoha_ppe *ppe, const char *buf);
+ void airoha_npu_sqm_qos_show(struct seq_file *m, struct airoha_ppe *ppe);
+ int airoha_ppe_set_sqm_sram_sync(struct airoha_ppe *ppe, bool en);
++void airoha_ppe_sqm_retire_v4_tuple(struct airoha_ppe *ppe, u32 src, u16 sport,
++				    u32 dst, u16 dport, u8 proto);
+ 
+ #ifdef CONFIG_DEBUG_FS
+ int airoha_ppe_debugfs_init(struct airoha_ppe *ppe);
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
-@@ -19,6 +19,7 @@
- #include <net/inet_ecn.h>
- #include <net/ip.h>
- #include <net/ipv6.h>
+@@ -18,6 +18,7 @@
+ #include <net/arp.h>
+ #include <net/neighbour.h>
+ #include <net/netevent.h>
 +#include <net/netfilter/nf_conntrack_tuple.h>
- #include <net/pkt_cls.h>
- #include <net/route.h>
- 
-@@ -167,6 +168,94 @@ static bool airoha_ppe_should_mark_dpi(struct airoha_ppe *ppe,
+ #if IS_ENABLED(CONFIG_NET_SWITCHDEV)
+ #include <net/switchdev.h>
+ #endif
+@@ -143,5 +144,94 @@ static bool airoha_ppe_should_mark_dpi(struct airoha_ppe *ppe,
  #define AIROHA_PREBIND_CAP		12U
  #define AIROHA_PREBIND_DATA_MAX		2568U
  #define AIROHA_PREBIND_SEEN_CAP		1024U
@@ -153,9 +161,8 @@ observed, preventing retirement of a newer connection reusing the same slot.
 +		airoha_retire_policy(npu, s, sp, nd, ndp, proto);
 +}
  
- static void airoha_ppe_prebind_sync_hooks(struct airoha_ppe *ppe)
- {
-@@ -395,6 +484,8 @@ static void airoha_ppe_prebind_sync_hooks(struct airoha_ppe *ppe)
+ struct airoha_npu_prebind_hdr {
+@@ -370,15 +459,22 @@ static void airoha_ppe_prebind_sync_hooks(struct airoha_ppe *ppe)
  			rcu_assign_pointer(airoha_prebind_ppe, ppe);
  			rcu_assign_pointer(nf_flow_prebind_tap, airoha_ppe_flowtable_tap);
 +			rcu_assign_pointer(airoha_policy_ppe, ppe);
@@ -170,7 +177,8 @@ observed, preventing retirement of a newer connection reusing the same slot.
 +				rcu_assign_pointer(airoha_policy_ppe, NULL);
  				rcu_assign_pointer(nf_flow_prebind_tap, NULL);
 +			}
-@@ -405,6 +500,8 @@ static void airoha_ppe_prebind_sync_hooks(struct airoha_ppe *ppe)
+ 		}
+ 		return;
  	}
  
  	if (ppe->prebind_hooks_registered) {
@@ -179,7 +187,7 @@ observed, preventing retirement of a newer connection reusing the same slot.
  		rcu_assign_pointer(nf_flow_prebind_tap, NULL);
  		rcu_assign_pointer(airoha_prebind_ppe, NULL);
  		nf_unregister_net_hooks(&init_net, airoha_prebind_ops,
-@@ -2640,6 +2737,15 @@ airoha_ppe_policy_slot_release_locked(struct airoha_ppe *ppe,
+@@ -2332,6 +2428,17 @@ airoha_ppe_policy_slot_release_locked(struct airoha_ppe *ppe,
  	if (ppe->policy_flow.active_count)
  		ppe->policy_flow.active_count--;
  
@@ -195,14 +203,5 @@ observed, preventing retirement of a newer connection reusing the same slot.
 +	}
 +
  	slot->state = AIROHA_PPE_POLICY_FREE;
---- a/drivers/net/ethernet/airoha/airoha_eth.h
-+++ b/drivers/net/ethernet/airoha/airoha_eth.h
-@@ -961,6 +961,8 @@ struct seq_file;
- int airoha_npu_sqm_qos_write(struct airoha_ppe *ppe, const char *buf);
- void airoha_npu_sqm_qos_show(struct seq_file *m, struct airoha_ppe *ppe);
- int airoha_ppe_set_sqm_sram_sync(struct airoha_ppe *ppe, bool en);
-+void airoha_ppe_sqm_retire_v4_tuple(struct airoha_ppe *ppe, u32 src, u16 sport,
-+				    u32 dst, u16 dport, u8 proto);
- 
- #ifdef CONFIG_DEBUG_FS
- int airoha_ppe_debugfs_init(struct airoha_ppe *ppe);
+ 	list_move_tail(&slot->pool_node, &ppe->policy_flow.free_list);
+ 	if (count_stale)

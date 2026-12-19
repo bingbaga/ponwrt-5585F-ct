@@ -1,18 +1,18 @@
 Subject: [PATCH] net: airoha: feed enhanced pre-bind first packets to NPU Core 5
 
 Replace the userspace AF_PACKET tap with a kernel pre-bind ring at SHM offset
-0x5e8000 (NPU_AUDIT_OFF_PREBIND_RING = 0xC8000). Compared to upstream 999-05:
-- Increase slot payload to 2568 bytes (14-byte dummy Ethernet + up to 2554-byte
-  L3/L4) so post-quantum TLS ClientHello packets fit without truncation.
-- Expand seen-flow hash table to 1024 entries to reduce collision eviction.
-- Use 12 slots (64 + 12 * 2576 = 30976 bytes, fits before 0xCFC00).
-- Register hooks whenever audit_dpi_mode != 0 or sqm_sram_sync is active.
-- Captures policy-routed flows as well because notrack flows still traverse
+0x5e8000 (NPU_AUDIT_OFF_PREBIND_RING = 0xC8000):
+- 2568-byte slot payload (14-byte dummy Ethernet + up to 2554-byte L3/L4)
+  so post-quantum TLS ClientHello packets fit without truncation.
+- 1024-entry seen-flow hash table.
+- 12 slots (64 + 12 * 2576 = 30976 bytes, fits before 0xCFC00).
+- Hooks registered whenever audit_dpi_mode != 0 or sqm_sram_sync is active.
+- Captures policy-routed flows because notrack flows still traverse
   NF_INET_FORWARD.
 
 --- a/include/linux/netfilter.h
 +++ b/include/linux/netfilter.h
-@@ -510,4 +510,7 @@ extern const struct nf_defrag_hook __rcu *nf_defrag_v6_hook;
+@@ -513,4 +513,7 @@ extern const struct nf_defrag_hook __rcu *nf_defrag_v6_hook;
   * Can't be pernet due to NETLINK_LISTEN_ALL_NSID setsockopt flag.
   */
  extern u8 nf_ctnetlink_has_listener;
@@ -22,8 +22,9 @@ Replace the userspace AF_PACKET tap with a kernel pre-bind ring at SHM offset
  #endif /*__LINUX_NETFILTER_H*/
 --- a/net/netfilter/core.c
 +++ b/net/netfilter/core.c
-@@ -807,3 +807,6 @@ err:
+@@ -831,4 +831,7 @@ err_lwtunnel_pernet:
  	unregister_pernet_subsys(&netfilter_net_ops);
+ err:
  	return ret;
  }
 +
@@ -61,7 +62,7 @@ Replace the userspace AF_PACKET tap with a kernel pre-bind ring at SHM offset
  		return NF_DROP;
 --- a/drivers/net/ethernet/airoha/airoha_eth.h
 +++ b/drivers/net/ethernet/airoha/airoha_eth.h
-@@ -138,6 +138,7 @@ enum airoha_ppe_audit_dpi_mode {
+@@ -153,6 +153,7 @@ enum airoha_ppe_audit_dpi_mode {
  
  #define AIROHA_NPU_AUDIT_SRAM_LOCK_OFFSET	0x520040
  #define AIROHA_NPU_SQM_METER_LOCK_OFFSET	0x5e6000
@@ -69,7 +70,7 @@ Replace the userspace AF_PACKET tap with a kernel pre-bind ring at SHM offset
  
  enum airoha_gdm_index {
  	AIROHA_GDM1_IDX = 1,
-@@ -810,6 +811,7 @@ struct airoha_ppe {
+@@ -916,6 +917,7 @@ struct airoha_ppe {
  	bool audit_sram_sync;
  	bool sqm_sram_sync;
  	struct airoha_npu __rcu *audit_npu;
@@ -79,16 +80,16 @@ Replace the userspace AF_PACKET tap with a kernel pre-bind ring at SHM offset
  	u32 sqm_chan_rate[AIROHA_MAX_NUM_QDMA][32];
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
-@@ -11,6 +11,8 @@
- #include <linux/seq_file.h>
+@@ -8,6 +8,8 @@
+ #include <linux/ip.h>
  #include <linux/ipv6.h>
  #include <linux/of_platform.h>
 +#include <linux/netfilter.h>
 +#include <linux/netfilter_ipv4.h>
  #include <linux/platform_device.h>
  #include <linux/rhashtable.h>
- #include <linux/tcp.h>
-@@ -162,6 +164,254 @@ static bool airoha_ppe_should_mark_dpi(struct airoha_ppe *ppe,
+ #include <net/dst_metadata.h>
+@@ -138,6 +140,270 @@ static bool airoha_ppe_should_mark_dpi(struct airoha_ppe *ppe,
  	return false;
  }
  
@@ -356,10 +357,10 @@ Replace the userspace AF_PACKET tap with a kernel pre-bind ring at SHM offset
 +	}
 +}
 +
+ /* Caller must hold flow_offload_mutex. */
  int airoha_ppe_set_sqm_sram_sync(struct airoha_ppe *ppe, bool en)
  {
- 	if (!ppe)
-@@ -170,6 +420,7 @@ int airoha_ppe_set_sqm_sram_sync(struct airoha_ppe *ppe, bool en)
+@@ -147,6 +397,7 @@ int airoha_ppe_set_sqm_sram_sync(struct airoha_ppe *ppe, bool en)
  	spin_lock_bh(&ppe_lock);
  	WRITE_ONCE(ppe->sqm_sram_sync, en);
  	spin_unlock_bh(&ppe_lock);
@@ -367,7 +368,7 @@ Replace the userspace AF_PACKET tap with a kernel pre-bind ring at SHM offset
  	return 0;
  }
  
-@@ -3640,6 +3891,9 @@ int airoha_ppe_set_audit_dpi_mode(struct airoha_ppe *ppe, u32 mode)
+@@ -4089,6 +4340,9 @@ int airoha_ppe_set_audit_dpi_mode(struct airoha_ppe *ppe, u32 mode)
  		WRITE_ONCE(ppe->audit_sram_sync, true);
  		WRITE_ONCE(ppe->audit_dpi_mode, mode);
  		spin_unlock_bh(&ppe_lock);
@@ -377,7 +378,7 @@ Replace the userspace AF_PACKET tap with a kernel pre-bind ring at SHM offset
  		return 0;
  	}
  
-@@ -3648,6 +3902,10 @@ int airoha_ppe_set_audit_dpi_mode(struct airoha_ppe *ppe, u32 mode)
+@@ -4098,6 +4352,10 @@ int airoha_ppe_set_audit_dpi_mode(struct airoha_ppe *ppe, u32 mode)
  	if (prev != AIROHA_PPE_AUDIT_DPI_OFF)
  		airoha_ppe_clear_all_dpi(ppe);
  
@@ -388,15 +389,13 @@ Replace the userspace AF_PACKET tap with a kernel pre-bind ring at SHM offset
  	spin_lock_bh(&ppe_lock);
  	if (ppe->audit_qsel_saved) {
  		airoha_fe_wr(eth, REG_CDM_CRSN_QSEL(1, CRSN_27 >> 2),
-@@ -3665,6 +3923,11 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
- {
- 	struct airoha_ppe *ppe = eth->ppe;
- 
-+	mutex_lock(&flow_offload_mutex);
+@@ -4120,6 +4378,9 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
+ 	airoha_ppe_policy_probe_clear(ppe);
+ 	airoha_ppe_policy_flow_deinit(ppe);
+ 	mutex_lock(&flow_offload_mutex);
++	WRITE_ONCE(ppe->audit_dpi_mode, AIROHA_PPE_AUDIT_DPI_OFF);
 +	WRITE_ONCE(ppe->sqm_sram_sync, false);
 +	airoha_ppe_prebind_sync_hooks(ppe);
-+	mutex_unlock(&flow_offload_mutex);
-+
+ 
  	spin_lock_bh(&ppe_lock);
- 	WRITE_ONCE(ppe->audit_dpi_mode, AIROHA_PPE_AUDIT_DPI_OFF);
- 	WRITE_ONCE(ppe->audit_sram_sync, false);
+ 	was_initialized = ppe->hw_initialized;

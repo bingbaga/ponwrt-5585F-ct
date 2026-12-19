@@ -7,21 +7,22 @@ active even if count-only SQM MIB metering is later enabled (Tier A).
 
 --- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
-@@ -1120,6 +1120,9 @@ static int airoha_ppe_policy_status_show(struct seq_file *m, void *private)
- 		   "policy_fallback=%u\n"
- 		   "policy_flushes=%u\n"
- 		   "policy_max_flows=%u\n"
+@@ -570,5 +570,8 @@ static int airoha_ppe_policy_status_show(struct seq_file *m, void *private)
  		   "audit_dpi_mode=%u\n"
  		   "audit_sram_sync=%u\n"
 +		   "sqm_sram_sync=%u\n"
 +		   "ifc_redirect_enabled=%u\n"
 +		   "ifc_sqm_mib_active=%u\n"
- 		   "rx17_dma=%u\n",
-@@ -1128,6 +1131,9 @@ static int airoha_ppe_policy_status_show(struct seq_file *m, void *private)
+ 		   "audit_dpi_punt_limit=%u\n"
+ 		   "audit_dpi_punts=%u\n"
+ 		   "audit_dpi_sw_clears=%u\n"
+@@ -583,6 +586,9 @@ static int airoha_ppe_policy_status_show(struct seq_file *m, void *private)
  		   AIROHA_PPE_POLICY_MAX_FLOWS,
  		   READ_ONCE(ppe->audit_dpi_mode),
  		   READ_ONCE(ppe->audit_sram_sync),
 +		   READ_ONCE(ppe->sqm_sram_sync),
 +		   ifc_enabled,
 +		   0U,
+ 		   status.audit_dpi_punt_limit, status.audit_dpi_punts,
+ 		   status.audit_dpi_sw_clears, status.audit_dpi_wlan_skips,
  		   (u32)FIELD_GET(RX_RING_DMA_IDX_MASK, rx17_dma));
