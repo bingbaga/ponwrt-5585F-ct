@@ -1,0 +1,208 @@
+Subject: [PATCH] net: airoha: retire IPv4 SQM policies on conntrack and policy-slot teardown
+
+Retire Core 4's 40-byte IPv4 SQM policy table entries (SHM 0x601000, ready
+marker 0x61d100) both when:
+1. nf_conntrack releases a confirmed default-zone tuple (direct flows), and
+2. 999-02 removes/invalidates a FLOW_TYPE_L4_POLICY slot (notrack policy-routed
+   flows never trigger nf_conntrack deletion).
+
+Only word 9 (retired_seq) is written by ARM64 with the exact committed seq
+observed, preventing retirement of a newer connection reusing the same slot.
+
+--- a/include/linux/netfilter.h
++++ b/include/linux/netfilter.h
+@@ -513,4 +513,7 @@ extern u8 nf_ctnetlink_has_listener;
+ 
+ typedef void (*nf_flow_prebind_tap_t)(struct sk_buff *skb, u32 offset);
+ extern nf_flow_prebind_tap_t __rcu nf_flow_prebind_tap;
++typedef void (*nf_flow_retire_tap_t)(const struct nf_conntrack_tuple *orig,
++				     const struct nf_conntrack_tuple *reply);
++extern nf_flow_retire_tap_t __rcu nf_flow_retire_tap;
+ #endif /*__LINUX_NETFILTER_H*/
+--- a/net/netfilter/core.c
++++ b/net/netfilter/core.c
+@@ -810,3 +810,6 @@ err:
+ 
+ nf_flow_prebind_tap_t __rcu nf_flow_prebind_tap __read_mostly;
+ EXPORT_SYMBOL_GPL(nf_flow_prebind_tap);
++
++nf_flow_retire_tap_t __rcu nf_flow_retire_tap __read_mostly;
++EXPORT_SYMBOL_GPL(nf_flow_retire_tap);
+--- a/net/netfilter/nf_conntrack_core.c
++++ b/net/netfilter/nf_conntrack_core.c
+@@ -618,6 +618,18 @@ __nf_ct_delete_from_lists(struct nf_conn *ct)
+ 	struct net *net = nf_ct_net(ct);
+ 	unsigned int hash, reply_hash;
+ 	unsigned int sequence;
++
++	if (unlikely(rcu_access_pointer(nf_flow_retire_tap)) && net_eq(net, &init_net) &&
++	    nf_ct_is_confirmed(ct) && !nf_ct_zone(ct)->id) {
++		nf_flow_retire_tap_t retire;
++
++		rcu_read_lock();
++		retire = rcu_dereference(nf_flow_retire_tap);
++		if (retire)
++			retire(&ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple,
++			       &ct->tuplehash[IP_CT_DIR_REPLY].tuple);
++		rcu_read_unlock();
++	}
+ 
+ 	do {
+ 		sequence = read_seqcount_begin(&nf_conntrack_generation);
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -19,6 +19,7 @@
+ #include <net/inet_ecn.h>
+ #include <net/ip.h>
+ #include <net/ipv6.h>
++#include <net/netfilter/nf_conntrack_tuple.h>
+ #include <net/pkt_cls.h>
+ #include <net/route.h>
+ 
+@@ -167,6 +168,94 @@ static bool airoha_ppe_should_mark_dpi(struct airoha_ppe *ppe,
+ #define AIROHA_PREBIND_CAP		12U
+ #define AIROHA_PREBIND_DATA_MAX		2568U
+ #define AIROHA_PREBIND_SEEN_CAP		1024U
++
++/* Core 4 publishes 40-byte IPv4 policy entries. Only the final word is
++ * ARM-owned. A later publication has a different seq even at the same slot.
++ */
++#define AIROHA_POL_READY	0x61d100
++#define AIROHA_POL_BASE		0x601000
++#define AIROHA_POL_MAGIC	0x504f4c31
++#define AIROHA_POL_MASK		2047U
++
++static struct airoha_ppe __rcu *airoha_policy_ppe;
++
++static void airoha_retire_policy(struct airoha_npu *npu, u32 src, u16 sport,
++				 u32 dst, u16 dport, u8 proto)
++{
++	u32 h, i;
++
++	if (src > dst || (src == dst && sport > dport)) {
++		swap(src, dst);
++		swap(sport, dport);
++	}
++	/* Mirror sqm_normalize_key_v4() and sqm_pol_hash(). */
++	h = src ^ (dst * 2654435761U);
++	h ^= ((u32)sport << 16) | dport;
++	h ^= proto * 2246822519U;
++	h ^= h >> 16;
++	h *= 0x7feb352dU;
++	h ^= h >> 15;
++	for (i = 0; i < 4; i++) {
++		u32 offset = AIROHA_POL_BASE + ((h + i) & AIROHA_POL_MASK) * 40;
++		u32 __iomem *p = npu->binary_base + offset;
++		u32 seq = readl(p + 5);
++
++		if (!seq || (seq & 1) || readl(p) != src || readl(p + 1) != dst ||
++		    readl(p + 2) != (sport | ((u32)dport << 16)) ||
++		    (readl(p + 3) & 0x0100ffff) != (0x01000400 | proto) ||
++		    readl(p + 5) != seq)
++			continue;
++		writel(seq, p + 9);
++	}
++}
++
++/* Callable from 999-02 policy slot teardown (notrack flows bypass conntrack). */
++void airoha_ppe_sqm_retire_v4_tuple(struct airoha_ppe *ppe, u32 src, u16 sport,
++				    u32 dst, u16 dport, u8 proto)
++{
++	struct airoha_npu *npu;
++
++	if (!ppe || (proto != IPPROTO_TCP && proto != IPPROTO_UDP))
++		return;
++	rcu_read_lock();
++	npu = rcu_dereference(ppe->audit_npu);
++	if (npu && npu->binary_base && npu->aux_mask &&
++	    npu->binary_size >= AIROHA_POL_READY + 4 &&
++	    readl(npu->binary_base + AIROHA_POL_READY) == AIROHA_POL_MAGIC)
++		airoha_retire_policy(npu, src, sport, dst, dport, proto);
++	rcu_read_unlock();
++}
++
++static void airoha_policy_expire(const struct nf_conntrack_tuple *orig,
++				 const struct nf_conntrack_tuple *reply)
++{
++	struct airoha_ppe *ppe = rcu_dereference(airoha_policy_ppe);
++	u8 proto = orig->dst.protonum;
++	struct airoha_npu *npu;
++	u32 s, d, ns, nd;
++	u16 sp, dp, nsp, ndp;
++
++	if (!ppe || orig->src.l3num != NFPROTO_IPV4 ||
++	    (proto != IPPROTO_TCP && proto != IPPROTO_UDP))
++		return;
++	npu = rcu_dereference(ppe->audit_npu);
++	if (!npu || !npu->binary_base || !npu->aux_mask ||
++	    npu->binary_size < AIROHA_POL_READY + 4 ||
++	    readl(npu->binary_base + AIROHA_POL_READY) != AIROHA_POL_MAGIC)
++		return;
++	s = ntohl(orig->src.u3.ip);
++	d = ntohl(orig->dst.u3.ip);
++	sp = ntohs(orig->src.u.all);
++	dp = ntohs(orig->dst.u.all);
++	ns = ntohl(reply->dst.u3.ip);
++	nd = ntohl(reply->src.u3.ip);
++	nsp = ntohs(reply->dst.u.all);
++	ndp = ntohs(reply->src.u.all);
++	airoha_retire_policy(npu, s, sp, d, dp, proto);
++	if (s != ns || sp != nsp || d != nd || dp != ndp)
++		airoha_retire_policy(npu, ns, nsp, nd, ndp, proto);
++	if ((s != ns || sp != nsp) && (d != nd || dp != ndp))
++		airoha_retire_policy(npu, s, sp, nd, ndp, proto);
++}
+ 
+ static void airoha_ppe_prebind_sync_hooks(struct airoha_ppe *ppe)
+ {
+@@ -395,6 +484,8 @@ static void airoha_ppe_prebind_sync_hooks(struct airoha_ppe *ppe)
+ 			rcu_assign_pointer(airoha_prebind_ppe, ppe);
+ 			rcu_assign_pointer(nf_flow_prebind_tap, airoha_ppe_flowtable_tap);
++			rcu_assign_pointer(airoha_policy_ppe, ppe);
++			rcu_assign_pointer(nf_flow_retire_tap, airoha_policy_expire);
+ 			if (!nf_register_net_hooks(&init_net, airoha_prebind_ops,
+-						   ARRAY_SIZE(airoha_prebind_ops)))
++						   ARRAY_SIZE(airoha_prebind_ops))) {
+ 				ppe->prebind_hooks_registered = true;
+-			else
++			} else {
++				rcu_assign_pointer(nf_flow_retire_tap, NULL);
++				rcu_assign_pointer(airoha_policy_ppe, NULL);
+ 				rcu_assign_pointer(nf_flow_prebind_tap, NULL);
++			}
+@@ -405,6 +500,8 @@ static void airoha_ppe_prebind_sync_hooks(struct airoha_ppe *ppe)
+ 	}
+ 
+ 	if (ppe->prebind_hooks_registered) {
++		rcu_assign_pointer(nf_flow_retire_tap, NULL);
++		rcu_assign_pointer(airoha_policy_ppe, NULL);
+ 		rcu_assign_pointer(nf_flow_prebind_tap, NULL);
+ 		rcu_assign_pointer(airoha_prebind_ppe, NULL);
+ 		nf_unregister_net_hooks(&init_net, airoha_prebind_ops,
+@@ -2640,6 +2737,15 @@ airoha_ppe_policy_slot_release_locked(struct airoha_ppe *ppe,
+ 	if (ppe->policy_flow.active_count)
+ 		ppe->policy_flow.active_count--;
+ 
++	if (FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, slot->entry.data.ib1) ==
++	    PPE_PKT_TYPE_IPV4_HNAPT) {
++		const struct airoha_foe_ipv4_tuple *t =
++			&slot->entry.data.ipv4.orig_tuple;
++		u8 proto = FIELD_GET(AIROHA_FOE_IB1_BIND_UDP, slot->entry.data.ib1) ?
++			   IPPROTO_UDP : IPPROTO_TCP;
++
++		airoha_ppe_sqm_retire_v4_tuple(ppe, t->src_ip, t->src_port,
++					       t->dest_ip, t->dest_port, proto);
++	}
++
+ 	slot->state = AIROHA_PPE_POLICY_FREE;
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -961,6 +961,8 @@ struct seq_file;
+ int airoha_npu_sqm_qos_write(struct airoha_ppe *ppe, const char *buf);
+ void airoha_npu_sqm_qos_show(struct seq_file *m, struct airoha_ppe *ppe);
+ int airoha_ppe_set_sqm_sram_sync(struct airoha_ppe *ppe, bool en);
++void airoha_ppe_sqm_retire_v4_tuple(struct airoha_ppe *ppe, u32 src, u16 sport,
++				    u32 dst, u16 dport, u8 proto);
+ 
+ #ifdef CONFIG_DEBUG_FS
+ int airoha_ppe_debugfs_init(struct airoha_ppe *ppe);

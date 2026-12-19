@@ -685,71 +685,106 @@ int main(int argc, char **argv)
 	assert(parse_packet(pkt, plen, &res) == 1 && res.l7_type == NPU_AUDIT_L7_NONE);
 	assert(res.payload_head_len == sizeof(signature) && !memcmp(res.payload_head, signature, sizeof(signature)));
 	puts("PASS 12: TCP payload signature bytes limited to L4 payload");
-	/* 13. Software first-packet ring feeds the same parser */
+	/* 13. Pre-bind ABI v4 ring fits post-quantum ClientHello and SQM helpers preserve policy routes */
 	{
-		static struct npu_audit_sw_meta meta;
-		static struct npu_audit_sw_slot slots[NPU_AUDIT_SW_RAW_CAP];
-		volatile struct npu_audit_sw_slot *slot;
-
-		memset(&meta, 0, sizeof(meta));
-		memset(slots, 0, sizeof(slots));
-		sw_meta_init(&meta, 7U);
-		l7len = build_tls_client_hello(l7, "First.Packet.Example");
-		build_eth_ipv4_tcp(pkt, &plen, NULL, 0, 0xc0a80578U, 0x01010101U,
-				   40000, 443, l7, l7len);
-		assert(sw_publish(&meta, slots, pkt, plen, 0) == 0);
-		assert(meta.write_idx == 8U && meta.injected == 1U);
-		slot = sw_acquire(&meta, slots);
-		assert(slot != NULL && slot->len == plen);
-		assert(parse_packet(slot->frame, slot->len, &res) == 1);
-		assert(res.l7_type == NPU_AUDIT_L7_TLS_SNI);
-		assert(strcmp(res.host, "first.packet.example") == 0);
-		sw_release(&meta);
-		/* The NIC hands the tap a GRO-merged post-quantum ClientHello of
-		 * about 1600 bytes; its SNI sits past the first wire segment, so
-		 * only the merged frame names the service. */
 		uint8_t merged[2048];
 		build_tls_client_hello(merged, "first.packet.example");
 		l7len = grow_client_hello(merged, 1700U);
 		merged[3] = (uint8_t)(1700U >> 8); merged[4] = (uint8_t)1700U;
 		build_eth_ipv4_tcp(pkt, &plen, NULL, 0, 0xc0a80578U, 0x01010101U,
-				40001, 443, merged, l7len);
-		assert(plen > 1536U && plen <= NPU_AUDIT_SW_FRAME_MAX);
-		assert(sw_publish(&meta, slots, pkt, plen, 0) == 0);
-		slot = sw_acquire(&meta, slots);
-		assert(slot != NULL && slot->len == plen);
-		assert(parse_packet(slot->frame, slot->len, &res) == 1);
+				   40001, 443, merged, l7len);
+		assert(plen > 1536U && plen <= NPU_AUDIT_PREBIND_DATA_MAX);
+		assert(parse_packet(pkt, plen, &res) == 1);
 		assert(res.l7_type == NPU_AUDIT_L7_TLS_SNI);
 		assert(strcmp(res.host, "first.packet.example") == 0);
-		sw_release(&meta);
-		assert(meta.read_idx == 9U && meta.parsed == 2U);
-		/* One event per flow, protocol and name while a stream is re-published. */
-		static struct npu_audit_sw_event recent[NPU_AUDIT_SW_EVENT_CAP];
-		memset(recent, 0, sizeof(recent));
-		assert(sw_event_recent(recent, &res, 1000) == 0);
-		assert(sw_event_recent(recent, &res, 2000) == 1);
-		assert(sw_event_recent(recent, &res, 1000 + NPU_AUDIT_SW_EVENT_WINDOW_MS) == 0);
-		res.host[0] ^= 1;
-		assert(sw_event_recent(recent, &res, 4000) == 0);
-		res.host[0] ^= 1;
-		res.l7_type = NPU_AUDIT_L7_HTTP_HOST;
-		assert(sw_event_recent(recent, &res, 4001) == 0);
-		assert(sw_acquire(&meta, slots) == NULL);
-		for (uint32_t i = 0; i < NPU_AUDIT_SW_RAW_CAP; i++)
-			assert(sw_publish(&meta, slots, pkt, plen, 0) == 0);
-		assert(sw_publish(&meta, slots, pkt, plen, 0) < 0);
-		assert(meta.dropped == 1U);
-		assert(sw_publish(&meta, slots, pkt, 0U, 0) < 0);
-		assert(sw_publish(&meta, slots, pkt, NPU_AUDIT_SW_FRAME_MAX + 1U, 0) < 0);
-		assert(sw_acquire(&meta, slots) != NULL);
-		/* A new audit session drops queued frames and restarts the counters. */
-		assert(sw_session_start(&meta) == 0);
-		assert(meta.read_idx == meta.write_idx);
-		assert(meta.injected == 0 && meta.dropped == 0 && meta.parsed == 0 && meta.events == 0);
-		assert(sw_acquire(&meta, slots) == NULL);
-		meta.magic = 0;
-		assert(sw_acquire(&meta, slots) == NULL);
-		puts("PASS 13: software first-packet ring publishes, drains, drops and parses TLS SNI");
+
+		/* Meter encoding and dynamic rate evaluation */
+		assert(sqm_meter_rate_encode(100000U, 125U) == 100000U);
+		assert(sqm_meter_rate_encode(0U, 125U) == 0U);
+		assert(sqm_meter_bucket_exp(128U) == 7U);
+		assert(sqm_bucket_exp_for_rate(20000U, 128U) <= 7U);
+		assert(sqm_bucket_exp_for_rate(500000U, 128U) >= 10U);
+		assert(sqm_port_baseline_class(53U, 12345U, 17U) == NPU_SQM_CLASS_GAME);
+		assert(sqm_port_baseline_class(22U, 50000U, 6U) == NPU_SQM_CLASS_Q2);
+		assert(sqm_port_baseline_class(443U, 50000U, 6U) == NPU_SQM_CLASS_Q3);
+
+		struct npu_sqm_cfg cfg;
+		memset(&cfg, 0, sizeof(cfg));
+		cfg.enabled = 1U;
+		cfg.ul_kbps = 100000U;
+		cfg.dl_kbps = 500000U;
+		cfg.bulk_pct_idle = 95U;
+		cfg.bulk_pct_game = 60U;
+		cfg.bt_pct_idle = 70U;
+		cfg.bt_pct_game = 25U;
+		uint32_t hold = 0U, dlb = 0U, dlbt = 0U, ulb = 0U, ulbt = 0U, mode = 0U, reason = 0U;
+		sqm_eval_dynamic_rates(&cfg, 1U, 10000U, 5000U, 1024U, 1024U, 1000U,
+				       &hold, &dlb, &dlbt, &ulb, &ulbt, &mode, &reason);
+		assert(mode == NPU_SQM_MODE_GAME && dlb == 300000U && ulb == 60000U);
+
+		/* Policy-route safety on FOE word[10] */
+		uint32_t orig_w10 = (5U << AIROHA_FOE_CHAN_SHIFT) | (NPU_SQM_METER_NONE << AIROHA_FOE_SHAPER_SHIFT);
+		uint32_t wed_sk = 0U;
+		int pol_shaped = 0;
+
+		/* Wi-Fi GDM3 keeps QID=0 and preserves its WED channel */
+		uint32_t wifi_w10 = sqm_compute_word10(orig_w10, FE_PSE_PORT_GDM3, 2U, 3U,
+						       500000U, NPU_SQM_CLASS_GAME, 0,
+						       NPU_SQM_POLICY_SHAPE_NO_CHAN, &wed_sk, &pol_shaped);
+		assert(((wifi_w10 & AIROHA_FOE_QID_MASK) >> AIROHA_FOE_QID_SHIFT) == 0U);
+		assert(((wifi_w10 & AIROHA_FOE_CHAN_MASK) >> AIROHA_FOE_CHAN_SHIFT) == 5U);
+		assert(wed_sk == 1U && pol_shaped == 0);
+
+		/* WAN uplink (pse_port == 2) applies wan_chan_override (3 -> ch 2) and restores cleanly */
+		uint32_t wan_w10 = sqm_compute_word10(orig_w10, 2U, 2U, 3U,
+						      500000U, NPU_SQM_CLASS_BULK, 0,
+						      NPU_SQM_POLICY_SHAPE_NO_CHAN, &wed_sk, &pol_shaped);
+		assert(((wan_w10 & AIROHA_FOE_CHAN_MASK) >> AIROHA_FOE_CHAN_SHIFT) == 2U);
+		assert(((wan_w10 & AIROHA_FOE_QID_MASK) >> AIROHA_FOE_QID_SHIFT) == NPU_SQM_CLASS_BULK);
+		assert(((wan_w10 & AIROHA_FOE_SHAPER_MASK) >> AIROHA_FOE_SHAPER_SHIFT) == NPU_SQM_METER_UL_BULK);
+		uint32_t rest_w10 = sqm_restore_word10(wan_w10, 2U, 2U, 3U, 5U);
+		assert(((rest_w10 & AIROHA_FOE_CHAN_MASK) >> AIROHA_FOE_CHAN_SHIFT) == 5U);
+		assert(((rest_w10 & AIROHA_FOE_QID_MASK) >> AIROHA_FOE_QID_SHIFT) == 0U);
+		assert(((rest_w10 & AIROHA_FOE_SHAPER_MASK) >> AIROHA_FOE_SHAPER_SHIFT) == NPU_SQM_METER_NONE);
+
+		/* Non-WAN side-router policy flow: BYPASS leaves word[10] untouched */
+		uint32_t bypass_w10 = sqm_compute_word10(orig_w10, 1U, 2U, 3U,
+							 500000U, NPU_SQM_CLASS_BULK, 1,
+							 NPU_SQM_POLICY_BYPASS, &wed_sk, &pol_shaped);
+		assert(bypass_w10 == orig_w10 && pol_shaped == 0);
+
+		/* Non-WAN side-router policy flow: SHAPE_NO_CHAN never modifies channel */
+		uint32_t shape_w10 = sqm_compute_word10(orig_w10, 1U, 2U, 3U,
+							500000U, NPU_SQM_CLASS_BULK, 1,
+							NPU_SQM_POLICY_SHAPE_NO_CHAN, &wed_sk, &pol_shaped);
+		assert(((shape_w10 & AIROHA_FOE_CHAN_MASK) >> AIROHA_FOE_CHAN_SHIFT) == 5U);
+		assert(((shape_w10 & AIROHA_FOE_QID_MASK) >> AIROHA_FOE_QID_SHIFT) == NPU_SQM_CLASS_BULK);
+		assert(pol_shaped == 1);
+
+		/* Flow policy upsert, bidirectional lookup, and exact-seq retirement */
+		static struct npu_sqm_flow_pol pol_tbl[NPU_SQM_FLOW_POL_CAP];
+		memset(pol_tbl, 0, sizeof(pol_tbl));
+		sqm_pol_upsert(pol_tbl, 0xc0a86310U, 51234U, 0x08080808U, 443U, 6U,
+			       NPU_SQM_CLASS_GAME, 0U, 10U, 2U, 1000U);
+		uint8_t cls = 0U, pflags = 0U;
+		uint32_t retires = 0U;
+		int idx = sqm_pol_lookup(pol_tbl, 0x08080808U, 443U, 0xc0a86310U, 51234U,
+					 6U, 1500U, &cls, &pflags, &retires);
+		assert(idx >= 0 && cls == NPU_SQM_CLASS_GAME && retires == 0U);
+		/* Retire with matching seq (mirrors 999-14 conntrack + 999-02 slot teardown) */
+		pol_tbl[idx].retired_seq = pol_tbl[idx].seq;
+		assert(sqm_pol_lookup(pol_tbl, 0xc0a86310U, 51234U, 0x08080808U, 443U,
+				      6U, 1600U, &cls, &pflags, &retires) == -1);
+		assert(retires == 1U);
+
+		/* App tag priority parsing */
+		assert(sqm_class_from_app_name("GameX@game") == NPU_SQM_CLASS_GAME);
+		assert(sqm_class_from_app_name("Download@bulk") == NPU_SQM_CLASS_BULK);
+		assert(sqm_class_from_app_name("BT@bt") == NPU_SQM_CLASS_BT);
+		assert(sqm_class_from_app_name("Chat@q3") == NPU_SQM_CLASS_Q3);
+		assert(sqm_class_from_app_name("PlainApp") == NPU_SQM_CLASS_INHERIT);
+
+		puts("PASS 13: ABI v4 pre-bind PQ ClientHello, SQM policy-route safety, and retirement");
 	}
 
 	if (argc > 1) test_real_oaf(argv[1]);

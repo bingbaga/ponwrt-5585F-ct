@@ -21,7 +21,7 @@ def main():
         binary = root / 'cli'
         subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Os', '-Wall', '-Wextra', '-Werror',
                         f'-DDEBUGFS_ROOT="{root}"', f'-DAUDIT_LOCK="{root}/lock"',
-                        f'-I{abi}', str(package / 'src/airoha-npu-audit.c'), str(package / 'src/oaf.c'), str(package / 'src/tap.c'),
+                        f'-I{abi}', str(package / 'src/airoha-npu-audit.c'), str(package / 'src/oaf.c'),
                         '-o', str(binary)], check=True)
 
         def run(*args, success=True):
@@ -31,7 +31,7 @@ def main():
 
         assert json.loads(run('status', '--json')) == {'available': False, 'running': False}
         memory = bytearray(0x100000)
-        struct.pack_into('<16I', memory, 0, 0x4e505541, 3, 0, 8, 20, 30, 128, 5000,
+        struct.pack_into('<16I', memory, 0, 0x4e505541, 4, 0, 8, 20, 30, 128, 5000,
                          2, 2, 10, 20, 30, 40, 0, 0)
         struct.pack_into('<16I', memory, 0x100, 2, 0, 512, 0, 1, 0, 128, 0, 1, 64, 0, 1, 0, 128, 0, 0)
         struct.pack_into('<12I', memory, 0x200, 0xc0a80578, 22, 22, 22, 1, 10, 0, 1, 0, 0, 0, 0)
@@ -55,6 +55,19 @@ def main():
         data = json.loads(run('snapshot', '--json'))
         assert data['running'] and data['available']
         assert data['engine_mode'] == 'dual-core-4-5'
+        assert 'prebind' in data and 'sqm' in data and 'sw' not in data
+        # Exercise sqm-apply without clobbering the leading 16-byte meter_lock
+        with (aux / 'shm').open('r+b') as file:
+            file.seek(0xc6000)
+            file.write(struct.pack('<4I', 1, 2, 3, 4))
+        run('sqm-apply', '--enabled', '1', '--ul-kbps', '80000', '--dl-kbps', '400000',
+            '--policy-qos-mode', '1', '--wed-ch8-kbps', '60000')
+        sqm_shm = (aux / 'shm').read_bytes()
+        assert struct.unpack_from('<4I', sqm_shm, 0xc6000) == (1, 2, 3, 4)
+        sqm_body = struct.unpack_from('<7I', sqm_shm, 0xc6010)
+        assert sqm_body[0] == 2 and sqm_body[1] == 1 and sqm_body[2] == 80000 and sqm_body[3] == 400000
+        sqm_json = json.loads(run('status', '--json'))['sqm']
+        assert sqm_json['enabled'] == 1 and sqm_json['policy_qos_mode'] == 1 and sqm_json['wed_ch8_kbps'] == 60000
         assert data['events'][0]['seq'] == 2 and data['events'][1]['seq'] == 1
         assert data['events'][0]['src_ip'] == '2001:db8::1'
         assert data['events'][1]['src_ip'] == '192.168.5.120'
@@ -161,25 +174,26 @@ class CliIntegrationTest(unittest.TestCase):
 
 
 class ServiceScriptTest(unittest.TestCase):
-    def test_service_manages_the_first_packet_tap(self):
+    def test_service_manages_sqm_without_userspace_tap(self):
         package = Path(__file__).resolve().parents[1]
         init = (package / 'files/airoha-npu-audit.init').read_text()
-        self.assertIn('"$CLI" tap', init)
-        self.assertIn('stop_tap', init)
-        # A reload restarts the session and must not leave a second tap behind.
-        start = init[init.index('start() {'):init.index('reload() {')]
-        self.assertLess(start.index('stop_tap || return 1'), start.index('"$CLI" start'))
-        self.assertLess(start.index('"$CLI" start'), start.index('start_tap'))
-        # A tap that exits is logged and started again while the service runs.
-        self.assertIn('tap exited, restarting', init)
-        self.assertIn('logger -t airoha-npu-audit-tap', init)
-        self.assertIn(') >/dev/null 2>&1 &', init)
-        self.assertIn('| logger -t airoha-npu-audit-tap', init)
+        self.assertNotIn('"$CLI" tap', init)
+        self.assertNotIn('start_tap', init)
+        self.assertIn('apply_sqm', init)
+        self.assertIn('reset_sqm', init)
+        self.assertIn('sqm-apply', init)
+        self.assertIn('/sys/kernel/debug/ppe/sqm_qos', init)
+        start = init[init.index('start() {'):init.index('stop() {')]
+        self.assertLess(start.index('"$CLI" start'), start.index('apply_sqm'))
+        stop = init[init.index('stop() {'):init.index('reload() {')]
+        self.assertLess(stop.index('reset_sqm'), stop.index('"$CLI" stop'))
 
-        # The snapshot exposes the software ring so the tap can be observed.
+        # The CLI exposes kernel pre-bind and SQM status without tap.
         cli = (package / 'src/airoha-npu-audit.c').read_text()
-        self.assertIn('run_tap(argc - 2, argv + 2)', cli)
-        self.assertIn('NPU_AUDIT_OFF_SW_META', cli)
+        self.assertNotIn('run_tap', cli)
+        self.assertIn('NPU_AUDIT_OFF_PREBIND_RING', cli)
+        self.assertIn('NPU_AUDIT_OFF_SQM_CFG', cli)
+        self.assertIn('NPU_AUDIT_OFF_SQM_STATS', cli)
 
 
 if __name__ == '__main__':

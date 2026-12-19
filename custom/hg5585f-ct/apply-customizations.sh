@@ -33,6 +33,16 @@ NPU_PPE_POLICY_PAIR_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-08-net-airoha-ppe-
 NPU_PPE_POLICY_PAIR_PATCH_DST=target/linux/airoha/patches-6.18/999-08-net-airoha-ppe-policy-pair-lookup.patch
 NPU_SHM_WORD_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-09-net-airoha-npu-shm-word-write.patch"
 NPU_SHM_WORD_PATCH_DST=target/linux/airoha/patches-6.18/999-09-net-airoha-npu-shm-word-write.patch
+NPU_SQM_QDMA_FIX_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-11-net-airoha-sqm-qdma-fixes.patch"
+NPU_SQM_QDMA_FIX_PATCH_DST=target/linux/airoha/patches-6.18/999-11-net-airoha-sqm-qdma-fixes.patch
+NPU_SQM_QOS_HOOKS_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-12-net-airoha-npu-sqm-qos-hooks.patch"
+NPU_SQM_QOS_HOOKS_PATCH_DST=target/linux/airoha/patches-6.18/999-12-net-airoha-npu-sqm-qos-hooks.patch
+NPU_PREBIND_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-13-net-airoha-npu-prebind-sample.patch"
+NPU_PREBIND_PATCH_DST=target/linux/airoha/patches-6.18/999-13-net-airoha-npu-prebind-sample.patch
+NPU_SQM_RETIRE_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-14-net-airoha-ct-sqm-retire.patch"
+NPU_SQM_RETIRE_PATCH_DST=target/linux/airoha/patches-6.18/999-14-net-airoha-ct-sqm-retire.patch
+NPU_POLICY_QOS_COMPAT_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-15-net-airoha-ppe-policy-qos-compat.patch"
+NPU_POLICY_QOS_COMPAT_PATCH_DST=target/linux/airoha/patches-6.18/999-15-net-airoha-ppe-policy-qos-compat.patch
 NPU_PPE_POLICY_DSA_SRC="$SCRIPT_DIR/npu-policy/airoha_policy_dsa.h"
 NPU_PPE_POLICY_DSA_DST=target/linux/airoha/files-6.18/drivers/net/ethernet/airoha/airoha_policy_dsa.h
 NPU_POLICY_PACKAGE_SRC="$SCRIPT_DIR/npu-policy"
@@ -476,6 +486,11 @@ cp -f "$NPU_PPE_AUDIT_PUNT_PATCH_SRC" "$NPU_PPE_AUDIT_PUNT_PATCH_DST"
 cp -f "$NPU_PPE_WIFI_DPI_FIX_PATCH_SRC" "$NPU_PPE_WIFI_DPI_FIX_PATCH_DST"
 cp -f "$NPU_PPE_POLICY_PAIR_PATCH_SRC" "$NPU_PPE_POLICY_PAIR_PATCH_DST"
 cp -f "$NPU_SHM_WORD_PATCH_SRC" "$NPU_SHM_WORD_PATCH_DST"
+cp -f "$NPU_SQM_QDMA_FIX_PATCH_SRC" "$NPU_SQM_QDMA_FIX_PATCH_DST"
+cp -f "$NPU_SQM_QOS_HOOKS_PATCH_SRC" "$NPU_SQM_QOS_HOOKS_PATCH_DST"
+cp -f "$NPU_PREBIND_PATCH_SRC" "$NPU_PREBIND_PATCH_DST"
+cp -f "$NPU_SQM_RETIRE_PATCH_SRC" "$NPU_SQM_RETIRE_PATCH_DST"
+cp -f "$NPU_POLICY_QOS_COMPAT_PATCH_SRC" "$NPU_POLICY_QOS_COMPAT_PATCH_DST"
 mkdir -p "$(dirname "$NPU_PPE_POLICY_DSA_DST")"
 cp -f "$NPU_PPE_POLICY_DSA_SRC" "$NPU_PPE_POLICY_DSA_DST"
 mkdir -p files/usr/share/airoha-npu-poc files/lib/firmware/airoha files/usr/libexec
@@ -538,7 +553,7 @@ else
     die "cannot build a two-core npu_audit.bin (clang/lld missing and no verified fallback binary)"
 fi
 chmod 0755 "$NPU_AUDIT_PACKAGE_DST/files/airoha-npu-audit.init"
-log "injected airoha-npu-audit package and two-core ABI v3 firmware"
+log "injected airoha-npu-audit package and two-core ABI v4 firmware (SQM + pre-bind)"
 
 stress_maofan() {
     grep -q 'CONFIG_PACKAGE_maofan-data=y' .config || die 'maofan-data is not enabled'
@@ -627,6 +642,12 @@ cmp -s "$PPE_BIND_FINAL_PATCH_SRC" "$PPE_BIND_FINAL_PATCH_DST" || die "PPE final
 [ -f "$NPU_PPE_WIFI_DPI_FIX_PATCH_DST" ] || die "PPe Wi-Fi DPI path fix patch missing"
 [ -f "$NPU_PPE_POLICY_PAIR_PATCH_DST" ] || die "PPe policy pair lookup patch missing"
 [ -f "$NPU_SHM_WORD_PATCH_DST" ] || die "NPU SHM word write patch missing"
+[ -f "$NPU_SQM_QDMA_FIX_PATCH_DST" ] || die "NPU SQM QDMA fixes patch missing"
+[ -f "$NPU_SQM_QOS_HOOKS_PATCH_DST" ] || die "NPU SQM QoS hooks patch missing"
+[ -f "$NPU_PREBIND_PATCH_DST" ] || die "NPU enhanced pre-bind sample patch missing"
+[ -f "$NPU_SQM_RETIRE_PATCH_DST" ] || die "NPU SQM policy retirement patch missing"
+[ -f "$NPU_POLICY_QOS_COMPAT_PATCH_DST" ] || die "NPU policy QoS compat patch missing"
+! [ -e "$NPU_AUDIT_PACKAGE_DST/src/tap.c" ] || die "obsolete userspace tap.c still present"
 grep -q 'AIROHA_NPU_AUDIT_RX16_SIZE.*0xd0000' "$NPU_AUDIT_RX16_PATCH_DST" || die "NPU audit RX16 slice is not 0xd0000"
 grep -q 'if (rx_wlan)' "$NPU_PPE_WIFI_DPI_FIX_PATCH_DST" || die "Wi-Fi DPI skip-on-wlan guard missing"
 [ -f "$NPU_PPE_POLICY_DSA_DST" ] || die "NPU DSA tag parser header missing"

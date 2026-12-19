@@ -1,0 +1,27 @@
+Subject: [PATCH] net: airoha: expose SQM SRAM sync and IFC mode split in policy_status
+
+Keep ifc_enabled=%u in /sys/kernel/debug/ppe/policy_status for backwards
+compatibility, and add sqm_sram_sync=%u, ifc_redirect_enabled=%u, and
+ifc_sqm_mib_active=%u so npu-policyctl can verify no RX17 redirect rule is
+active even if count-only SQM MIB metering is later enabled (Tier A).
+
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+@@ -1120,6 +1120,9 @@ static int airoha_ppe_policy_status_show(struct seq_file *m, void *private)
+ 		   "policy_fallback=%u\n"
+ 		   "policy_flushes=%u\n"
+ 		   "policy_max_flows=%u\n"
+ 		   "audit_dpi_mode=%u\n"
+ 		   "audit_sram_sync=%u\n"
++		   "sqm_sram_sync=%u\n"
++		   "ifc_redirect_enabled=%u\n"
++		   "ifc_sqm_mib_active=%u\n"
+ 		   "rx17_dma=%u\n",
+@@ -1128,6 +1131,9 @@ static int airoha_ppe_policy_status_show(struct seq_file *m, void *private)
+ 		   AIROHA_PPE_POLICY_MAX_FLOWS,
+ 		   READ_ONCE(ppe->audit_dpi_mode),
+ 		   READ_ONCE(ppe->audit_sram_sync),
++		   READ_ONCE(ppe->sqm_sram_sync),
++		   ifc_enabled,
++		   0U,
+ 		   (u32)FIELD_GET(RX_RING_DMA_IDX_MASK, rx17_dma));

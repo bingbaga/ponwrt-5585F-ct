@@ -680,8 +680,15 @@ verify_fe_ifc_disabled() {
 		fi
 	fi
 	if [ -r "$PPE_STATUS_FILE" ]; then
+		ifc_redirect=$(kv_from_file "$PPE_STATUS_FILE" ifc_redirect_enabled || true)
 		ifc_enabled=$(kv_from_file "$PPE_STATUS_FILE" ifc_enabled || true)
-		if [ -n "$ifc_enabled" ]; then
+		if [ -n "$ifc_redirect" ]; then
+			if [ "$ifc_redirect" != 0 ]; then
+				fail_policy "FE IFC redirect is enabled (ifc_redirect_enabled=$ifc_redirect); PPe-first refused; nftables policy remains active"
+				return 1
+			fi
+			verified=1
+		elif [ -n "$ifc_enabled" ]; then
 			if [ "$ifc_enabled" != 0 ]; then
 				fail_policy "FE IFC hardware bit is enabled (ifc_enabled=$ifc_enabled); PPe-first refused; nftables policy remains active"
 				return 1
