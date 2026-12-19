@@ -5,6 +5,7 @@ STOP=10
 
 CLI=/usr/sbin/airoha-npu-audit
 RULES=/var/run/airoha-npu-audit.rules
+SQM_CLIENTS=/var/run/airoha-npu-audit.sqm_clients
 SETTINGS=/var/run/airoha-npu-audit.settings
 OAF_DB=/etc/airoha-npu-audit/oaf.db
 OAF_CFG=/etc/airoha-npu-audit/custom_oaf.cfg
@@ -94,9 +95,54 @@ detect_wan_hw() {
 
 reset_sqm() {
 	"$CLI" sqm-apply --enabled 0 >/dev/null 2>&1 || true
+	"$CLI" sqm-clients-load /dev/null >/dev/null 2>&1 || true
+	# Wait for Core 4 to finish sqm_disable_all_meters() before kernel reset
+	# grabs meter_lock for the long 64..126 sweep (avoids 500us lock timeouts).
+	if "$CLI" status --json 2>/dev/null | grep -q '"running":true'; then
+		local i=0
+		if command -v usleep >/dev/null 2>&1; then
+			while [ "$i" -lt 20 ]; do
+				"$CLI" status --json 2>/dev/null | grep -q '"active":0' && break
+				i=$((i + 1))
+				usleep 50000
+			done
+		else
+			while [ "$i" -lt 2 ]; do
+				"$CLI" status --json 2>/dev/null | grep -q '"active":0' && break
+				i=$((i + 1))
+				sleep 1
+			done
+		fi
+	fi
 	if [ -w "$SQM_QOS" ]; then
 		echo reset > "$SQM_QOS" 2>/dev/null || true
 	fi
+}
+
+append_sqm_client() {
+	local section="$1" c_enabled ip ul dl
+	config_get_bool c_enabled "$section" enabled 0
+	[ "$c_enabled" = 1 ] || return 0
+	config_get ip "$section" ip
+	config_get ul "$section" ul_kbps 0
+	config_get dl "$section" dl_kbps 0
+	case "$ip" in ''|*[![:digit:].]*) client_error=1; return ;; esac
+	case "$ul" in ''|*[![:digit:]]*) client_error=1; return ;; esac
+	case "$dl" in ''|*[![:digit:]]*) client_error=1; return ;; esac
+	[ "$ul" -gt 0 ] || [ "$dl" -gt 0 ] || return 0
+	printf '%s %s %s\n' "$ip" "$ul" "$dl" >> "$clients_tmp" || client_error=1
+}
+
+generate_sqm_clients() {
+	local clients_tmp client_error=0
+	umask 077
+	clients_tmp=$(mktemp "${SQM_CLIENTS}.XXXXXX") || return 1
+	config_foreach append_sqm_client client_limit
+	if [ "$client_error" != 0 ]; then
+		rm -f "$clients_tmp"
+		return 1
+	fi
+	mv -f "$clients_tmp" "$SQM_CLIENTS"
 }
 
 apply_sqm() {
@@ -109,6 +155,8 @@ apply_sqm() {
 		echo "wred ${wan_bank} ${sqm_wred}" > "$SQM_QOS" 2>/dev/null || true
 		echo "chan ${wan_bank} ${wan_chan} ${sqm_ul} ${sqm_bucket} sp2wrr6" > "$SQM_QOS" 2>/dev/null || return 1
 	fi
+	generate_sqm_clients || return 1
+	"$CLI" sqm-clients-load "$SQM_CLIENTS" || return 1
 	"$CLI" sqm-apply \
 		--enabled 1 \
 		--ul-kbps "$sqm_ul" \

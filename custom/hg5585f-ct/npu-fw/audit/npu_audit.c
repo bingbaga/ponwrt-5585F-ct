@@ -1211,11 +1211,12 @@ static uint32_t sqm_bucket_exp_for_rate(uint32_t rate_kbps, uint32_t bucket_kib)
  *     - policy_qos_mode == NPU_SQM_POLICY_SHAPE_NO_CHAN: shape QID/meter only,
  *       NEVER modify AIROHA_FOE_CHAN_MASK or egress metadata.
  */
-static uint32_t sqm_compute_word10(uint32_t old_w10, uint32_t pse_port,
-				   uint32_t wan_pse_port, uint32_t wan_chan_ov,
-				   uint32_t dl_kbps, uint8_t sqm_class,
-				   int policy, uint32_t policy_qos_mode,
-				   uint32_t *wed_skipped, int *policy_shaped)
+static uint32_t sqm_compute_word10_ex(uint32_t old_w10, uint32_t pse_port,
+				      uint32_t wan_pse_port, uint32_t wan_chan_ov,
+				      uint32_t dl_kbps, uint8_t sqm_class,
+				      int policy, uint32_t policy_qos_mode,
+				      uint32_t meter_override,
+				      uint32_t *wed_skipped, int *policy_shaped)
 {
 	uint32_t is_ul = (wan_pse_port != 0U && pse_port == wan_pse_port) ? 1U : 0U;
 	uint32_t is_wifi = (pse_port == FE_PSE_PORT_GDM3) ? 1U : 0U;
@@ -1237,19 +1238,61 @@ static uint32_t sqm_compute_word10(uint32_t old_w10, uint32_t pse_port,
 		      (((wan_chan_ov - 1U) & 0x1fU) << AIROHA_FOE_CHAN_SHIFT);
 	}
 
-	if (sqm_class == NPU_SQM_CLASS_BULK)
+	if (meter_override != NPU_SQM_METER_NONE) {
+		shaper = meter_override & 0x7fU;
+	} else if (sqm_class == NPU_SQM_CLASS_BULK) {
 		shaper = is_ul ? NPU_SQM_METER_UL_BULK : NPU_SQM_METER_DL_BULK;
-	else if (sqm_class == NPU_SQM_CLASS_BT)
+	} else if (sqm_class == NPU_SQM_CLASS_BT) {
 		shaper = is_ul ? NPU_SQM_METER_UL_BT : NPU_SQM_METER_DL_BT;
-	else if (is_wifi && sqm_class < NPU_SQM_CLASS_Q0 && dl_kbps > 0U)
+	} else if (is_wifi && sqm_class < NPU_SQM_CLASS_Q0 && dl_kbps > 0U) {
 		shaper = policy && sqm_class == NPU_SQM_CLASS_Q3 ?
 			NPU_SQM_METER_DL_POLICY_Q3 : NPU_SQM_METER_DL_CEIL;
+	}
 
 	if (is_non_wan_lan && policy_shaped)
 		*policy_shaped = 1;
 
 	w10 |= (qid << AIROHA_FOE_QID_SHIFT) | (shaper << AIROHA_FOE_SHAPER_SHIFT);
 	return w10;
+}
+
+static __attribute__((unused)) uint32_t sqm_compute_word10(uint32_t old_w10, uint32_t pse_port,
+				   uint32_t wan_pse_port, uint32_t wan_chan_ov,
+				   uint32_t dl_kbps, uint8_t sqm_class,
+				   int policy, uint32_t policy_qos_mode,
+				   uint32_t *wed_skipped, int *policy_shaped)
+{
+	return sqm_compute_word10_ex(old_w10, pse_port, wan_pse_port, wan_chan_ov,
+				     dl_kbps, sqm_class, policy, policy_qos_mode,
+				     NPU_SQM_METER_NONE, wed_skipped, policy_shaped);
+}
+
+static int sqm_client_lookup(const struct npu_sqm_client_table *tbl,
+			     uint32_t orig_sip, uint32_t orig_dip,
+			     uint32_t new_dip, uint32_t *slot_out,
+			     uint32_t *dir_out, uint32_t *meter_out)
+{
+	uint32_t cnt = tbl->count;
+	if (cnt > NPU_SQM_CLIENT_CAP)
+		cnt = NPU_SQM_CLIENT_CAP;
+	for (uint32_t i = 0; i < cnt; i++) {
+		const struct npu_sqm_client_rule *r = &tbl->rules[i];
+		if (!(r->flags & NPU_SQM_CLIENT_FLAG_EN) || !r->ip)
+			continue;
+		if (orig_sip == r->ip && r->ul_kbps > 0U) {
+			if (slot_out) *slot_out = i;
+			if (dir_out) *dir_out = 0U;
+			if (meter_out) *meter_out = NPU_SQM_CLIENT_METER_BASE + i * 2U;
+			return 1;
+		}
+		if ((new_dip == r->ip || orig_dip == r->ip) && r->dl_kbps > 0U) {
+			if (slot_out) *slot_out = i;
+			if (dir_out) *dir_out = 1U;
+			if (meter_out) *meter_out = NPU_SQM_CLIENT_METER_BASE + i * 2U + 1U;
+			return 1;
+		}
+	}
+	return 0;
 }
 
 static uint32_t sqm_restore_word10(uint32_t old_w10, uint32_t pse_port,
@@ -2352,6 +2395,37 @@ static int sqm_prog_meter(uint32_t qdma_base, uint32_t meter_id,
 	return ok;
 }
 
+static void sqm_prog_client_slot(uint32_t slot_idx,
+				 const struct npu_sqm_client_rule *rule,
+				 uint32_t bucket_kib,
+				 volatile struct npu_audit_sram_lock *meter_lock,
+				 volatile struct npu_sqm_stats *sqm_stats)
+{
+	uint32_t ul_id = NPU_SQM_CLIENT_METER_BASE + slot_idx * 2U;
+	uint32_t dl_id = ul_id + 1U;
+	uint32_t en = (rule && (rule->flags & NPU_SQM_CLIENT_FLAG_EN) && rule->ip) ? 1U : 0U;
+	uint32_t ul_rate = en ? rule->ul_kbps : 0U;
+	uint32_t dl_rate = en ? rule->dl_kbps : 0U;
+
+	/* Program on both QDMA0 and QDMA1 so both WAN (pon0/QDMA1) and
+	 * policy-routed side-router (eth0/QDMA0) traffic use exact limits. */
+	sqm_prog_meter(QDMA0_BASE, ul_id, ul_rate, bucket_kib, meter_lock, sqm_stats);
+	sqm_prog_meter(QDMA1_BASE, ul_id, ul_rate, bucket_kib, meter_lock, sqm_stats);
+	sqm_prog_meter(QDMA0_BASE, dl_id, dl_rate, bucket_kib, meter_lock, sqm_stats);
+	sqm_prog_meter(QDMA1_BASE, dl_id, dl_rate, bucket_kib, meter_lock, sqm_stats);
+}
+
+static void sqm_disable_client_meters(uint32_t active_mask,
+				      volatile struct npu_audit_sram_lock *meter_lock,
+				      volatile struct npu_sqm_stats *sqm_stats)
+{
+	for (uint32_t i = 0; i < NPU_SQM_CLIENT_CAP; i++) {
+		if (active_mask & (1U << i))
+			sqm_prog_client_slot(i, (const struct npu_sqm_client_rule *)0,
+					     0U, meter_lock, sqm_stats);
+	}
+}
+
 static void sqm_disable_all_meters(volatile struct npu_audit_sram_lock *meter_lock,
 				   volatile struct npu_sqm_stats *sqm_stats)
 {
@@ -2372,6 +2446,7 @@ static int sqm_rewrite_foe(uint32_t foe_hash, uint32_t foe_dram_base,
 			   volatile struct npu_audit_sram_lock *sram_lock,
 			   const struct npu_sqm_cfg *cfg,
 			   uint8_t sqm_class, int policy, int restore,
+			   uint32_t meter_override, uint8_t want_mark,
 			   volatile struct npu_sqm_stats *sqm_stats,
 			   volatile uint8_t *foe_mark)
 {
@@ -2396,10 +2471,10 @@ static int sqm_rewrite_foe(uint32_t foe_hash, uint32_t foe_dram_base,
 			uint32_t new_w10 = restore ?
 				sqm_restore_word10(old_w10, pse_port, cfg->wan_pse_port,
 						   cfg->wan_chan_override, cfg->wan_chan_orig) :
-				sqm_compute_word10(old_w10, pse_port, cfg->wan_pse_port,
-						   cfg->wan_chan_override, cfg->dl_kbps,
-						   sqm_class, policy, cfg->policy_qos_mode,
-						   &wed_sk, &policy_shaped);
+				sqm_compute_word10_ex(old_w10, pse_port, cfg->wan_pse_port,
+						      cfg->wan_chan_override, cfg->dl_kbps,
+						      sqm_class, policy, cfg->policy_qos_mode,
+						      meter_override, &wed_sk, &policy_shaped);
 			if (new_w10 != old_w10) {
 				wr32(ea + 40U, new_w10);
 				mem_fence();
@@ -2412,9 +2487,11 @@ static int sqm_rewrite_foe(uint32_t foe_hash, uint32_t foe_dram_base,
 						sqm_stats->wed_qid_skipped += wed_sk;
 					if (policy_shaped)
 						sqm_stats->policy_flows_shaped++;
+					if (meter_override != NPU_SQM_METER_NONE)
+						sqm_stats->client_flows_limited++;
 				}
 			}
-			foe_mark[foe_hash] = restore ? 0U : (uint8_t)(0x08U | (sqm_class & 7U));
+			foe_mark[foe_hash] = restore ? 0U : want_mark;
 			ok = 1;
 		}
 		return ok;
@@ -2442,10 +2519,10 @@ static int sqm_rewrite_foe(uint32_t foe_hash, uint32_t foe_dram_base,
 			uint32_t new_w10 = restore ?
 				sqm_restore_word10(old_w10, pse_port, cfg->wan_pse_port,
 						   cfg->wan_chan_override, cfg->wan_chan_orig) :
-				sqm_compute_word10(old_w10, pse_port, cfg->wan_pse_port,
-						   cfg->wan_chan_override, cfg->dl_kbps,
-						   sqm_class, policy, cfg->policy_qos_mode,
-						   &wed_sk, &policy_shaped);
+				sqm_compute_word10_ex(old_w10, pse_port, cfg->wan_pse_port,
+						      cfg->wan_chan_override, cfg->dl_kbps,
+						      sqm_class, policy, cfg->policy_qos_mode,
+						      meter_override, &wed_sk, &policy_shaped);
 			if (new_w10 != old_w10) {
 				words[10] = new_w10;
 				for (uint32_t i = 0; i < 20U; i++)
@@ -2466,6 +2543,8 @@ static int sqm_rewrite_foe(uint32_t foe_hash, uint32_t foe_dram_base,
 							sqm_stats->wed_qid_skipped += wed_sk;
 						if (policy_shaped)
 							sqm_stats->policy_flows_shaped++;
+						if (meter_override != NPU_SQM_METER_NONE)
+							sqm_stats->client_flows_limited++;
 					}
 					ok = 1;
 				} else {
@@ -2475,7 +2554,7 @@ static int sqm_rewrite_foe(uint32_t foe_hash, uint32_t foe_dram_base,
 				ok = 1;
 			}
 			if (ok)
-				foe_mark[foe_hash] = restore ? 0U : (uint8_t)(0x08U | (sqm_class & 7U));
+				foe_mark[foe_hash] = restore ? 0U : want_mark;
 		}
 	} else {
 		sqm_stats->foe_rewrite_fail++;
@@ -2495,7 +2574,8 @@ static void sqm_restore_all_foe(uint32_t foe_dram_base,
 		if (!foe_mark[idx])
 			continue;
 		sqm_rewrite_foe(idx, foe_dram_base, sram_lock, cfg,
-				NPU_SQM_CLASS_BT, 0, 1, sqm_stats, foe_mark);
+				NPU_SQM_CLASS_BT, 0, 1, NPU_SQM_METER_NONE, 0U,
+				sqm_stats, foe_mark);
 	}
 }
 
@@ -2536,6 +2616,8 @@ static uint32_t run_core4(uint32_t arg, volatile struct airoha_npu_aux_slot *slo
 		(volatile uint8_t *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_SQM_FOE_MARK);
 	volatile uint32_t *pol_ready =
 		(volatile uint32_t *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_POL_READY);
+	volatile struct npu_sqm_client_table *cl_shm =
+		(volatile struct npu_sqm_client_table *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_SQM_CLIENTS);
 	struct c6_ctx c6;
 
 	if (hdr->magic != NPU_AUDIT_MAGIC) {
@@ -2564,6 +2646,9 @@ static uint32_t run_core4(uint32_t arg, volatile struct airoha_npu_aux_slot *slo
 		zero_mem32((volatile uint32_t *)&sqm_cfg_shm->gen,
 			   (sizeof(*sqm_cfg_shm) - sizeof(sqm_cfg_shm->meter_lock)) / 4U);
 		sqm_cfg_shm->policy_qos_mode = NPU_SQM_POLICY_SHAPE_NO_CHAN;
+	}
+	if (cl_shm->gen > 0x10000000U || (cl_shm->gen & 1U) || cl_shm->count > NPU_SQM_CLIENT_CAP) {
+		zero_mem32((volatile uint32_t *)cl_shm, sizeof(*cl_shm) / 4U);
 	}
 	zero_mem32((volatile uint32_t *)sqm_pol,
 		   (NPU_SQM_FLOW_POL_CAP * sizeof(struct npu_sqm_flow_pol)) / 4U);
@@ -2615,6 +2700,11 @@ static uint32_t run_core4(uint32_t arg, volatile struct airoha_npu_aux_slot *slo
 	uint32_t wan_rx_kbps = 0, wan_tx_kbps = 0;
 	struct npu_sqm_cfg sqm_cfg;
 	zero_mem32((volatile uint32_t *)&sqm_cfg, sizeof(sqm_cfg) / 4U);
+	struct npu_sqm_client_table cl_cfg;
+	zero_mem32((volatile uint32_t *)&cl_cfg, sizeof(cl_cfg) / 4U);
+	uint32_t cl_last_gen = 0U;
+	uint32_t cl_active_mask = 0U;
+	uint32_t cl_need_prog = 1U;
 
 	uint32_t acc_bound = 0, acc_v4 = 0, acc_v6 = 0, acc_dpi = 0;
 
@@ -2678,9 +2768,18 @@ static uint32_t run_core4(uint32_t arg, volatile struct airoha_npu_aux_slot *slo
 					}
 					sqm_class_acc[cls & 7U]++;
 					uint8_t want_mark = (uint8_t)(0x08U | (cls & 7U));
+					uint32_t cl_slot = 0U, cl_dir = 0U, cl_meter = NPU_SQM_METER_NONE;
+					if (cl_cfg.count > 0U && ptype <= 1U) {
+						uint32_t new_dip = rd32(ea + 24U);
+						if (sqm_client_lookup(&cl_cfg, sip, dip, new_dip,
+								      &cl_slot, &cl_dir, &cl_meter)) {
+							want_mark = (uint8_t)(0x80U | ((cl_dir & 1U) << 5) | (cl_slot & 0x1fU));
+						}
+					}
 					if (sqm_foe_mark[idx] != want_mark) {
 						sqm_rewrite_foe(idx, foe_dram_base, sram_lock,
 								&sqm_cfg, cls, is_pol >= 0, 0,
+								cl_meter, want_mark,
 								sqm_stats, sqm_foe_mark);
 					}
 				}
@@ -2839,6 +2938,22 @@ static uint32_t run_core4(uint32_t arg, volatile struct airoha_npu_aux_slot *slo
 				}
 			}
 
+			uint32_t cg = cl_shm->gen;
+			if (!(cg & 1U) && cg != cl_last_gen) {
+				struct npu_sqm_client_table next_cl;
+				volatile const uint32_t *cs = (volatile const uint32_t *)cl_shm;
+				uint32_t *cd = (uint32_t *)&next_cl;
+				for (uint32_t ci = 0; ci < sizeof(next_cl) / 4U; ci++)
+					cd[ci] = cs[ci];
+				if (cl_shm->gen == cg && next_cl.count <= NPU_SQM_CLIENT_CAP) {
+					uint32_t *dst = (uint32_t *)&cl_cfg;
+					for (uint32_t ci = 0; ci < sizeof(cl_cfg) / 4U; ci++)
+						dst[ci] = cd[ci];
+					cl_last_gen = cg;
+					cl_need_prog = 1U;
+				}
+			}
+
 			if (sqm_cfg.enabled) {
 				uint32_t hold_ms = sqm_cfg.game_hold_ms ? sqm_cfg.game_hold_ms : 3000U;
 				uint32_t game_active = (sqm_game_flows > 0U ||
@@ -2887,6 +3002,27 @@ static uint32_t run_core4(uint32_t arg, volatile struct airoha_npu_aux_slot *slo
 					sqm_stats->last_adjust_reason = reason;
 					sqm_stats->adjust_count++;
 				}
+				if (cl_need_prog || !sqm_was_active) {
+					uint32_t next_mask = 0U;
+					for (uint32_t i = 0; i < NPU_SQM_CLIENT_CAP; i++) {
+						int in_cnt = (i < cl_cfg.count);
+						int active = (in_cnt &&
+							      (cl_cfg.rules[i].flags & NPU_SQM_CLIENT_FLAG_EN) &&
+							      cl_cfg.rules[i].ip &&
+							      (cl_cfg.rules[i].ul_kbps > 0U || cl_cfg.rules[i].dl_kbps > 0U));
+						if (active) {
+							sqm_prog_client_slot(i, &cl_cfg.rules[i], bkt,
+									     &sqm_cfg_shm->meter_lock, sqm_stats);
+							next_mask |= (1U << i);
+						} else if (cl_active_mask & (1U << i)) {
+							sqm_prog_client_slot(i, (const struct npu_sqm_client_rule *)0,
+									     0U, &sqm_cfg_shm->meter_lock, sqm_stats);
+						}
+					}
+					cl_active_mask = next_mask;
+					cl_shm->active_mask = cl_active_mask;
+					cl_need_prog = 0U;
+				}
 				sqm_stats->active = 1U;
 				sqm_stats->sqm_sram_active = 1U;
 				sqm_stats->game_active = game_active;
@@ -2904,6 +3040,9 @@ static uint32_t run_core4(uint32_t arg, volatile struct airoha_npu_aux_slot *slo
 				sqm_game_flows = 0U;
 				sqm_was_active = 1U;
 			} else if (sqm_was_active) {
+				sqm_disable_client_meters(cl_active_mask, &sqm_cfg_shm->meter_lock, sqm_stats);
+				cl_active_mask = 0U;
+				cl_shm->active_mask = 0U;
 				sqm_disable_all_meters(&sqm_cfg_shm->meter_lock, sqm_stats);
 				sqm_restore_all_foe(foe_dram_base, sram_lock, &sqm_cfg,
 						    sqm_stats, sqm_foe_mark);
@@ -2919,6 +3058,9 @@ static uint32_t run_core4(uint32_t arg, volatile struct airoha_npu_aux_slot *slo
 	}
 
 	if (sqm_was_active) {
+		sqm_disable_client_meters(cl_active_mask, &sqm_cfg_shm->meter_lock, sqm_stats);
+		cl_active_mask = 0U;
+		cl_shm->active_mask = 0U;
 		sqm_disable_all_meters(&sqm_cfg_shm->meter_lock, sqm_stats);
 		sqm_restore_all_foe(foe_dram_base, sram_lock, &sqm_cfg,
 				    sqm_stats, sqm_foe_mark);

@@ -2493,9 +2493,109 @@ get_sqm_status() {
 	local sqm_obj prebind_obj
 	sqm_obj=$(printf '%s' "$status_json" | jsonfilter -q -e '@.sqm' 2>/dev/null); [ -n "$sqm_obj" ] || sqm_obj='{}'
 	prebind_obj=$(printf '%s' "$status_json" | jsonfilter -q -e '@.prebind' 2>/dev/null); [ -n "$prebind_obj" ] || prebind_obj='{}'
-	printf '{"available":%s,"running":%s,"qos_debugfs_available":%s,"config":%s,"sqm":%s,"prebind":%s,"policy":%s,"sqm_qos":"%s"}\n' \
+	printf '{"available":%s,"running":%s,"qos_debugfs_available":%s,"config":%s,"client_limits":%s,"sqm":%s,"prebind":%s,"policy":%s,"sqm_qos":"%s"}\n' \
 		"$available" "$running" "$( [ -r /sys/kernel/debug/ppe/sqm_qos ] && echo true || echo false )" \
-		"$cfg" "$sqm_obj" "$prebind_obj" "$pol_json" "$sqm_qos"
+		"$cfg" "$(sqm_clients_json)" "$sqm_obj" "$prebind_obj" "$pol_json" "$sqm_qos"
+}
+
+sqm_clients_json() {
+	local out="[" first=1 idx=0 sec en ip ul dl cmt
+	while :; do
+		sec="airoha_npu_audit.@client_limit[$idx]"
+		uci -q get "$sec" >/dev/null 2>&1 || break
+		en=$(uci -q get "$sec.enabled" 2>/dev/null); audit_num "$en" 0 1 || en=0
+		ip=$( (uci -q get "$sec.ip" 2>/dev/null || true) | tr -cd '0-9.' )
+		ul=$(uci -q get "$sec.ul_kbps" 2>/dev/null); audit_num "$ul" 0 10000000 || ul=0
+		dl=$(uci -q get "$sec.dl_kbps" 2>/dev/null); audit_num "$dl" 0 10000000 || dl=0
+		cmt=$( (uci -q get "$sec.comment" 2>/dev/null || true) | tr -d '\\"\r\n\t' )
+		[ "$first" = 1 ] || out="${out},"
+		first=0
+		out="${out}{\"enabled\":${en},\"ip\":\"${ip}\",\"ul_kbps\":${ul},\"dl_kbps\":${dl},\"comment\":\"${cmt}\"}"
+		idx=$((idx + 1))
+	done
+	printf '%s]' "$out"
+}
+
+valid_ipv4() {
+	local ip="$1" o1 o2 o3 o4 rest
+	case "$ip" in ''|*[![:digit:].]*) return 1 ;; esac
+	IFS=. read -r o1 o2 o3 o4 rest <<EOF
+$ip
+EOF
+	[ -n "$o1" ] && [ -n "$o2" ] && [ -n "$o3" ] && [ -n "$o4" ] && [ -z "$rest" ] || return 1
+	audit_num "$o1" 0 255 && audit_num "$o2" 0 255 && audit_num "$o3" 0 255 && audit_num "$o4" 0 255 || return 1
+	[ "$ip" != "0.0.0.0" ]
+}
+
+set_sqm_clients() {
+	local input="$1" keys k idx=0 count=0 seen=" "
+	. /usr/share/libubox/jshn.sh
+	json_init; json_load "$input" 2>/dev/null || { echo '{"ok":false,"error":"invalid JSON"}'; return; }
+	json_select clients 2>/dev/null || { echo '{"ok":false,"error":"clients must be array"}'; return; }
+	json_get_keys keys
+	for k in $keys; do
+		count=$((count + 1))
+	done
+	[ "$count" -le 27 ] || { echo '{"ok":false,"error":"maximum 27 client limits allowed"}'; return; }
+	local tmp="/tmp/sqm-clients-$$.uci"
+	: > "$tmp"
+	for k in $keys; do
+		local en ip ul dl cmt="" kind
+		json_select "$k" 2>/dev/null || { rm -f "$tmp"; echo '{"ok":false,"error":"invalid client entry"}'; return; }
+		json_get_type kind enabled
+		if [ -n "$kind" ]; then
+			[ "$kind" = int ] || { rm -f "$tmp"; echo '{"ok":false,"error":"enabled must be integer"}'; return; }
+			json_get_var en enabled
+		else
+			en=1
+		fi
+		json_get_type kind ip
+		[ "$kind" = string ] || { rm -f "$tmp"; echo '{"ok":false,"error":"ip must be string"}'; return; }
+		json_get_var ip ip
+		json_get_type kind ul_kbps
+		if [ -n "$kind" ]; then
+			[ "$kind" = int ] || { rm -f "$tmp"; echo '{"ok":false,"error":"ul_kbps must be integer"}'; return; }
+			json_get_var ul ul_kbps
+		else
+			ul=0
+		fi
+		json_get_type kind dl_kbps
+		if [ -n "$kind" ]; then
+			[ "$kind" = int ] || { rm -f "$tmp"; echo '{"ok":false,"error":"dl_kbps must be integer"}'; return; }
+			json_get_var dl dl_kbps
+		else
+			dl=0
+		fi
+		json_get_type kind comment
+		if [ "$kind" = string ]; then
+			json_get_var cmt comment
+			cmt=$(printf '%s' "$cmt" | tr -d '\\"\r\n\t'\''' | cut -c1-48)
+		fi
+		json_select ..
+		audit_num "$en" 0 1 || { rm -f "$tmp"; echo '{"ok":false,"error":"enabled must be 0 or 1"}'; return; }
+		valid_ipv4 "$ip" || { rm -f "$tmp"; printf '{"ok":false,"error":"invalid IPv4: %s"}\n' "$(printf '%s' "$ip" | tr -cd 'a-zA-Z0-9._-')"; return; }
+		audit_num "$ul" 0 10000000 || { rm -f "$tmp"; echo '{"ok":false,"error":"invalid ul_kbps"}'; return; }
+		audit_num "$dl" 0 10000000 || { rm -f "$tmp"; echo '{"ok":false,"error":"invalid dl_kbps"}'; return; }
+		case "$seen" in *" $ip "*) rm -f "$tmp"; printf '{"ok":false,"error":"duplicate IP: %s"}\n' "$ip"; return ;; esac
+		seen="${seen}${ip} "
+		printf '%s\t%s\t%s\t%s\t%s\n' "$en" "$ip" "$ul" "$dl" "$cmt" >> "$tmp"
+	done
+	[ -x /etc/init.d/airoha-npu-audit ] || { rm -f "$tmp"; echo '{"ok":false,"error":"auditor service unavailable"}'; return; }
+	[ -f /etc/config/airoha_npu_audit ] || touch /etc/config/airoha_npu_audit 2>/dev/null
+	while uci -q delete airoha_npu_audit.@client_limit[0] >/dev/null 2>&1; do :; done
+	while IFS="$(printf '\t')" read -r en ip ul dl cmt; do
+		local sid
+		sid=$(uci -q add airoha_npu_audit client_limit) || { rm -f "$tmp"; echo '{"ok":false,"error":"config write failed"}'; return; }
+		uci -q set "airoha_npu_audit.${sid}.enabled=$en" &&
+		uci -q set "airoha_npu_audit.${sid}.ip=$ip" &&
+		uci -q set "airoha_npu_audit.${sid}.ul_kbps=$ul" &&
+		uci -q set "airoha_npu_audit.${sid}.dl_kbps=$dl" &&
+		uci -q set "airoha_npu_audit.${sid}.comment=$cmt" || { rm -f "$tmp"; echo '{"ok":false,"error":"config write failed"}'; return; }
+	done < "$tmp"
+	rm -f "$tmp"
+	uci -q commit airoha_npu_audit || { echo '{"ok":false,"error":"config commit failed"}'; return; }
+	/etc/init.d/airoha-npu-audit reload >/dev/null 2>&1 || { echo '{"ok":false,"error":"reload failed"}'; return; }
+	printf '{"ok":true,"status":%s}\n' "$(get_sqm_status)"
 }
 
 set_sqm_config() {
@@ -2583,7 +2683,7 @@ set_sqm_config() {
 
 case "$1" in
 	list)
-		echo '{"getStatus":{"skip_ppe_counts":"bool"},"getPpeEntries":{},"getFrameEngine":{},"setGovernor":{"governor":"str"},"setMinFreq":{"freq":"int"},"setMaxFreq":{"freq":"int"},"setOverclock":{"freq_mhz":"int"},"setPpeBindRate":{"rate":"int"},"lookupPolicyRoute":{"ip":"str"},"resetCpuFreq":{},"getAuditSnapshot":{},"getSqmStatus":{},"readOafFile":{"target":"str","offset":"int","length":"int"},"setAuditConfig":{"enabled":"int","dpi_mode":"int","port_scan_thresh":"int","fanout_thresh":"int","flow_flood_thresh":"int","max_sample_pkts":"int"},"setAuditRules":{"rules":"array"},"setSqmConfig":{"enabled":"int","ul_kbps":"int","dl_kbps":"int","bulk_pct_idle":"int","bulk_pct_game":"int","bt_pct_idle":"int","bt_pct_game":"int","bucket_kib":"int","game_hold_ms":"int","auto_demote":"int","auto_demote_sec":"int","wred":"int","wed_ch8_kbps":"int","policy_qos_mode":"int","rtt_probe":"int","rtt_thresh_ms":"int","dscp_mark":"int","wan_if":"str"},"uploadOafFile":{"target":"str","mode":"str","hex":"str"},"compileOafDb":{},"clearOafRules":{"target":"str"}}'
+		echo '{"getStatus":{"skip_ppe_counts":"bool"},"getPpeEntries":{},"getFrameEngine":{},"setGovernor":{"governor":"str"},"setMinFreq":{"freq":"int"},"setMaxFreq":{"freq":"int"},"setOverclock":{"freq_mhz":"int"},"setPpeBindRate":{"rate":"int"},"lookupPolicyRoute":{"ip":"str"},"resetCpuFreq":{},"getAuditSnapshot":{},"getSqmStatus":{},"readOafFile":{"target":"str","offset":"int","length":"int"},"setAuditConfig":{"enabled":"int","dpi_mode":"int","port_scan_thresh":"int","fanout_thresh":"int","flow_flood_thresh":"int","max_sample_pkts":"int"},"setAuditRules":{"rules":"array"},"setSqmConfig":{"enabled":"int","ul_kbps":"int","dl_kbps":"int","bulk_pct_idle":"int","bulk_pct_game":"int","bt_pct_idle":"int","bt_pct_game":"int","bucket_kib":"int","game_hold_ms":"int","auto_demote":"int","auto_demote_sec":"int","wred":"int","wed_ch8_kbps":"int","policy_qos_mode":"int","rtt_probe":"int","rtt_thresh_ms":"int","dscp_mark":"int","wan_if":"str"},"setSqmClients":{"clients":"array"},"uploadOafFile":{"target":"str","mode":"str","hex":"str"},"compileOafDb":{},"clearOafRules":{"target":"str"}}'
 		;;
 	call)
 		case "$2" in
@@ -2631,7 +2731,7 @@ case "$1" in
 			readOafFile)
 				read_oaf_file "$(cat)"
 				;;
-			setAuditConfig|setAuditRules|setSqmConfig|uploadOafFile|compileOafDb|clearOafRules)
+			setAuditConfig|setAuditRules|setSqmConfig|setSqmClients|uploadOafFile|compileOafDb|clearOafRules)
 				input=$(cat)
 				if mkdir /var/lock/luci-airoha-audit 2>/dev/null; then
 					trap 'rmdir /var/lock/luci-airoha-audit 2>/dev/null' EXIT
@@ -2639,6 +2739,7 @@ case "$1" in
 						setAuditConfig) set_audit_config "$input" ;;
 						setAuditRules) set_audit_rules "$input" ;;
 						setSqmConfig) set_sqm_config "$input" ;;
+						setSqmClients) set_sqm_clients "$input" ;;
 						uploadOafFile) upload_oaf_file "$input" ;;
 						compileOafDb) compile_oaf_db ;;
 						clearOafRules) clear_oaf_rules "$input" ;;

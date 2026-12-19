@@ -26,6 +26,13 @@ var callSetSqmConfig = rpc.declare({
 	expect: {}
 });
 
+var callSetSqmClients = rpc.declare({
+	object: 'luci.airoha_npu',
+	method: 'setSqmClients',
+	params: [ 'clients' ],
+	expect: {}
+});
+
 var MODE_LABELS = {
 	0: '空闲（IDLE）',
 	1: '游戏保护（GAME）',
@@ -48,6 +55,16 @@ function fmtKbps(v) {
 	if (!v) return '0';
 	if (v >= 1000) return (v / 1000).toFixed(v % 1000 === 0 ? 0 : 1) + ' Mbps';
 	return v + ' kbps';
+}
+
+function popcount(n) {
+	n = Number(n || 0) >>> 0;
+	var c = 0;
+	while (n) {
+		c += n & 1;
+		n >>>= 1;
+	}
+	return c;
 }
 
 function statCell(label, value, id) {
@@ -92,6 +109,7 @@ return view.extend({
 		set('sqm-st-meter', (sqm.meter_prog_ok || 0) + ' / 失败 ' + (sqm.meter_prog_fail || 0));
 		set('sqm-st-foe', (sqm.foe_rewrite_ok || 0) + ' / 恢复 ' + (sqm.foe_restored || 0));
 		set('sqm-st-policy', '策略受控 ' + (sqm.policy_flows_shaped || 0) + ' / 退休 ' + (sqm.policy_retires || 0));
+		set('sqm-st-clients', '活跃槽位 ' + popcount(sqm.client_limits_active_mask || 0) + ' / 受控流 ' + (sqm.client_flows_limited || 0));
 		set('sqm-st-prebind', '已喂入 ' + (pb.fed || 0) + ' / 已解析 ' + (pb.consumed || 0) + ' / 丢包 ' + (pb.dropped || 0));
 		set('sqm-st-compat',
 			'引擎 ' + (pol.policy_engine || '—') +
@@ -215,6 +233,7 @@ return view.extend({
 					statCell('Meter 写入', '—', 'sqm-st-meter'),
 					statCell('FOE 改写 / 恢复', '—', 'sqm-st-foe'),
 					statCell('策略路由协同', '—', 'sqm-st-policy'),
+					statCell('客户端硬件限速', '—', 'sqm-st-clients'),
 					statCell('Pre-bind 首包环', '—', 'sqm-st-prebind'),
 					statCell('兼容性门禁', '—', 'sqm-st-compat')
 				])
@@ -255,6 +274,8 @@ return view.extend({
 
 			E('div', { class: 'cbi-page-actions' }, [ saveBtn ]),
 
+			this.buildClientSection((initial && initial.client_limits) || []),
+
 			E('div', { class: 'cbi-section' }, [
 				E('h3', {}, 'QDMA 硬件通道与队列计数（debugfs）'),
 				E('pre', {
@@ -273,6 +294,95 @@ return view.extend({
 		}, 3);
 
 		return viewNode;
+	},
+
+	buildClientSection: function(initialClients) {
+		var self = this;
+		var tbody = E('tbody', {});
+		var rows = [];
+
+		var addRow = function(item) {
+			if (rows.length >= 27) {
+				ui.addNotification(null, E('p', '最多支持 27 条客户端限速规则（TRTCM Meter 72~125）。'), 'warning');
+				return;
+			}
+			item = item || { enabled: 1, ip: '', ul_kbps: 0, dl_kbps: 0, comment: '' };
+			var enEl = E('input', { type: 'checkbox', class: 'cbi-input-checkbox' });
+			enEl.checked = Number(item.enabled) === 1;
+			var ipEl = E('input', { type: 'text', class: 'cbi-input-text', placeholder: '192.168.99.x', value: item.ip || '', style: 'width:150px;' });
+			var ulEl = E('input', { type: 'number', class: 'cbi-input-text', min: '0', max: '10000000', step: '1000', value: String(item.ul_kbps || 0), style: 'width:120px;' });
+			var dlEl = E('input', { type: 'number', class: 'cbi-input-text', min: '0', max: '10000000', step: '1000', value: String(item.dl_kbps || 0), style: 'width:120px;' });
+			var cmtEl = E('input', { type: 'text', class: 'cbi-input-text', placeholder: '备注（可选）', value: item.comment || '', style: 'width:160px;' });
+			var entry = { enabled: enEl, ip: ipEl, ul_kbps: ulEl, dl_kbps: dlEl, comment: cmtEl };
+			var tr = E('tr', { class: 'tr' }, [
+				E('td', { class: 'td' }, enEl),
+				E('td', { class: 'td' }, ipEl),
+				E('td', { class: 'td' }, ulEl),
+				E('td', { class: 'td' }, dlEl),
+				E('td', { class: 'td' }, cmtEl),
+				E('td', { class: 'td' }, E('button', {
+					class: 'cbi-button cbi-button-remove',
+					click: function() {
+						var idx = rows.indexOf(entry);
+						if (idx >= 0) rows.splice(idx, 1);
+						if (tr.parentNode) tr.parentNode.removeChild(tr);
+					}
+				}, '删除'))
+			]);
+			rows.push(entry);
+			tbody.appendChild(tr);
+		};
+
+		(initialClients || []).forEach(addRow);
+
+		var addBtn = E('button', {
+			class: 'cbi-button cbi-button-add',
+			click: function() { addRow(); }
+		}, '添加客户端');
+
+		var saveClBtn = E('button', {
+			class: 'cbi-button cbi-button-apply',
+			style: 'margin-left:8px;',
+			click: ui.createHandlerFn(this, function() {
+				var list = rows.map(function(r) {
+					return {
+						enabled: r.enabled.checked ? 1 : 0,
+						ip: (r.ip.value || '').trim(),
+						ul_kbps: parseInt(r.ul_kbps.value, 10) || 0,
+						dl_kbps: parseInt(r.dl_kbps.value, 10) || 0,
+						comment: (r.comment.value || '').trim()
+					};
+				});
+				return callSetSqmClients(list).then(function(res) {
+					if (!res || !res.ok) {
+						ui.addNotification(null, E('p', '保存客户端限速失败：' + ((res && res.error) || '未知错误')), 'error');
+						return;
+					}
+					if (res.status) self.updateLive(res.status);
+					ui.addNotification(null, E('p', '客户端 IP 限速已保存并下发至 NPU（需启用上方 NPU QoS 总开关后生效）。'), 'info');
+				}).catch(function(err) {
+					ui.addNotification(null, E('p', '调用失败：' + err.message), 'error');
+				});
+			})
+		}, '保存客户端限速');
+
+		return E('div', { class: 'cbi-section' }, [
+			E('h3', {}, '客户端 IP 硬件限速（TRTCM Meter 72~125，最多 27 条）'),
+			E('div', { class: 'cbi-section-descr' },
+				'按客户端 IPv4 绑定独立上下行硬件令牌桶（QDMA0/QDMA1 同步编程，兼顾主出口与策略路由旁路由，0 表示该方向不限速）。需启用上方“NPU QoS / SQM”总开关后生效；仅想做客户端限速时可将全局上下行设为线路最大值。'),
+			E('table', { class: 'table' }, [
+				E('tr', { class: 'tr table-titles' }, [
+					E('th', { class: 'th' }, '启用'),
+					E('th', { class: 'th' }, '客户端 IPv4'),
+					E('th', { class: 'th' }, '上行限速 (kbps)'),
+					E('th', { class: 'th' }, '下行限速 (kbps)'),
+					E('th', { class: 'th' }, '备注'),
+					E('th', { class: 'th' }, '操作')
+				]),
+				tbody
+			]),
+			E('div', { style: 'padding:10px 0;' }, [ addBtn, saveClBtn ])
+		]);
 	},
 
 	handleSave: null,

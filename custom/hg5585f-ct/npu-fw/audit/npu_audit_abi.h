@@ -56,6 +56,7 @@ typedef unsigned short uint16_t;
 #define NPU_AUDIT_OFF_SQM_FLOW_POL	0xE1000U /* matches kernel 0x601000 */
 #define NPU_AUDIT_OFF_SQM_FOE_MARK	0xF5000U
 #define NPU_AUDIT_OFF_POL_READY		0xFD100U /* matches kernel 0x61d100 */
+#define NPU_AUDIT_OFF_SQM_CLIENTS	0xFD200U /* 27 client IPv4 rules (448 B) */
 #define NPU_SQM_POL_READY		0x504f4c31U /* "POL1" */
 #define NPU_AUDIT_FOE_PREBIND		0xfffeU
 
@@ -382,6 +383,9 @@ struct npu_audit_prebind_slot {
 #define NPU_SQM_METER_UL_CEIL		69U
 #define NPU_SQM_METER_DL_POLICY_Q3	70U
 #define NPU_SQM_METER_WED_CH8		71U
+#define NPU_SQM_CLIENT_METER_BASE	72U /* 72..125 (54 meters: 27 * ul/dl) */
+#define NPU_SQM_CLIENT_CAP		27U
+#define NPU_SQM_CLIENT_FLAG_EN		0x01U
 #define NPU_SQM_METER_NONE		0x7fU
 
 #define NPU_SQM_FLAG_DSCP_MARK		0x00000001U
@@ -453,6 +457,21 @@ struct npu_sqm_cfg {
 	uint32_t reserved[2];
 };
 
+struct npu_sqm_client_rule {
+	uint32_t ip;      /* host-order IPv4 */
+	uint32_t ul_kbps; /* 0 = unlimited */
+	uint32_t dl_kbps; /* 0 = unlimited */
+	uint32_t flags;   /* bit 0 = enabled */
+};
+
+struct npu_sqm_client_table {
+	uint32_t gen;         /* odd while updating, even when ready */
+	uint32_t count;       /* 0..NPU_SQM_CLIENT_CAP */
+	uint32_t active_mask; /* slots programmed by Core 4 */
+	uint32_t reserved;
+	struct npu_sqm_client_rule rules[NPU_SQM_CLIENT_CAP];
+};
+
 /* Offset 0xC7000 (256 bytes) */
 struct npu_sqm_stats {
 	uint32_t active;
@@ -492,7 +511,8 @@ struct npu_sqm_stats {
 	uint32_t policy_flows_shaped;
 	uint32_t policy_retires;
 	uint32_t sqm_sram_active;
-	uint32_t reserved[13];
+	uint32_t client_flows_limited;
+	uint32_t reserved[12];
 };
 
 /* Offset 0xE1000 (2048 * 40 = 81920 bytes) */
@@ -618,6 +638,8 @@ _Static_assert(sizeof(struct npu_audit_prebind_slot) == 2576, "prebind slot size
 _Static_assert(sizeof(struct npu_audit_bakery_lock) == 32, "bakery lock size");
 _Static_assert(sizeof(struct npu_sqm_v6_policy) == 48, "sqm v6 policy size");
 _Static_assert(sizeof(struct npu_sqm_cfg) == 128, "sqm cfg size");
+_Static_assert(sizeof(struct npu_sqm_client_rule) == 16, "sqm client rule size");
+_Static_assert(sizeof(struct npu_sqm_client_table) == 448, "sqm client table size");
 _Static_assert(sizeof(struct npu_sqm_stats) == 256, "sqm stats size");
 _Static_assert(sizeof(struct npu_sqm_flow_pol) == 40, "sqm flow pol size");
 _Static_assert(sizeof(struct npu_oaf_app_count) == 12, "oaf app count size");
@@ -653,7 +675,8 @@ _Static_assert(NPU_AUDIT_OFF_PREBIND_RING + sizeof(struct npu_audit_prebind_hdr)
 _Static_assert(NPU_AUDIT_OFF_HTTP_TARGETS + NPU_AUDIT_L7_CAP * sizeof(struct npu_audit_http_target) <= NPU_AUDIT_OFF_SQM_FLOW_POL, "http targets overlap");
 _Static_assert(NPU_AUDIT_OFF_SQM_FLOW_POL + NPU_SQM_FLOW_POL_CAP * sizeof(struct npu_sqm_flow_pol) <= NPU_AUDIT_OFF_SQM_FOE_MARK, "sqm flow pol overlap");
 _Static_assert(NPU_AUDIT_OFF_SQM_FOE_MARK + NPU_AUDIT_FOE_MAX <= NPU_AUDIT_OFF_POL_READY, "sqm foe mark overlap");
-_Static_assert(NPU_AUDIT_OFF_POL_READY + 4U <= 0x100000U, "pol ready outside shm");
+_Static_assert(NPU_AUDIT_OFF_POL_READY + 4U <= NPU_AUDIT_OFF_SQM_CLIENTS, "pol ready overlap");
+_Static_assert(NPU_AUDIT_OFF_SQM_CLIENTS + sizeof(struct npu_sqm_client_table) <= 0x100000U, "sqm clients outside shm");
 #endif
 
 #endif /* NPU_AUDIT_ABI_H */

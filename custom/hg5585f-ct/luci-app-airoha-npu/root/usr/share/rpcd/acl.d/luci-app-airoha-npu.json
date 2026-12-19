@@ -14,7 +14,7 @@
 		},
 		"write": {
 			"ubus": {
-				"luci.airoha_npu": [ "setGovernor", "setMinFreq", "setMaxFreq", "setOverclock", "resetCpuFreq", "setPpeBindRate", "setAuditConfig", "setAuditRules", "setSqmConfig", "uploadOafFile", "compileOafDb", "clearOafRules" ],
+				"luci.airoha_npu": [ "setGovernor", "setMinFreq", "setMaxFreq", "setOverclock", "resetCpuFreq", "setPpeBindRate", "setAuditConfig", "setAuditRules", "setSqmConfig", "setSqmClients", "uploadOafFile", "compileOafDb", "clearOafRules" ],
 				"luci.npu_policy": [ "getStatus", "reload", "flush" ]
 			},
 			"uci": [ "npu_policy" ],

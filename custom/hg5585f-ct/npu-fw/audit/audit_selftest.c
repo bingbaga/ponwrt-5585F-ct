@@ -787,6 +787,68 @@ int main(int argc, char **argv)
 		puts("PASS 13: ABI v4 pre-bind PQ ClientHello, SQM policy-route safety, and retirement");
 	}
 
+	{
+		/* Per-client IPv4 rate-limit lookup & word[10] meter override safety */
+		struct npu_sqm_client_table cl;
+		memset(&cl, 0, sizeof(cl));
+		cl.count = 2U;
+		cl.rules[0].ip = 0xc0a863b5U; /* 192.168.99.181 */
+		cl.rules[0].ul_kbps = 20000U;
+		cl.rules[0].dl_kbps = 80000U;
+		cl.rules[0].flags = NPU_SQM_CLIENT_FLAG_EN;
+		cl.rules[1].ip = 0xc0a863b6U; /* 192.168.99.182 (disabled) */
+		cl.rules[1].ul_kbps = 10000U;
+		cl.rules[1].dl_kbps = 10000U;
+		cl.rules[1].flags = 0U;
+
+		uint32_t slot = 99U, dir = 99U, meter = 0U;
+		/* Client upload: orig_sip matches */
+		assert(sqm_client_lookup(&cl, 0xc0a863b5U, 0x01010101U, 0x01010101U,
+					 &slot, &dir, &meter) == 1);
+		assert(slot == 0U && dir == 0U && meter == NPU_SQM_CLIENT_METER_BASE);
+		/* Client NAT download: new_dip matches */
+		assert(sqm_client_lookup(&cl, 0x01010101U, 0xc0a8c764U, 0xc0a863b5U,
+					 &slot, &dir, &meter) == 1);
+		assert(slot == 0U && dir == 1U && meter == NPU_SQM_CLIENT_METER_BASE + 1U);
+		/* Disabled rule never matches */
+		assert(sqm_client_lookup(&cl, 0xc0a863b6U, 0x01010101U, 0x01010101U,
+					 &slot, &dir, &meter) == 0);
+		/* Unmatched IP falls through to global SQM */
+		assert(sqm_client_lookup(&cl, 0xc0a86301U, 0x08080808U, 0xc0a86301U,
+					 &slot, &dir, &meter) == 0);
+
+		/* Non-WAN policy flow in SHAPE_NO_CHAN gets client meter without changing channel */
+		uint32_t orig_w10 = (5U << AIROHA_FOE_CHAN_SHIFT) | (NPU_SQM_METER_NONE << AIROHA_FOE_SHAPER_SHIFT);
+		uint32_t wed_sk = 0U;
+		int pol_shaped = 0;
+		uint32_t cl_w10 = sqm_compute_word10_ex(orig_w10, 1U, 2U, 3U, 500000U,
+							NPU_SQM_CLASS_BULK, 1,
+							NPU_SQM_POLICY_SHAPE_NO_CHAN,
+							NPU_SQM_CLIENT_METER_BASE,
+							&wed_sk, &pol_shaped);
+		assert(((cl_w10 & AIROHA_FOE_CHAN_MASK) >> AIROHA_FOE_CHAN_SHIFT) == 5U);
+		assert(((cl_w10 & AIROHA_FOE_SHAPER_MASK) >> AIROHA_FOE_SHAPER_SHIFT) == NPU_SQM_CLIENT_METER_BASE);
+		assert(pol_shaped == 1);
+
+		/* Wi-Fi GDM3 keeps qid=0 with client meter */
+		uint32_t wf_w10 = sqm_compute_word10_ex(orig_w10, FE_PSE_PORT_GDM3, 2U, 3U, 500000U,
+							NPU_SQM_CLASS_GAME, 0,
+							NPU_SQM_POLICY_SHAPE_NO_CHAN,
+							NPU_SQM_CLIENT_METER_BASE + 1U,
+							&wed_sk, &pol_shaped);
+		assert(((wf_w10 & AIROHA_FOE_QID_MASK) >> AIROHA_FOE_QID_SHIFT) == 0U);
+		assert(((wf_w10 & AIROHA_FOE_SHAPER_MASK) >> AIROHA_FOE_SHAPER_SHIFT) == NPU_SQM_CLIENT_METER_BASE + 1U);
+
+		/* BYPASS still leaves non-WAN policy flow untouched */
+		uint32_t bp_w10 = sqm_compute_word10_ex(orig_w10, 1U, 2U, 3U, 500000U,
+							NPU_SQM_CLASS_BULK, 1,
+							NPU_SQM_POLICY_BYPASS,
+							NPU_SQM_CLIENT_METER_BASE,
+							&wed_sk, &pol_shaped);
+		assert(bp_w10 == orig_w10);
+		puts("PASS 17: per-client IPv4 TRTCM meter lookup & policy/WED safety");
+	}
+
 	if (argc > 1) test_real_oaf(argv[1]);
 	puts("ALL NPU AUDIT SELFTESTS PASSED!");
 	return 0;
