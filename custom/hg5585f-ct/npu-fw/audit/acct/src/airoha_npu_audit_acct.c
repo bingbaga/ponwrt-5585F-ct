@@ -184,7 +184,10 @@ static void acct_walk(struct work_struct *work)
 	if (!acct || !acct->enabled)
 		return;
 	rcu_read_lock();
-	nf_conntrack_get_ht(&hash, &size);
+	/* nf_conntrack_generation is not exported to modules; the nulls
+	 * marker check below restarts a bucket if the table is resized. */
+	size = nf_conntrack_htable_size;
+	hash = nf_conntrack_hash;
 	acct->walk_id++;
 	acct->seq |= 1U;
 	writel(acct->seq, acct->region);
