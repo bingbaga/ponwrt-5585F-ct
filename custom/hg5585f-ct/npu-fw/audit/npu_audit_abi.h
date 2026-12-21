@@ -9,7 +9,7 @@ typedef unsigned short uint16_t;
 #endif
 
 #define NPU_AUDIT_MAGIC			0x4e505541U /* "NPUA" */
-#define NPU_AUDIT_ABI_VERSION		3U
+#define NPU_AUDIT_ABI_VERSION		4U
 
 #define NPU_AUDIT_SHM_PHYS		0x84520000U
 #define NPU_AUDIT_SHM_UNCACHED		0x44520000U
@@ -36,6 +36,9 @@ typedef unsigned short uint16_t;
 #define NPU_AUDIT_OFF_FOE_SIG		0x20000U /* 32768 * 2 bytes (Core 5) */
 #define NPU_AUDIT_OFF_SEEN_SIG		0x30000U /* 32768 * 2 bytes (Core 4) */
 #define NPU_AUDIT_OFF_CLIENT_SETS	0x40000U /* Core 4 per-client port/ip sets */
+/* ABI v4: real per-client traffic aggregated by Core 4 from kernel flow records */
+#define NPU_AUDIT_OFF_CLIENT_TRAFFIC	0x43400U /* 64 clients * 32 bytes */
+#define NPU_AUDIT_OFF_CLIENT_PORTS	0x44000U /* 64 clients * NPU_AUDIT_PORTS_PER_CLIENT * 16 bytes */
 #define NPU_AUDIT_OFF_CORE6_HDR		0x4f000U
 #define NPU_AUDIT_OFF_RULES		0x50000U
 #define NPU_AUDIT_OFF_RULE_HITS		0x54000U
@@ -55,6 +58,41 @@ typedef unsigned short uint16_t;
 #define NPU_AUDIT_RULE_HIT_CAP		128U
 
 #define NPU_AUDIT_CLIENT_SET_CAP	32U
+#define NPU_AUDIT_PORTS_PER_CLIENT	16U
+
+/* Kernel -> Core 4 flow records live outside the 1 MiB SHM, in the free NPU
+ * reserved DRAM between the audit rings and the tunnel rings. */
+#define NPU_AUDIT_FLOW_REC_PHYS		0x84700000U
+#define NPU_AUDIT_FLOW_REC_UNCACHED	0x44700000U
+#define NPU_AUDIT_FLOW_REC_MAGIC	0x4e504652U /* "NPFR" */
+#define NPU_AUDIT_FLOW_REC_CAP		4096U
+
+struct npu_audit_flow_rec_hdr {
+	uint32_t magic;
+	uint32_t count;    /* records following this header */
+	uint32_t seq;      /* odd while the kernel is writing, even when stable */
+	uint32_t walk_ms;
+};
+
+struct npu_audit_flow_rec {
+	uint32_t client_ip; /* host byte order LAN host */
+	uint32_t tx_bytes;  /* upload delta since the previous walk */
+	uint32_t rx_bytes;  /* download delta since the previous walk */
+	uint32_t key;       /* proto << 24 | dport << 8 */
+};
+
+struct npu_audit_client_traffic {
+	uint32_t tx_lo, tx_hi, rx_lo, rx_hi;       /* cumulative LAN host upload/download */
+	uint32_t tcp_lo, tcp_hi, udp_lo, udp_hi;   /* cumulative TCP / UDP (both directions) */
+};
+
+struct npu_audit_client_port {
+	uint32_t tx_bytes, rx_bytes; /* cumulative per (proto, dport) */
+	uint16_t dport;
+	uint8_t proto;
+	uint8_t flags;
+	uint32_t reserved;
+};
 
 /* L7 event types */
 #define NPU_AUDIT_L7_NONE		0U
@@ -417,6 +455,9 @@ struct npu_audit_oaf_telem {
 	uint32_t classified_events, unclassified_events, active_oaf_gen, edge_count;
 	uint32_t cat_hits[NPU_OAF_MAX_CATS];
 	uint32_t cat_bytes_lo[NPU_OAF_MAX_CATS], cat_bytes_hi[NPU_OAF_MAX_CATS];
+	/* ABI v4: real bytes per category from kernel flow records (port rules) */
+	uint32_t cat_tx_lo[NPU_OAF_MAX_CATS], cat_tx_hi[NPU_OAF_MAX_CATS];
+	uint32_t cat_rx_lo[NPU_OAF_MAX_CATS], cat_rx_hi[NPU_OAF_MAX_CATS];
 	struct npu_oaf_top_app top_apps[NPU_OAF_TOP_CAP];
 	struct npu_oaf_edge sankey_edges[NPU_OAF_EDGE_CAP];
 	uint32_t seq;
@@ -445,6 +486,10 @@ _Static_assert(sizeof(struct npu_audit_l7_event) == 160, "l7 event size");
 _Static_assert(__builtin_offsetof(struct npu_audit_l7_event, host) == 64, "l7 host offset");
 _Static_assert(__builtin_offsetof(struct npu_audit_l7_event, payload_head) == 144, "l7 payload offset");
 _Static_assert(sizeof(struct npu_audit_client_set) == 208, "client set size");
+_Static_assert(sizeof(struct npu_audit_flow_rec_hdr) == 16, "flow rec hdr size");
+_Static_assert(sizeof(struct npu_audit_flow_rec) == 16, "flow rec size");
+_Static_assert(sizeof(struct npu_audit_client_traffic) == 32, "client traffic size");
+_Static_assert(sizeof(struct npu_audit_client_port) == 16, "client port size");
 _Static_assert(sizeof(struct npu_audit_core6_hdr) == 64, "core6 hdr size");
 _Static_assert(sizeof(struct npu_audit_rule) == 120, "rule size");
 _Static_assert(sizeof(struct npu_audit_rule_hit) == 112, "rule hit size");
@@ -464,7 +509,11 @@ _Static_assert(NPU_AUDIT_OFF_SW_RAW + NPU_AUDIT_SW_RAW_CAP * sizeof(struct npu_a
 _Static_assert(sizeof(struct npu_oaf_app_count) == 12, "oaf app count size");
 _Static_assert(sizeof(struct npu_oaf_top_app) == 16, "oaf top app size");
 _Static_assert(sizeof(struct npu_oaf_edge) == 16, "oaf edge size");
-_Static_assert(sizeof(struct npu_audit_oaf_telem) == 3476, "oaf telemetry size");
+_Static_assert(sizeof(struct npu_audit_oaf_telem) == 3988, "oaf telemetry size");
+_Static_assert(NPU_AUDIT_OFF_CLIENT_SETS + NPU_AUDIT_MAX_CLIENTS * sizeof(struct npu_audit_client_set) <= NPU_AUDIT_OFF_CLIENT_TRAFFIC, "client sets overlap");
+_Static_assert(NPU_AUDIT_OFF_CLIENT_TRAFFIC + NPU_AUDIT_MAX_CLIENTS * sizeof(struct npu_audit_client_traffic) <= NPU_AUDIT_OFF_CLIENT_PORTS, "client traffic overlap");
+_Static_assert(NPU_AUDIT_OFF_CLIENT_PORTS + NPU_AUDIT_MAX_CLIENTS * NPU_AUDIT_PORTS_PER_CLIENT * sizeof(struct npu_audit_client_port) <= NPU_AUDIT_OFF_CORE6_HDR, "client ports overlap");
+_Static_assert(NPU_AUDIT_OFF_OAF_TELEM + sizeof(struct npu_audit_oaf_telem) <= NPU_AUDIT_OFF_OAF_APP_COUNTS, "oaf telem overlap");
 
 _Static_assert(NPU_AUDIT_OFF_HDR + sizeof(struct npu_audit_hdr) <= NPU_AUDIT_OFF_SRAM_LOCK, "hdr overlap");
 _Static_assert(NPU_AUDIT_OFF_SRAM_LOCK + sizeof(struct npu_audit_sram_lock) <= NPU_AUDIT_OFF_STATS, "lock overlap");

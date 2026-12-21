@@ -15,7 +15,7 @@ define Package/airoha-npu-audit
   CATEGORY:=Network
   SUBMENU:=Routing and Redirection
   TITLE:=Airoha NPU traffic auditor
-  DEPENDS:=@TARGET_airoha
+  DEPENDS:=@TARGET_airoha +kmod-airoha-npu-audit-acct
 endef
 
 define Package/airoha-npu-audit/description

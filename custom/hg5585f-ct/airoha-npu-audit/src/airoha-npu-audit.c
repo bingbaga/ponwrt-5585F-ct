@@ -27,6 +27,7 @@
 #define AUX DEBUGFS_ROOT "/airoha_npu_aux/"
 #define DPI DEBUGFS_ROOT "/ppe/audit_dpi_mode"
 #define PPE_CONFIG DEBUGFS_ROOT "/ppe/config"
+#define ACCT DEBUGFS_ROOT "/airoha_npu_audit_acct/"
 #define SNAP_END (NPU_AUDIT_OFF_RISK + sizeof(struct npu_audit_risk))
 
 _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "SHM requires little endian");
@@ -45,7 +46,10 @@ struct snapshot {
 	struct npu_oaf_app apps[NPU_OAF_MAX_APPS];
 	struct npu_audit_event_class classes[NPU_AUDIT_L7_CAP];
 	struct npu_audit_oaf_telem telem;
-	bool loaded, have_telem;
+	bool loaded, have_telem, have_ports;
+	uint32_t client_filter; /* host byte order; 0 = no per-port detail */
+	struct npu_audit_client_traffic traffic[NPU_AUDIT_MAX_CLIENTS];
+	struct npu_audit_client_port ports[NPU_AUDIT_MAX_CLIENTS * NPU_AUDIT_PORTS_PER_CLIENT];
 	struct npu_audit_sw_meta sw;
 };
 
@@ -169,6 +173,14 @@ static int wait_ppe(void)
 	return -1;
 }
 
+/* The flow accounting kmod is optional at runtime; a missing debugfs file
+ * only means real per-host traffic stays at zero. */
+static void set_flow_acct(int enabled)
+{
+	if (write_text(ACCT "enable", enabled ? "1\n" : "0\n") && errno != ENOENT)
+		perror("flow accounting");
+}
+
 static int stop_audit(void)
 {
 	struct aux_core cores[3];
@@ -177,6 +189,7 @@ static int stop_audit(void)
 		return 0;
 	if (write_text(DPI, "0\n"))
 		return -1;
+	set_flow_acct(0);
 	/* Core 6 is permanently reserved for the independent TUN3 tunnel
 	 * offload and is never stopped by the traffic auditor.
 	 */
@@ -474,6 +487,7 @@ static int start_audit(const char *firmware, uint32_t mode, uint32_t port_scan,
 	snprintf(command, sizeof(command), "%u\n", mode);
 	if (write_text(DPI, command))
 		goto cleanup;
+	set_flow_acct(1);
 	result = 0;
 	goto done;
 cleanup: {
@@ -609,6 +623,14 @@ static int read_snapshot(struct snapshot *snapshot, bool full)
 	if (!result)
 		result = transfer(fd, snapshot->data + NPU_AUDIT_OFF_CORE6_HDR,
 			full ? SNAP_END - NPU_AUDIT_OFF_CORE6_HDR : 64, NPU_AUDIT_OFF_CORE6_HDR, false);
+	/* ABI v4: real per-host traffic is small enough for every poll; the
+	 * per-port table is only read when a single host is requested. */
+	if (!result)
+		result = transfer(fd, snapshot->traffic, sizeof(snapshot->traffic), NPU_AUDIT_OFF_CLIENT_TRAFFIC, false);
+	if (!result && full && snapshot->client_filter) {
+		result = transfer(fd, snapshot->ports, sizeof(snapshot->ports), NPU_AUDIT_OFF_CLIENT_PORTS, false);
+		snapshot->have_ports = !result;
+	}
 	const struct npu_audit_hdr *header = (const void *)snapshot->data;
 	if (!result && full && header->magic == NPU_AUDIT_MAGIC && header->version == NPU_AUDIT_ABI_VERSION)
 		result = read_oaf_snapshot(fd, snapshot);
@@ -689,8 +711,10 @@ static void print_oaf(const struct snapshot *snapshot)
 		const struct npu_oaf_cat *cat = &snapshot->cats[index];
 		printf("%s{\"cat_idx\":%u,\"cat_id\":%u,\"name\":", index ? "," : "", index, cat->cat_id);
 		json_text(cat->name, sizeof(cat->name), true);
-		printf(",\"hits\":%u,\"bytes\":%" PRIu64 "}", ready ? telem->cat_hits[index] : 0,
-		       ready ? byte_total(telem->cat_bytes_lo[index], telem->cat_bytes_hi[index]) : 0);
+		printf(",\"hits\":%u,\"bytes\":%" PRIu64 ",\"tx_bytes\":%" PRIu64 ",\"rx_bytes\":%" PRIu64 "}", ready ? telem->cat_hits[index] : 0,
+		       ready ? byte_total(telem->cat_bytes_lo[index], telem->cat_bytes_hi[index]) : 0,
+		       ready ? byte_total(telem->cat_tx_lo[index], telem->cat_tx_hi[index]) : 0,
+		       ready ? byte_total(telem->cat_rx_lo[index], telem->cat_rx_hi[index]) : 0);
 	}
 	printf("],\"top_apps\":[");
 	bool comma = false;
@@ -725,7 +749,7 @@ static void print_oaf(const struct snapshot *snapshot)
 	putchar(']');
 }
 
-static void print_json(const struct snapshot *snapshot, bool full, uint32_t limit)
+static void print_json(const struct snapshot *snapshot, bool full, uint32_t limit, uint32_t client_filter)
 {
 	const struct npu_audit_hdr *header = REGION(snapshot, npu_audit_hdr, 0);
 	const struct npu_audit_stats *stats = REGION(snapshot, npu_audit_stats, NPU_AUDIT_OFF_STATS);
@@ -771,14 +795,33 @@ static void print_json(const struct snapshot *snapshot, bool full, uint32_t limi
 	bool comma = false;
 	for (unsigned int index = 0; index < NPU_AUDIT_MAX_CLIENTS; index++) {
 		const struct npu_audit_client *client = &clients[index];
-		if (!client->ip_hbo || !client->active_flows)
+		const struct npu_audit_client_traffic *traffic = &snapshot->traffic[index];
+		uint64_t tx = byte_total(traffic->tx_lo, traffic->tx_hi), rx = byte_total(traffic->rx_lo, traffic->rx_hi);
+		if (!client->ip_hbo || (!client->active_flows && !tx && !rx))
 			continue;
 		printf("%s{\"ip\":", comma ? "," : ""); comma = true;
 		json_v4(client->ip_hbo); putchar(',');
 		FIELD(client, active_flows); FIELD(client, new_flows_win); FIELD(client, uniq_dports); FIELD(client, uniq_dips);
 		FIELD(client, last_seen_ms); FIELD(client, alert_mask);
-		printf("\"risk_score\":%u,\"port_scan_hits\":%u,\"high_fanout_hits\":%u,\"flow_flood_hits\":%u,\"watch_hits\":%u}",
+		printf("\"risk_score\":%u,\"port_scan_hits\":%u,\"high_fanout_hits\":%u,\"flow_flood_hits\":%u,\"watch_hits\":%u",
 		       risk->score[index], risk->port_scan[index], risk->high_fanout[index], risk->flow_flood[index], risk->watch_hits[index]);
+		printf(",\"tx_bytes\":%" PRIu64 ",\"rx_bytes\":%" PRIu64 ",\"tcp_bytes\":%" PRIu64 ",\"udp_bytes\":%" PRIu64,
+		       tx, rx, byte_total(traffic->tcp_lo, traffic->tcp_hi), byte_total(traffic->udp_lo, traffic->udp_hi));
+		if (snapshot->have_ports && client_filter == client->ip_hbo) {
+			bool port_comma = false;
+			printf(",\"ports\":[");
+			for (uint32_t slot = 0; slot < NPU_AUDIT_PORTS_PER_CLIENT; slot++) {
+				const struct npu_audit_client_port *port = &snapshot->ports[index * NPU_AUDIT_PORTS_PER_CLIENT + slot];
+				if (!port->dport && !port->tx_bytes && !port->rx_bytes)
+					continue;
+				printf("%s{\"proto\":\"%s\",\"port\":%u,\"tx_bytes\":%u,\"rx_bytes\":%u}",
+				       port_comma ? "," : "", port->proto == 6 ? "TCP" : port->proto == 17 ? "UDP" : "OTHER",
+				       port->dport, port->tx_bytes, port->rx_bytes);
+				port_comma = true;
+			}
+			putchar(']');
+		}
+		putchar('}');
 	}
 	printf("],\"events\":["); comma = false;
 	const struct npu_audit_l7_event *events = REGION(snapshot, npu_audit_l7_event, NPU_AUDIT_OFF_L7_EVENTS);
@@ -878,7 +921,7 @@ static void print_json(const struct snapshot *snapshot, bool full, uint32_t limi
 	puts("}");
 }
 
-static int show_status(bool json, bool full, uint32_t limit)
+static int show_status(bool json, bool full, uint32_t limit, uint32_t client_filter)
 {
 	if ((access(AUX "shm", F_OK) && errno == ENOENT) || (access(DPI, F_OK) && errno == ENOENT)) {
 		puts("{\"available\":false,\"running\":false}");
@@ -887,10 +930,11 @@ static int show_status(bool json, bool full, uint32_t limit)
 	struct snapshot *snapshot = calloc(1, sizeof(*snapshot));
 	if (!snapshot)
 		return -1;
+	snapshot->client_filter = client_filter;
 	int result = read_snapshot(snapshot, full);
 	if (!result) {
 		if (json || full)
-			print_json(snapshot, full, limit);
+			print_json(snapshot, full, limit, client_filter);
 		else {
 			const struct npu_audit_hdr *header = REGION(snapshot, npu_audit_hdr, 0);
 			const struct npu_audit_core6_hdr *core6 = REGION(snapshot, npu_audit_core6_hdr, NPU_AUDIT_OFF_CORE6_HDR);
@@ -916,7 +960,7 @@ static int show_status(bool json, bool full, uint32_t limit)
 static void usage(const char *program)
 {
 	fprintf(stderr, "Usage: %s start [--firmware PATH] [--dpi-mode 0|1|2] [--port-scan 1..255] [--fanout 1..255] [--flow-flood N] [--max-sample-pkts 1..63] [--rules FILE] [--oaf-db PATH] [--oaf-cfg PATH]\n"
-	        "       %s stop | rules-load FILE | status [--json] | snapshot [--json] [--limit 0..512]\n"
+	        "       %s stop | rules-load FILE | status [--json] | snapshot [--json] [--limit 0..512] [--client A.B.C.D]\n"
 	        "       %s compile-db CFG DB | oaf-load [--db PATH] [--cfg PATH] | oaf-clear\n", program, program, program);
 }
 
@@ -929,7 +973,8 @@ int main(int argc, char **argv)
 		{ "rules", required_argument, NULL, 'r' }, { "json", no_argument, NULL, 'j' },
 		{ "db", required_argument, NULL, 'D' }, { "cfg", required_argument, NULL, 'C' },
 		{ "oaf-db", required_argument, NULL, 'D' }, { "oaf-cfg", required_argument, NULL, 'C' },
-		{ "limit", required_argument, NULL, 'l' }, { NULL, 0, NULL, 0 }
+		{ "limit", required_argument, NULL, 'l' }, { "client", required_argument, NULL, 'c' },
+		{ NULL, 0, NULL, 0 }
 	};
 	if (argc < 2) {
 		usage(argv[0]);
@@ -949,7 +994,7 @@ int main(int argc, char **argv)
 	bool load = !strcmp(argv[1], "oaf-load"), clear = !strcmp(argv[1], "oaf-clear");
 	const char *firmware = "/lib/firmware/airoha/npu_audit.bin", *rule_file = NULL;
 	const char *db_path = OAF_DEFAULT_DB, *cfg_path = OAF_DEFAULT_CFG;
-	uint32_t mode = 1, port_scan = 20, fanout = 30, flood = 128, samples = 8, limit = 100;
+	uint32_t mode = 1, port_scan = 20, fanout = 30, flood = 128, samples = 8, limit = 100, client_filter = 0;
 	int option;
 	optind = 2;
 	while ((option = getopt_long(argc, argv, "", options, NULL)) != -1) {
@@ -961,6 +1006,10 @@ int main(int argc, char **argv)
 			cfg_path = optarg;
 		else if (option == 'l' && snapshot) {
 			if (number(optarg, 0, 512, &limit)) goto invalid;
+		} else if (option == 'c' && snapshot) {
+			struct in_addr address;
+			if (inet_pton(AF_INET, optarg, &address) != 1) goto invalid;
+			client_filter = ntohl(address.s_addr);
 		} else if (start) {
 			switch (option) {
 			case 'f': firmware = optarg; break;
@@ -996,7 +1045,7 @@ int main(int argc, char **argv)
 	else if (load || clear)
 		result = load_oaf(clear ? NULL : db_path, clear ? NULL : cfg_path);
 	else
-		result = show_status(json, snapshot, limit);
+		result = show_status(json, snapshot, limit, client_filter);
 	if (result)
 		perror(argv[1]);
 	else if (start || stop || rules)

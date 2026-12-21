@@ -41,6 +41,8 @@ NPU_AUDIT_PACKAGE_SRC="$SCRIPT_DIR/airoha-npu-audit"
 NPU_AUDIT_PACKAGE_DST=package/network/utils/airoha-npu-audit
 NPU_AUDIT_FW_SRC="$SCRIPT_DIR/npu-fw/audit"
 NPU_AUDIT_BUILD="$NPU_AUDIT_FW_SRC/npu_audit_build.sh"
+NPU_AUDIT_KMOD_SRC="$SCRIPT_DIR/npu-fw/audit/acct"
+NPU_AUDIT_KMOD_DST=package/kernel/airoha-npu-audit-acct
 NPU_LUCI_SRC="$SCRIPT_DIR/luci-app-airoha-npu"
 NPU_AUX_FW_GEN="$SCRIPT_DIR/npu-fw/gen_amp_tunnel_poc.py"
 NPU_AUX_FW_SRC="$SCRIPT_DIR/npu-fw/tunnel_poc_rv32.bin"
@@ -538,7 +540,11 @@ else
     die "cannot build a two-core npu_audit.bin (clang/lld missing and no verified fallback binary)"
 fi
 chmod 0755 "$NPU_AUDIT_PACKAGE_DST/files/airoha-npu-audit.init"
-log "injected airoha-npu-audit package and two-core ABI v3 firmware"
+rm -rf -- "$NPU_AUDIT_KMOD_DST"
+mkdir -p "$NPU_AUDIT_KMOD_DST/src"
+cp -f "$NPU_AUDIT_KMOD_SRC/Makefile" "$NPU_AUDIT_KMOD_DST/Makefile"
+cp -f "$NPU_AUDIT_KMOD_SRC/src/Makefile" "$NPU_AUDIT_KMOD_SRC/src/airoha_npu_audit_acct.c" "$NPU_AUDIT_KMOD_DST/src/"
+log "injected airoha-npu-audit package, two-core ABI v4 firmware and the flow accounting kmod"
 
 stress_maofan() {
     grep -q 'CONFIG_PACKAGE_maofan-data=y' .config || die 'maofan-data is not enabled'
@@ -581,6 +587,9 @@ assert_config 'CONFIG_PACKAGE_kmod-gre=y'
 assert_config 'CONFIG_PACKAGE_kmod-ipip=y'
 assert_config 'CONFIG_PACKAGE_npu-policy=y'
 assert_config 'CONFIG_PACKAGE_airoha-npu-audit=y'
+assert_config 'CONFIG_PACKAGE_kmod-airoha-npu-audit-acct=y'
+[ -f "$NPU_AUDIT_KMOD_DST/src/airoha_npu_audit_acct.c" ] || die "flow accounting kmod source missing"
+grep -q "define NPU_AUDIT_ABI_VERSION[[:space:]]*4U" "$NPU_AUDIT_FW_SRC/npu_audit_abi.h" || die "audit ABI is not v4"
 [ -f package/supervisor-go/Makefile ] || die "supervisor-go source was not imported"
 grep -q 'START=95' package/supervisor-go/files/supervisord.init || die "supervisord init script is missing"
 for pkg in tailscale luci-app-tailscale-community luci-theme-vantage luci-app-vantage luci-app-cpufreq luci-i18n-cpufreq-zh-cn cpufreq luci-app-ttyd luci-i18n-ttyd-zh-cn ttyd honk luci-app-honk luci-i18n-honk-zh-cn yq btrfs-progs kmod-fs-btrfs luci-app-diskman_INCLUDE_btrfs_progs v2ray-geoip v2ray-geosite; do

@@ -2058,6 +2058,23 @@ get_audit_snapshot() {
 	printf '%s,"config":%s,"uci_rules":%s,"dhcp_hosts":%s,"oaf_files":%s}\n' "$snap" "$cfg" "$rules" "${hosts:-\{\}}" "$files"
 }
 
+get_audit_host() {
+	local ip snap
+	ip=$(printf '%s' "$1" | jsonfilter -e '@.ip' 2>/dev/null | head -1)
+	# Per-port detail is only published for one validated IPv4 host per call.
+	case "$ip" in
+		*[!0-9.]*) oaf_error 'invalid host'; return 1 ;;
+	esac
+	set -- $(echo "$ip" | tr . ' ')
+	[ "$#" -eq 4 ] || { oaf_error 'invalid host'; return 1; }
+	for part in "$@"; do
+		[ -n "$part" ] && [ "${#part}" -le 3 ] && [ "$((part + 0))" -le 255 ] || { oaf_error 'invalid host'; return 1; }
+	done
+	[ -x "$OAF_CLI" ] || { oaf_error 'auditor unavailable'; return 1; }
+	snap=$($OAF_CLI snapshot --json --client "$ip" --limit 0 2>/dev/null) || snap='{"available":false,"running":false}'
+	printf '%s\n' "$snap"
+}
+
 oaf_error() {
 	printf '{"ok":false,"error":"%s"}\n' "$1"
 }
@@ -2445,7 +2462,7 @@ lookup_policy_route() (
 
 case "$1" in
 	list)
-		echo '{"getStatus":{"skip_ppe_counts":"bool"},"getPpeEntries":{},"getFrameEngine":{},"setGovernor":{"governor":"str"},"setMinFreq":{"freq":"int"},"setMaxFreq":{"freq":"int"},"setOverclock":{"freq_mhz":"int"},"setPpeBindRate":{"rate":"int"},"lookupPolicyRoute":{"ip":"str"},"resetCpuFreq":{},"getAuditSnapshot":{},"readOafFile":{"target":"str","offset":"int","length":"int"},"setAuditConfig":{"enabled":"int","dpi_mode":"int","port_scan_thresh":"int","fanout_thresh":"int","flow_flood_thresh":"int","max_sample_pkts":"int"},"setAuditRules":{"rules":"array"},"uploadOafFile":{"target":"str","mode":"str","hex":"str"},"compileOafDb":{},"clearOafRules":{"target":"str"}}'
+		echo '{"getStatus":{"skip_ppe_counts":"bool"},"getPpeEntries":{},"getFrameEngine":{},"setGovernor":{"governor":"str"},"setMinFreq":{"freq":"int"},"setMaxFreq":{"freq":"int"},"setOverclock":{"freq_mhz":"int"},"setPpeBindRate":{"rate":"int"},"lookupPolicyRoute":{"ip":"str"},"resetCpuFreq":{},"getAuditSnapshot":{},"getAuditHost":{"ip":"str"},"readOafFile":{"target":"str","offset":"int","length":"int"},"setAuditConfig":{"enabled":"int","dpi_mode":"int","port_scan_thresh":"int","fanout_thresh":"int","flow_flood_thresh":"int","max_sample_pkts":"int"},"setAuditRules":{"rules":"array"},"uploadOafFile":{"target":"str","mode":"str","hex":"str"},"compileOafDb":{},"clearOafRules":{"target":"str"}}'
 		;;
 	call)
 		case "$2" in
@@ -2486,6 +2503,10 @@ case "$1" in
 				;;
 			getAuditSnapshot)
 				get_audit_snapshot
+				;;
+			getAuditHost)
+				read input
+				get_audit_host "$input"
 				;;
 			readOafFile)
 				read_oaf_file "$(cat)"

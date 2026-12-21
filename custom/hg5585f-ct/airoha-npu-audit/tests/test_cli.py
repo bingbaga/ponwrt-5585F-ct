@@ -31,7 +31,7 @@ def main():
 
         assert json.loads(run('status', '--json')) == {'available': False, 'running': False}
         memory = bytearray(0x100000)
-        struct.pack_into('<16I', memory, 0, 0x4e505541, 3, 0, 8, 20, 30, 128, 5000,
+        struct.pack_into('<16I', memory, 0, 0x4e505541, 4, 0, 8, 20, 30, 128, 5000,
                          2, 2, 10, 20, 30, 40, 0, 0)
         struct.pack_into('<16I', memory, 0x100, 2, 0, 512, 0, 1, 0, 128, 0, 1, 64, 0, 1, 0, 128, 0, 0)
         struct.pack_into('<12I', memory, 0x200, 0xc0a80578, 22, 22, 22, 1, 10, 0, 1, 0, 0, 0, 0)
@@ -67,7 +67,23 @@ def main():
         assert data['alerts'][0]['type'] == 'PORT_SCAN'
         assert len(json.loads(run('snapshot', '--limit', '1'))['events']) == 1
         assert not json.loads(run('snapshot', '--limit', '0'))['events']
-        assert 'aux' in json.loads(run('status', '--json'))
+        # ABI v4: per-host cumulative traffic, per-port detail on demand.
+        with (aux / 'shm').open('r+b') as file:
+            file.seek(0x43400)
+            file.write(struct.pack('<8I', 1200, 0, 5800, 0, 6000, 0, 1000, 0))
+            file.seek(0x44000)
+            file.write(struct.pack('<IIHHI', 1000, 5000, 443, 6, 0))
+            file.write(struct.pack('<IIHHI', 200, 800, 443, 17, 0))
+        plain = json.loads(run('snapshot', '--json', '--limit', '0'))
+        host = plain['clients'][0]
+        assert (host['tx_bytes'], host['rx_bytes'], host['tcp_bytes'], host['udp_bytes']) == (1200, 5800, 6000, 1000)
+        assert 'ports' not in host
+        detail = json.loads(run('snapshot', '--json', '--client', '192.168.5.120', '--limit', '0'))
+        assert detail['clients'][0]['ports'] == [
+            {'proto': 'TCP', 'port': 443, 'tx_bytes': 1000, 'rx_bytes': 5000},
+            {'proto': 'UDP', 'port': 443, 'tx_bytes': 200, 'rx_bytes': 800}]
+        run('snapshot', '--json', '--client', '300.1.1.1', success=False)
+        assert 'aux' in plain
         assert 'RUNNING' in run('status')
         rules = root / 'rules'
         rules.write_text('# watchlist\nsuffix high *.AuDiT.Test\nexact 1 login.audit.test\n'
@@ -125,13 +141,16 @@ def test_oaf(root, shm, run):
         file.seek(0xC2090)
         file.write(struct.pack('<I', 1200))
         file.seek(0xC2190)
+        file.write(struct.pack('<I', 700))  # ABI v4: real category tx bytes
+        file.seek(0xC2390)
         file.write(struct.pack('<HHIII', 0, 0, 1, 1200, 0))
-        file.seek(0xC2590)
+        file.seek(0xC2790)
         file.write(struct.pack('<IHHIIIHHII', 0xc0a80578, 0, 0, 1, 1200, 0xc0a80578, 65535, 65535, 1, 30))
     data = json.loads(run('snapshot'))
     assert data['events'][0]['app_id'] == 0
     assert data['events'][1]['app_name'] == '示例' and data['events'][1]['cat_name'] == '游戏'
-    assert data['categories'][0]['bytes'] == 1200 and data['top_apps'][0]['name'] == '示例'
+    assert data['categories'][0]['bytes'] == 1200 and data['categories'][0]['tx_bytes'] == 700
+    assert data['categories'][0]['rx_bytes'] == 0 and data['top_apps'][0]['name'] == '示例'
     assert data['sankey_edges'][0]['app_id'] == 7 and data['sankey_edges'][1]['app_idx'] == 65535
     original = shm.read_bytes()
     bad_bounds = bytearray(image)

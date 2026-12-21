@@ -3,7 +3,7 @@
 		"description": "Airoha SoC status and PPe-first policy routing management",
 		"read": {
 			"ubus": {
-				"luci.airoha_npu": [ "getStatus", "getPpeEntries", "getTokenInfo", "getFrameEngine", "getAuditSnapshot", "readOafFile", "lookupPolicyRoute" ],
+				"luci.airoha_npu": [ "getStatus", "getPpeEntries", "getTokenInfo", "getFrameEngine", "getAuditSnapshot", "getAuditHost", "readOafFile", "lookupPolicyRoute" ],
 				"luci.npu_policy": [ "getStatus" ]
 			},
 			"uci": [ "npu_policy" ],

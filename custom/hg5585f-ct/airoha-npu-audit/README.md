@@ -1,12 +1,24 @@
 # Airoha NPU audit service
 
-`airoha-npu-audit` controls the ABI v3 auditor on auxiliary cores 4 and 5.
+`airoha-npu-audit` controls the ABI v4 auditor on auxiliary cores 4 and 5.
 Core 4 owns the merged OAF/watchlist/risk engine; Core 5 owns RX16/L7 parsing.
 Core 6 is reserved for TUN3 tunnel offload and is never controlled by this
 package.
 The `telemetry` object in the status JSON (state, heartbeat, loops) is published
 by the OAF/risk loop on Core 4, and the CLI only reads cores 4 and 5 from the
 auxiliary core status.
+
+Real LAN-host traffic is accounted by Core 4: `kmod-airoha-npu-audit-acct`
+walks conntrack accounting every 200 ms, reports only flows whose byte
+counters changed (at most 4096 records per walk) into the reserved NPU DRAM
+window at `0x84700000`, and Core 4 aggregates upload/download per host, per
+(proto, dport) and per OAF port-rule category. The module is enabled through
+`/sys/kernel/debug/airoha_npu_audit_acct/enable` by `airoha-npu-audit start`.
+Flows that bypass conntrack (PPe-first `notrack` policy routes) are not counted.
+Per-host totals appear in every snapshot (`tx_bytes`, `rx_bytes`,
+`tcp_bytes`, `udp_bytes`); `snapshot --json --client A.B.C.D` adds the
+per-port table for one host.
+
 The native CLI and packaged RV32 firmware share the header in
 `custom/hg5585f-ct/npu-fw/audit/npu_audit_abi.h`.
 The firmware requires the auxiliary NPU, reserved RX16 and PPE DPI kernel

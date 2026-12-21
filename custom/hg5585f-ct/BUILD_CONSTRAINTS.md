@@ -102,6 +102,8 @@ git reset --hard origin/master
 
 16. 必须编译 UPnP IGD 服务端 `miniupnpd-nftables` 与管理页面 `luci-app-upnp`。防火墙是 nftables/fw4，只能使用 nftables 变体，`miniupnpd-iptables` 必须保持未选中。构建前必须验证 `CONFIG_PACKAGE_miniupnpd-nftables=y` 与 `CONFIG_PACKAGE_luci-app-upnp=y`，最终 manifest 中必须同时存在 `miniupnpd-nftables`、`luci-app-upnp`，且不存在 `miniupnpd-iptables`。`files/etc/uci-defaults/99-custom-settings` 在首次启动时把 `upnpd.config.enabled` 设为 1，并把 `ext_allow_private_ipv4` 设为 1，因为本机型的 WAN 通常是私网地址，miniupnpd 默认拒绝为私网 WAN 建立端口转发。
 
+17. 审计固件 ABI 必须为 v4，并与 `airoha-npu-audit` CLI 共用 `custom/hg5585f-ct/npu-fw/audit/npu_audit_abi.h`。必须编译 `kmod-airoha-npu-audit-acct`（源码在 `custom/hg5585f-ct/npu-fw/audit/acct`，由后置脚本复制到 `package/kernel/`），它把 conntrack 字节增量按每流记录写入 NPU 保留区 `0x84700000`，由 Core 4 聚合每主机、每端口的真实流量；后置脚本必须断言 `CONFIG_PACKAGE_kmod-airoha-npu-audit-acct=y` 和 ABI 版本为 4，构建时必须通过 `audit_selftest.c` 的主机侧测试。
+
 ## 5. 定制内容
 
 - 将原版 package/luci-app-airoha-npu 替换为 https://github.com/Enceka/luci-app-airoha-npu 的 main 分支。当前固定 commit 为 `6bfd3877bae156ce6376cedf307259eccd1693b2`。替换发生在构建工作副本，并固定记录 commit。

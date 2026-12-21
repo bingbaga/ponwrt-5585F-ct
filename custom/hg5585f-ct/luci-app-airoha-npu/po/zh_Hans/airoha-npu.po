@@ -1869,3 +1869,67 @@ msgstr "PPE 绑定阈值已设为 %d pps"
 #: htdocs/luci-static/resources/view/airoha_npu/status.js
 msgid "PPE bind rate is saved to /etc/config/airoha_npu and re-applied at boot."
 msgstr "PPE 绑定阈值保存在 /etc/config/airoha_npu，开机自动应用。"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "LAN host traffic (cumulative)"
+msgstr "局域网主机流量（累计）"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Upload and download counted by Core 4 from kernel flow records. Click a host for its protocol and port distribution."
+msgstr "上下行由 Core 4 根据内核流记录统计。点击主机查看协议和端口分布。"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "No LAN host traffic counted yet. Real accounting needs the audit service with the flow accounting module."
+msgstr "尚未统计到局域网主机流量。真实计量需要审计服务与流量统计模块同时运行。"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "TCP / UDP"
+msgstr "TCP / UDP"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Download"
+msgstr "下行"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Upload"
+msgstr "上行"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "TCP / UDP share"
+msgstr "TCP/UDP 占比"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Download (cumulative)"
+msgstr "下行（累计）"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Upload (cumulative)"
+msgstr "上行（累计）"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Protocol split"
+msgstr "协议分布"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "By destination port"
+msgstr "按目的端口分布"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Loading port distribution…"
+msgstr "正在加载端口分布…"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Counts cover traffic tracked by conntrack. Policy-routed flows that bypass conntrack (notrack) are not included."
+msgstr "统计覆盖 conntrack 跟踪的流量。绕过 conntrack 的策略路由流量（notrack）不计入。"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "No per-port data yet"
+msgstr "暂无端口数据"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Port detail unavailable"
+msgstr "端口明细不可用"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Traffic distribution"
+msgstr "流量分布"

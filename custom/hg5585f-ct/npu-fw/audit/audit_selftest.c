@@ -13,6 +13,20 @@
 #include "npu_audit.c"
 #include "audit_rfc9001.h"
 
+static uint32_t test_acct_count;
+static int test_acct_client_index(void *ctx, uint32_t ip, uint32_t now)
+{
+	uint32_t *ips = ctx;
+	(void)now;
+	for (uint32_t i = 0; i < test_acct_count; i++)
+		if (ips[i] == ip)
+			return (int)i;
+	if (test_acct_count >= NPU_AUDIT_MAX_CLIENTS)
+		return -1;
+	ips[test_acct_count] = ip;
+	return (int)test_acct_count++;
+}
+
 static void build_eth_ipv4_tcp(uint8_t *buf, uint32_t *out_len,
 			       const uint8_t *l2_extra, uint32_t l2_extra_len,
 			       uint32_t sip, uint32_t dip,
@@ -750,6 +764,104 @@ int main(int argc, char **argv)
 		meta.magic = 0;
 		assert(sw_acquire(&meta, slots) == NULL);
 		puts("PASS 13: software first-packet ring publishes, drains, drops and parses TLS SNI");
+	}
+
+
+	/* 14. ABI v4 flow-record accounting: per-host totals, TCP/UDP split,
+	 * per-port slots, 64-bit carry, seqlock dedup and OAF port categories. */
+	{
+		static struct npu_audit_client_traffic traffic[NPU_AUDIT_MAX_CLIENTS];
+		static struct npu_audit_client_port ports[NPU_AUDIT_MAX_CLIENTS * NPU_AUDIT_PORTS_PER_CLIENT];
+		static struct npu_audit_oaf_telem telem;
+		static struct npu_audit_flow_rec recs[8];
+		static struct npu_audit_flow_rec_hdr hdr = { NPU_AUDIT_FLOW_REC_MAGIC, 0, 2, 1000 };
+		static uint32_t ips[NPU_AUDIT_MAX_CLIENTS];
+		struct npu_audit_acct_input in;
+		struct npu_audit_acct_result res;
+		uint8_t db[256] = { 0 };
+		struct npu_oaf_db_hdr *db_hdr = (struct npu_oaf_db_hdr *)db;
+		struct npu_oaf_rule *rule;
+		struct npu_oaf_app *app;
+
+		memset(&in, 0, sizeof(in));
+		memset(traffic, 0, sizeof(traffic));
+		memset(ports, 0, sizeof(ports));
+		memset(&telem, 0, sizeof(telem));
+		test_acct_count = 0;
+		in.hdr = &hdr; in.recs = recs; in.traffic = traffic; in.ports = ports; in.telem = &telem;
+		in.last_seq = &(uint32_t){ 0 };
+		in.client_ctx = ips;
+
+		/* Minimal OAF DB: one port rule TCP/443 -> app 0 -> category 2. */
+		db_hdr->magic = NPU_OAF_DB_MAGIC; db_hdr->version = NPU_OAF_DB_VERSION;
+		db_hdr->cat_count = 3; db_hdr->app_count = 1; db_hdr->rule_count = 1;
+		db_hdr->apps_off = 64; db_hdr->rules_off = 128;
+		app = (struct npu_oaf_app *)(db + db_hdr->apps_off);
+		app->cat_idx = 2;
+		rule = (struct npu_oaf_rule *)(db + db_hdr->rules_off);
+		rule->app_idx = 0; rule->proto = 6; rule->dport_min = 443; rule->dport_max = 443;
+		in.db = db_hdr; in.db_base = db;
+
+		recs[0] = (struct npu_audit_flow_rec){ 0xc0a8010aU, 1000, 5000, (6U << 24) | (443U << 8) };
+		recs[1] = (struct npu_audit_flow_rec){ 0xc0a8010aU, 200, 800, (17U << 24) | (443U << 8) };
+		recs[2] = (struct npu_audit_flow_rec){ 0xc0a8010bU, 10, 20, (6U << 24) | (80U << 8) };
+		recs[3] = (struct npu_audit_flow_rec){ 0xc0a8010aU, 0, 0, (6U << 24) | (22U << 8) };
+		hdr.count = 4;
+		res = npu_audit_acct_records(&in);
+		/* No client allocator: every record is dropped, nothing is counted. */
+		assert(res.processed == 0 && res.dropped == 3 && res.seq == 2);
+		assert(traffic[0].tx_lo == 0);
+
+		in.client_index = test_acct_client_index;
+		*in.last_seq = 0;
+		res = npu_audit_acct_records(&in);
+		assert(res.processed == 3 && res.dropped == 0);
+		assert(traffic[0].tx_lo == 1200 && traffic[0].rx_lo == 5800);
+		assert(traffic[0].tcp_lo == 6000 && traffic[0].udp_lo == 1000);
+		assert(traffic[1].tx_lo == 10 && traffic[1].rx_lo == 20);
+		assert(ports[0].proto == 6 && ports[0].dport == 443 && ports[0].tx_bytes == 1000 && ports[0].rx_bytes == 5000);
+		assert(ports[1].proto == 17 && ports[1].dport == 443 && ports[1].tx_bytes == 200 && ports[1].rx_bytes == 800);
+		assert(ports[NPU_AUDIT_PORTS_PER_CLIENT].dport == 80 && ports[NPU_AUDIT_PORTS_PER_CLIENT].tx_bytes == 10);
+		/* TCP/443 is categorised by the port rule; UDP/443 and TCP/80 are not. */
+		assert(telem.cat_tx_lo[2] == 1000 && telem.cat_rx_lo[2] == 5000);
+		assert(telem.cat_tx_lo[0] == 0 && telem.cat_tx_lo[1] == 0);
+
+		/* Same stable sequence must not be counted twice; odd (writing) seq is skipped. */
+		res = npu_audit_acct_records(&in);
+		assert(res.processed == 0 && traffic[0].tx_lo == 1200);
+		hdr.seq = 3; hdr.count = 1;
+		res = npu_audit_acct_records(&in);
+		assert(res.processed == 0 && traffic[0].tx_lo == 1200);
+
+		/* 64-bit carry across two walks. */
+		hdr.seq = 4; hdr.count = 1;
+		recs[0] = (struct npu_audit_flow_rec){ 0xc0a8010aU, 0xffffffffU, 0xffffffffU, (6U << 24) | (443U << 8) };
+		res = npu_audit_acct_records(&in);
+		hdr.seq = 6;
+		res = npu_audit_acct_records(&in);
+		assert(res.processed == 1 && traffic[0].tx_hi == 2 && traffic[0].tx_lo == 1198);
+		assert(traffic[0].rx_hi == 2 && traffic[0].rx_lo == 5798);
+
+		/* 16 per-client port slots: a 17th port replaces the slot with the least traffic. */
+		memset(traffic, 0, sizeof(traffic));
+		memset(ports, 0, sizeof(ports));
+		test_acct_count = 0;
+		for (uint32_t i = 0; i <= NPU_AUDIT_PORTS_PER_CLIENT; i++) {
+			hdr.seq = 10 + 2 * i; hdr.count = 1;
+			recs[0] = (struct npu_audit_flow_rec){ 0xc0a8010cU, 1000 + i * 1000, 0, (6U << 24) | ((1000 + i) << 8) };
+			res = npu_audit_acct_records(&in);
+			assert(res.processed == 1);
+		}
+		uint32_t used = 0, has_first = 0, has_last = 0;
+		for (uint32_t i = 0; i < NPU_AUDIT_PORTS_PER_CLIENT; i++) {
+			if (!ports[i].dport) continue;
+			used++;
+			has_first += ports[i].dport == 1000;
+			has_last += ports[i].dport == 1000 + NPU_AUDIT_PORTS_PER_CLIENT;
+		}
+		assert(used == NPU_AUDIT_PORTS_PER_CLIENT && !has_first && has_last);
+		assert(traffic[0].tx_lo == 153000);
+		puts("PASS 14: ABI v4 flow records aggregate per host, port, protocol and category");
 	}
 
 	if (argc > 1) test_real_oaf(argv[1]);

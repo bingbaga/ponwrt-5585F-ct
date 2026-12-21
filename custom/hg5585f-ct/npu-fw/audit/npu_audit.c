@@ -1797,6 +1797,10 @@ struct c6_ctx {
 	volatile struct npu_audit_core6_hdr *hdr;
 	volatile struct npu_audit_ring_meta *rings;
 	volatile struct npu_audit_client *clients;
+	volatile struct npu_audit_client_traffic *traffic;
+	volatile struct npu_audit_client_port *ports;
+	const volatile struct npu_audit_flow_rec_hdr *acct_hdr;
+	const volatile struct npu_audit_flow_rec *acct_recs;
 	volatile struct npu_audit_alert *alerts;
 	volatile struct npu_audit_l7_event *events;
 	volatile struct npu_audit_rule *rules;
@@ -1812,6 +1816,7 @@ struct c6_ctx {
 	uint32_t alert_cursor;
 	uint32_t oaf_cursor;
 	uint32_t active_gen;
+	uint32_t acct_seq;
 	int valid_layout;
 };
 
@@ -1851,6 +1856,13 @@ static int find_or_alloc_client(volatile struct npu_audit_client *clients,
 
 	zero_mem32((volatile uint32_t *)&clients[idx], sizeof(clients[idx]) / 4U);
 	zero_mem32((volatile uint32_t *)&sets[idx], sizeof(sets[idx]) / 4U);
+	/* A reused client slot starts with fresh cumulative traffic. */
+	zero_mem32((volatile uint32_t *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_CLIENT_TRAFFIC +
+		 idx * sizeof(struct npu_audit_client_traffic)),
+		   sizeof(struct npu_audit_client_traffic) / 4U);
+	zero_mem32((volatile uint32_t *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_CLIENT_PORTS +
+		 idx * NPU_AUDIT_PORTS_PER_CLIENT * sizeof(struct npu_audit_client_port)),
+		   NPU_AUDIT_PORTS_PER_CLIENT * sizeof(struct npu_audit_client_port) / 4U);
 	clients[idx].ip_hbo = ip_hbo;
 	clients[idx].window_start_ms = now_ms;
 	clients[idx].last_seen_ms = now_ms;
@@ -1887,6 +1899,154 @@ static void add_unique_u32(volatile uint32_t *arr, volatile uint32_t *cnt_ptr,
 	if (cnt < NPU_AUDIT_CLIENT_SET_CAP)
 		arr[cnt] = val;
 	*cnt_ptr = cnt + 1U;
+}
+
+/* ABI v4: real traffic accounting. The kernel publishes per-flow byte deltas
+ * (conntrack accounting) in a record array outside SHM; Core 4 aggregates them
+ * per LAN host, per (proto, dport) and per OAF port-rule category. This code
+ * is host-testable (audit_selftest.c) and keeps all state in shared memory. */
+struct npu_audit_acct_input {
+	const volatile struct npu_audit_flow_rec_hdr *hdr;
+	const volatile struct npu_audit_flow_rec *recs;
+	volatile struct npu_audit_client_traffic *traffic; /* [NPU_AUDIT_MAX_CLIENTS] */
+	volatile struct npu_audit_client_port *ports;       /* [NPU_AUDIT_MAX_CLIENTS][NPU_AUDIT_PORTS_PER_CLIENT] */
+	volatile struct npu_audit_oaf_telem *telem;          /* optional */
+	const struct npu_oaf_db_hdr *db;                     /* optional */
+	const volatile uint8_t *db_base;                     /* optional */
+	uint32_t *last_seq;
+	uint32_t now_ms;
+	/* Returns the client slot for a LAN host, allocating one when needed. */
+	int (*client_index)(void *ctx, uint32_t ip_hbo, uint32_t now_ms);
+	void *client_ctx;
+};
+
+struct npu_audit_acct_result {
+	uint32_t processed, dropped, seq;
+};
+
+static void acct_add64(volatile uint32_t *lo, volatile uint32_t *hi, uint32_t value)
+{
+	uint32_t previous = *lo;
+	*lo = previous + value;
+	if (previous + value < previous)
+		(*hi)++;
+}
+
+/* Category of a flow known only by (proto, dport): the first OAF rule that
+ * matches the ports without needing a payload signature, host or URL. */
+static uint16_t oaf_port_category(const struct npu_oaf_db_hdr *db, const volatile uint8_t *base,
+				  uint32_t proto, uint16_t dport)
+{
+	const volatile struct npu_oaf_rule *rules;
+	const volatile struct npu_oaf_app *apps;
+	if (!db || !base || db->rule_count > NPU_OAF_MAX_RULES || db->app_count > NPU_OAF_MAX_APPS)
+		return NPU_OAF_UNCLASSIFIED;
+	rules = (const volatile void *)(base + db->rules_off);
+	apps = (const volatile void *)(base + db->apps_off);
+	for (uint32_t index = 0; index < db->rule_count; index++) {
+		const volatile struct npu_oaf_rule *rule = &rules[index];
+		uint16_t app_idx = rule->app_idx;
+		if (app_idx >= db->app_count || rule->sig_count || rule->str_len || rule->url_len)
+			continue;
+		if (rule->proto && rule->proto != proto)
+			continue;
+		/* The source port of a flow is not published, so rules that need it cannot match. */
+		if (rule->sport_min)
+			continue;
+		if (rule->dport_min && (dport < rule->dport_min || dport > rule->dport_max))
+			continue;
+		if (apps[app_idx].cat_idx < db->cat_count)
+			return apps[app_idx].cat_idx;
+	}
+	return NPU_OAF_UNCLASSIFIED;
+}
+
+static struct npu_audit_acct_result
+npu_audit_acct_records(const struct npu_audit_acct_input *in)
+{
+	struct npu_audit_acct_result result = { 0, 0, 0 };
+	uint32_t seq, count;
+	if (!in || !in->hdr || !in->recs || !in->traffic || !in->ports || !in->last_seq)
+		return result;
+	if (in->hdr->magic != NPU_AUDIT_FLOW_REC_MAGIC)
+		return result;
+	seq = in->hdr->seq;
+	if (seq == *in->last_seq || (seq & 1U))
+		return result;
+	*in->last_seq = seq;
+	result.seq = seq;
+	count = in->hdr->count;
+	if (count > NPU_AUDIT_FLOW_REC_CAP)
+		count = NPU_AUDIT_FLOW_REC_CAP;
+	for (uint32_t index = 0; index < count; index++) {
+		const volatile struct npu_audit_flow_rec *rec = &in->recs[index];
+		uint32_t ip = rec->client_ip, tx = rec->tx_bytes, rx = rec->rx_bytes;
+		uint32_t proto = rec->key >> 24;
+		uint16_t dport = (uint16_t)((rec->key >> 8) & 0xffffU);
+		volatile struct npu_audit_client_port *slots;
+		volatile struct npu_audit_client_port *slot;
+		uint32_t smallest;
+		int client;
+
+		if (!ip || (!tx && !rx))
+			continue;
+		client = in->client_index ? in->client_index(in->client_ctx, ip, in->now_ms) : -1;
+		if (client < 0 || client >= (int)NPU_AUDIT_MAX_CLIENTS) {
+			result.dropped++;
+			continue;
+		}
+		acct_add64(&in->traffic[client].tx_lo, &in->traffic[client].tx_hi, tx);
+		acct_add64(&in->traffic[client].rx_lo, &in->traffic[client].rx_hi, rx);
+		if (proto == 6U) {
+			acct_add64(&in->traffic[client].tcp_lo, &in->traffic[client].tcp_hi, tx);
+			acct_add64(&in->traffic[client].tcp_lo, &in->traffic[client].tcp_hi, rx);
+		} else if (proto == 17U) {
+			acct_add64(&in->traffic[client].udp_lo, &in->traffic[client].udp_hi, tx);
+			acct_add64(&in->traffic[client].udp_lo, &in->traffic[client].udp_hi, rx);
+		}
+
+		slots = in->ports + client * NPU_AUDIT_PORTS_PER_CLIENT;
+		slot = 0;
+		smallest = 0xffffffffU;
+		for (uint32_t i = 0; i < NPU_AUDIT_PORTS_PER_CLIENT; i++) {
+			volatile struct npu_audit_client_port *entry = &slots[i];
+			if (entry->dport == dport && entry->proto == proto && (entry->tx_bytes || entry->rx_bytes || dport)) {
+				slot = entry;
+				break;
+			}
+			if (!entry->dport && !entry->tx_bytes && !entry->rx_bytes) {
+				slot = entry;
+				break;
+			}
+			uint32_t total = entry->tx_bytes + entry->rx_bytes;
+			if (total < smallest) {
+				smallest = total;
+				slot = entry;
+			}
+		}
+		if (slot) {
+			if (slot->dport != dport || slot->proto != proto) {
+				slot->tx_bytes = 0;
+				slot->rx_bytes = 0;
+				slot->flags = 0;
+				slot->reserved = 0;
+			}
+			slot->proto = (uint8_t)proto;
+			slot->dport = dport;
+			slot->tx_bytes += tx;
+			slot->rx_bytes += rx;
+		}
+
+		if (in->telem) {
+			uint16_t cat = oaf_port_category(in->db, in->db_base, proto, dport);
+			if (cat < NPU_OAF_MAX_CATS) {
+				acct_add64(&in->telem->cat_tx_lo[cat], &in->telem->cat_tx_hi[cat], tx);
+				acct_add64(&in->telem->cat_rx_lo[cat], &in->telem->cat_rx_hi[cat], rx);
+			}
+		}
+		result.processed++;
+	}
+	return result;
 }
 
 #ifndef NPU_AUDIT_HOST_TEST
@@ -2476,6 +2636,13 @@ static void c6_init(struct c6_ctx *ctx)
 	ctx->hdr = (volatile void *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_CORE6_HDR);
 	ctx->rings = (volatile void *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_RINGS);
 	ctx->clients = (volatile void *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_CLIENTS);
+	ctx->traffic = (volatile void *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_CLIENT_TRAFFIC);
+	ctx->ports = (volatile void *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_CLIENT_PORTS);
+	ctx->acct_hdr = (const volatile void *)NPU_AUDIT_FLOW_REC_UNCACHED;
+	ctx->acct_recs = (const volatile void *)(NPU_AUDIT_FLOW_REC_UNCACHED + sizeof(struct npu_audit_flow_rec_hdr));
+	ctx->acct_seq = 0;
+	zero_mem32((volatile uint32_t *)ctx->traffic, NPU_AUDIT_MAX_CLIENTS * sizeof(*ctx->traffic) / 4U);
+	zero_mem32((volatile uint32_t *)ctx->ports, NPU_AUDIT_MAX_CLIENTS * NPU_AUDIT_PORTS_PER_CLIENT * sizeof(*ctx->ports) / 4U);
 	ctx->alerts = (volatile void *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_ALERTS);
 	ctx->events = (volatile void *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_L7_EVENTS);
 	ctx->rules = (volatile void *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_RULES);
@@ -2508,6 +2675,37 @@ static void c6_init(struct c6_ctx *ctx)
 	ctx->hdr->last_decay_ms = 0;
 	ctx->hdr->core6_state = NPU_AUDIT_STATE_RUNNING;
 	mem_fence();
+}
+
+static int c6_acct_client_index(void *ctx_ptr, uint32_t ip_hbo, uint32_t now_ms)
+{
+	struct c6_ctx *ctx = ctx_ptr;
+	volatile struct npu_audit_client_set *sets =
+		(volatile void *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_CLIENT_SETS);
+
+	return find_or_alloc_client(ctx->clients, sets, ctx->rings, ip_hbo, now_ms);
+}
+
+static void c6_acct_step(struct c6_ctx *ctx, uint32_t now_ms)
+{
+	struct npu_audit_acct_input input = { 0 };
+	const volatile uint8_t *base = (const volatile uint8_t *)ctx->db;
+
+	if (ctx->acct_hdr->magic != NPU_AUDIT_FLOW_REC_MAGIC)
+		return;
+	mem_fence();
+	input.hdr = ctx->acct_hdr;
+	input.recs = ctx->acct_recs;
+	input.traffic = ctx->traffic;
+	input.ports = ctx->ports;
+	input.telem = ctx->telem;
+	input.db = ctx->valid_layout ? &ctx->layout : 0;
+	input.db_base = ctx->valid_layout ? base : 0;
+	input.last_seq = &ctx->acct_seq;
+	input.now_ms = now_ms;
+	input.client_index = c6_acct_client_index;
+	input.client_ctx = ctx;
+	npu_audit_acct_records(&input);
 }
 
 static void c6_step(struct c6_ctx *ctx, uint32_t now_ms)
@@ -2699,6 +2897,7 @@ static void c6_step(struct c6_ctx *ctx, uint32_t now_ms)
 		c6_decay(risk, active, now_ms);
 		c6->last_decay_ms = now_ms;
 	}
+	c6_acct_step(ctx, now_ms);
 	c6->core6_heartbeat = now_ms;
 	c6->core6_loops++;
 	c6->l7_cursor = ctx->l7_cursor;
