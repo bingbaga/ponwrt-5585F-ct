@@ -1723,8 +1723,8 @@ msgid "%s clears"
 msgstr "%s 清除"
 
 #: htdocs/luci-static/resources/view/airoha_npu/audit.js:565
-msgid "Core 6 SHM telemetry · OAF/risk on Core 4"
-msgstr "Core 6 SHM 遥测 · OAF/风险计算于 Core 4"
+msgid "OAF/risk engine + telemetry · runs on Core 4"
+msgstr "OAF/风险引擎与遥测 · 运行于 Core 4"
 
 #: htdocs/luci-static/resources/view/airoha_npu/audit.js:568
 #, javascript-format

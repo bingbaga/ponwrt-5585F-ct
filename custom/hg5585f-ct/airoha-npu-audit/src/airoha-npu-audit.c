@@ -105,7 +105,8 @@ static int read_aux(struct aux_core cores[3])
 		return -1;
 	while (getline(&line, &capacity, file) >= 0) {
 		unsigned int core;
-		if (sscanf(line, "core=%u enabled=", &core) != 1 || core < 4 || core > 6)
+		/* Core 6 belongs to the tunnel offload; the auditor only owns 4 and 5. */
+		if (sscanf(line, "core=%u enabled=", &core) != 1 || core < 4 || core > 5)
 			continue;
 		struct aux_core *entry = &cores[core - 4];
 		char *state = strstr(line, " state="), *cmd = strstr(line, " cmd=");
@@ -122,7 +123,7 @@ static int read_aux(struct aux_core cores[3])
 	int failed = ferror(file);
 	free(line);
 	fclose(file);
-	if (failed || !cores[0].found || !cores[1].found || !cores[2].found) {
+	if (failed || !cores[0].found || !cores[1].found) {
 		errno = EIO;
 		return -1;
 	}
@@ -638,7 +639,7 @@ static bool is_running(const struct snapshot *snapshot)
 	return header->magic == NPU_AUDIT_MAGIC && header->version == NPU_AUDIT_ABI_VERSION &&
 		header->core4_state == 2 && header->core5_state == 2 && core6->core6_state == 2 &&
 		!header->core4_error && !header->core5_error && !core6->core6_error &&
-		!snapshot->aux[0].fault_mcause && !snapshot->aux[1].fault_mcause && !snapshot->aux[2].fault_mcause;
+		!snapshot->aux[0].fault_mcause && !snapshot->aux[1].fault_mcause;
 }
 
 static const struct npu_oaf_app *find_app(const struct snapshot *snapshot, uint16_t index)
@@ -735,7 +736,7 @@ static void print_json(const struct snapshot *snapshot, bool full, uint32_t limi
 	FIELD(header, max_sample_pkts); FIELD(header, port_scan_thresh); FIELD(header, fanout_thresh);
 	FIELD(header, flow_flood_thresh); FIELD(header, window_ms); FIELD(header, core4_state); FIELD(header, core5_state);
 	FIELD(header, core4_heartbeat); FIELD(header, core5_heartbeat); FIELD(header, core4_scans); FIELD(header, core5_polls);
-	FIELD(header, core4_error); printf("\"core5_error\":%u},\"core6\":{", header->core5_error);
+	FIELD(header, core4_error); printf("\"core5_error\":%u},\"telemetry\":{\"core\":4,", header->core5_error);
 	printf("\"state\":%u,\"heartbeat\":%u,\"loops\":%u,\"error\":%u,", core6->core6_state, core6->core6_heartbeat, core6->core6_loops, core6->core6_error);
 	FIELD(core6, rules_gen); FIELD(core6, rules_active); FIELD(core6, l7_cursor); FIELD(core6, alert_cursor);
 	FIELD(core6, last_decay_ms); printf("\"rule_hits_total\":%u},\"stats\":{", core6->rule_hits_total);
@@ -754,7 +755,7 @@ static void print_json(const struct snapshot *snapshot, bool full, uint32_t limi
 	FIELD(rings, alert_write_idx); FIELD(rings, alert_capacity); FIELD(rings, alert_overflow);
 	FIELD(rings, client_count); FIELD(rings, client_capacity); FIELD(rings, rule_hit_write_idx); FIELD(rings, rule_hit_capacity);
 	printf("\"rule_hit_overflow\":%u},\"aux\":[", rings->rule_hit_overflow);
-	for (unsigned int index = 0; index < 3; index++) {
+	for (unsigned int index = 0; index < 2; index++) {
 		const struct aux_core *core = &snapshot->aux[index];
 		printf("%s{\"core\":%u,\"state\":%u,\"cmd\":%u,\"fault_mcause\":%u,\"fault_mepc\":%u,\"fault_mtval\":%u}",
 		       index ? "," : "", index + 4, core->state, core->cmd, core->fault_mcause, core->fault_mepc, core->fault_mtval);
@@ -900,7 +901,7 @@ static int show_status(bool json, bool full, uint32_t limit)
 			       header->core5_state, header->core5_heartbeat, header->core5_error,
 			       core6->core6_state, core6->core6_heartbeat, core6->core6_error, core6->rules_active, core6->rule_hits_total,
 			       stats->rx16_pkts, stats->dpi_clears_ok, stats->foe_bound_total, stats->foe_dpi_marked, stats->active_clients, stats->alerts_total);
-			for (unsigned int index = 0; index < 3; index++)
+			for (unsigned int index = 0; index < 2; index++)
 				printf("Aux core %u: state=%u cmd=%u fault_mcause=0x%x fault_mepc=0x%x fault_mtval=0x%x\n", index + 4,
 				       snapshot->aux[index].state, snapshot->aux[index].cmd, snapshot->aux[index].fault_mcause,
 				       snapshot->aux[index].fault_mepc, snapshot->aux[index].fault_mtval);

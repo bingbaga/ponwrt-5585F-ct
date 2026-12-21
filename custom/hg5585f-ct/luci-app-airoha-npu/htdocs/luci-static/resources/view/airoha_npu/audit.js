@@ -474,7 +474,7 @@ function renderPipeline(data) {
 	var node = find('na-pipeline'),
 		values = stats(data),
 		header = data.hdr || {};
-	var core6 = data.core6 || {},
+	var telemetry = data.telemetry || {},
 		latest = state.history[state.history.length - 1] || {};
 	var highestRisk = (data.clients || []).reduce(function (maximum, client) {
 		return Math.max(maximum, n(client.risk_score));
@@ -566,14 +566,14 @@ function renderPipeline(data) {
 			],
 		],
 		[
-			_('Core 6 SHM telemetry · OAF/risk on Core 4'),
-			core6.state,
+			_('OAF/risk engine + telemetry · runs on Core 4'),
+			telemetry.state,
 			[
 				_('%s classified').format(num((data.oaf || {}).classified_events)),
-				_('%s rule hits').format(num(core6.rule_hits_total)),
+				_('%s rule hits').format(num(telemetry.rule_hits_total)),
 				_('Risk %s').format(num(highestRisk)),
 			],
-			_('Active rules') + ': ' + num(core6.rules_active),
+			_('Active rules') + ': ' + num(telemetry.rules_active),
 		],
 	];
 	clear(node);
@@ -2379,7 +2379,7 @@ function renderOverviewStrip(data) {
 		cores = find('na-kpi-ppe-extra'),
 		header = data.hdr || {};
 	clear(cores);
-	[header.core4_state, header.core5_state, (data.core6 || {}).state].forEach(
+	[header.core4_state, header.core5_state, (data.telemetry || {}).state].forEach(
 		function (status, index) {
 			var label = coreLabels[index] + ' · ' + coreStatus(data, status);
 			cores.appendChild(

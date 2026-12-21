@@ -4,6 +4,9 @@
 Core 4 owns the merged OAF/watchlist/risk engine; Core 5 owns RX16/L7 parsing.
 Core 6 is reserved for TUN3 tunnel offload and is never controlled by this
 package.
+The `telemetry` object in the status JSON (state, heartbeat, loops) is published
+by the OAF/risk loop on Core 4, and the CLI only reads cores 4 and 5 from the
+auxiliary core status.
 The native CLI and packaged RV32 firmware share the header in
 `custom/hg5585f-ct/npu-fw/audit/npu_audit_abi.h`.
 The firmware requires the auxiliary NPU, reserved RX16 and PPE DPI kernel
