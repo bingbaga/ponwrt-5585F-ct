@@ -861,7 +861,7 @@ int main(int argc, char **argv)
 		}
 		assert(used == NPU_AUDIT_PORTS_PER_CLIENT && !has_first && has_last);
 		assert(traffic[0].tx_lo == 153000);
-		puts("PASS 14: ABI v4 flow records aggregate per host, port, protocol and category");
+		puts("PASS 15: ABI v4 flow records aggregate per host, port, protocol and category");
 	}
 
 	if (argc > 1) test_real_oaf(argv[1]);
