@@ -92,6 +92,12 @@ static void acct_evict_stale(void)
 	}
 }
 
+static bool acct_lan_address(__be32 address)
+{
+	return ipv4_is_private_10(address) || ipv4_is_private_172(address) ||
+	       ipv4_is_private_192(address);
+}
+
 static int acct_collect(struct nf_conn *ct, u32 *count)
 {
 	const struct nf_conntrack_tuple *tuple;
@@ -113,12 +119,12 @@ static int acct_collect(struct nf_conn *ct, u32 *count)
 
 	/* Attribute the flow to its private (LAN) endpoint: upload is what the
 	 * LAN host sent, download is what it received. */
-	if (ipv4_is_private(tuple->src.u3.ip)) {
+	if (acct_lan_address(tuple->src.u3.ip)) {
 		ip = tuple->src.u3.ip;
 		port = tuple->dst.u.all;
 		orig = IP_CT_DIR_ORIGINAL;
 		reply = IP_CT_DIR_REPLY;
-	} else if (ipv4_is_private(tuple->dst.u3.ip)) {
+	} else if (acct_lan_address(tuple->dst.u3.ip)) {
 		ip = tuple->dst.u3.ip;
 		port = tuple->src.u.all;
 		orig = IP_CT_DIR_REPLY;
