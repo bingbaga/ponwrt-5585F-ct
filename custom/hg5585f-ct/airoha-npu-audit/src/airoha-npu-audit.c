@@ -796,7 +796,12 @@ static void print_json(const struct snapshot *snapshot, bool full, uint32_t limi
 	bool comma = false;
 	for (unsigned int index = 0; index < NPU_AUDIT_MAX_CLIENTS; index++) {
 		const struct npu_audit_client *client = &clients[index];
-		if (!client->ip_hbo || !client->active_flows)
+		bool has_ports = false;
+		if (snapshot->have_ports) {
+			for (uint32_t slot = 0; slot < NPU_AUDIT_PORTS_PER_CLIENT; slot++)
+				has_ports |= snapshot->ports[index * NPU_AUDIT_PORTS_PER_CLIENT + slot].dport != 0;
+		}
+		if (!client->ip_hbo || (!client->active_flows && !has_ports))
 			continue;
 		printf("%s{\"ip\":", comma ? "," : ""); comma = true;
 		json_v4(client->ip_hbo); putchar(',');
