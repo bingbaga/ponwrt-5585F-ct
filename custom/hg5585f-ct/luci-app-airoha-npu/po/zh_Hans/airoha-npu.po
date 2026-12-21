@@ -1933,3 +1933,47 @@ msgstr "端口明细不可用"
 #: htdocs/luci-static/resources/view/airoha_npu/audit.js
 msgid "Traffic distribution"
 msgstr "流量分布"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "LAN host activity"
+msgstr "局域网主机活动"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Active flows, classified applications and ports per LAN host. Click a host for details."
+msgstr "每台局域网主机的活跃流数、已分类应用和端口。点击主机查看详情。"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "TCP / UDP ports"
+msgstr "TCP / UDP 端口数"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Applications"
+msgstr "应用"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Ports in use"
+msgstr "使用中的端口"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Host activity"
+msgstr "主机活动"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "New flows (5s)"
+msgstr "5 秒内新流"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "No classified application yet"
+msgstr "暂无已分类应用"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "No port recorded yet"
+msgstr "暂无端口记录"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "Hardware-forwarded traffic is not counted in bytes; ports and applications come from the first packets of each flow."
+msgstr "硬件转发流量不按字节统计；端口和应用来自每条流的首包。"
+
+#: htdocs/luci-static/resources/view/airoha_npu/audit.js
+msgid "No active LAN host detected"
+msgstr "未检测到活跃的局域网主机"

@@ -1793,85 +1793,53 @@ function gauge(score) {
 	return svg;
 }
 
-var callHost = rpc.declare({
-	object: 'luci.airoha_npu',
-	method: 'getAuditHost',
-	params: ['ip'],
-});
 
-/* ABI v4: real LAN-host traffic aggregated on Core 4 from conntrack deltas. */
-function hostTrafficRow(data, host, open) {
-	var tx = n(host.tx_bytes),
-		rx = n(host.rx_bytes),
-		total = tx + rx || 1;
-	return el('tr', { class: 'na-traffic-row', tabindex: 0, click: open, keydown: function (ev) {
-		if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); }
-	} }, [
-		el('td', {}, clientIdentity(data, host.ip)),
-		cell(bytes(rx)),
-		cell(bytes(tx)),
-		cell(bytes(total)),
-		el('td', {}, [
-			el('div', { class: 'na-bar-track na-traffic-split', 'aria-label': _('TCP/UDP share') }, [
-				el('div', { class: 'na-bar-fill', style: 'width:' + (100 * n(host.tcp_bytes) / total).toFixed(1) + '%;background:#2563eb' }),
-				el('div', { class: 'na-bar-fill', style: 'width:' + (100 * n(host.udp_bytes) / total).toFixed(1) + '%;background:#0d9488;margin-left:2px' }),
-			]),
-			el('div', { class: 'na-meta' }, _('TCP %s · UDP %s').format(bytes(host.tcp_bytes), bytes(host.udp_bytes))),
-		]),
-	]);
+/* ABI v4: per-host activity. Hardware-offloaded flows bypass conntrack, so
+ * byte counters are not shown; the audit reports active flows, the OAF
+ * application classification and the protocols/ports each host uses. */
+function hostPorts(host) {
+	return (host.ports || []).slice().sort(function (a, b) {
+		return a.proto.localeCompare(b.proto) || n(a.port) - n(b.port);
+	});
+}
+
+function hostApps(data, ip) {
+	var apps = [];
+	(data.sankey_edges || []).forEach(function (item) {
+		if (item.client_ip !== ip || !item.app_name) return;
+		if (!apps.some(function (entry) { return entry.app_id === item.app_id; }))
+			apps.push(item);
+	});
+	return apps.sort(function (a, b) { return n(b.hits) - n(a.hits); });
 }
 
 function hostModal(data, host) {
-	var total = n(host.tx_bytes) + n(host.rx_bytes) || 1;
-	var body = el('div', { class: 'na-host-modal' }, [
-		el('div', { class: 'na-summary' }, [
-			el('div', {}, [el('div', { class: 'na-meta' }, _('Download (cumulative)')), el('strong', {}, bytes(host.rx_bytes))]),
-			el('div', {}, [el('div', { class: 'na-meta' }, _('Upload (cumulative)')), el('strong', {}, bytes(host.tx_bytes))]),
-			el('div', {}, [el('div', { class: 'na-meta' }, _('Active flows')), el('strong', {}, num(host.active_flows))]),
+	var ports = hostPorts(host),
+		apps = hostApps(data, host.ip),
+		tcp = ports.filter(function (p) { return p.proto === 'TCP'; }).length,
+		udp = ports.filter(function (p) { return p.proto === 'UDP'; }).length;
+	ui.showModal((dhcp(data, host.ip) ? dhcp(data, host.ip) + ' · ' : '') + host.ip + ' · ' + _('Host activity'), [
+		el('div', { class: 'na-root' }, [
+			el('div', { class: 'na-summary' }, [
+				el('div', {}, [el('div', { class: 'na-meta' }, _('Active flows')), el('strong', {}, num(host.active_flows))]),
+				el('div', {}, [el('div', { class: 'na-meta' }, _('New flows (5s)')), el('strong', {}, num(host.new_flows_win))]),
+				el('div', {}, [el('div', { class: 'na-meta' }, _('TCP / UDP ports')), el('strong', {}, tcp + ' / ' + udp)]),
+			]),
+			el('h3', { class: 'na-title' }, _('Applications')),
+			apps.length
+				? el('div', { class: 'na-pill-line' }, apps.map(function (item) {
+						return badge(appName(item) + ' · ' + num(item.hits), '');
+					}))
+				: empty(_('No classified application yet')),
+			el('h3', { class: 'na-title' }, _('Ports in use')),
+			ports.length
+				? el('div', { class: 'na-pill-line' }, ports.map(function (item) {
+						return badge(item.proto + ' ' + item.port, item.proto === 'UDP' ? 'quic' : 'ok');
+					}))
+				: empty(_('No port recorded yet')),
+			el('p', { class: 'na-meta' }, _('Hardware-forwarded traffic is not counted in bytes; ports and applications come from the first packets of each flow.')),
 		]),
-		el('h3', { class: 'na-title' }, _('Protocol split')),
-		el('div', { class: 'na-bar-list' }, [
-			['TCP', n(host.tcp_bytes)], ['UDP', n(host.udp_bytes)],
-		].map(function (item) {
-			return el('div', { class: 'na-bar-row' }, [
-				el('span', { class: 'na-bar-host' }, item[0]),
-				el('div', { class: 'na-bar-track' }, [el('div', { class: 'na-bar-fill', style: 'width:' + (100 * item[1] / total).toFixed(1) + '%' })]),
-				el('span', { class: 'na-bar-count' }, '%s (%s%%)'.format(bytes(item[1]), fixed(100 * item[1] / total))),
-			]);
-		})),
-		el('h3', { class: 'na-title' }, _('By destination port')),
-		el('div', { id: 'na-host-ports' }, empty(_('Loading port distribution…'))),
-		el('p', { class: 'na-meta' }, _('Counts cover traffic tracked by conntrack. Policy-routed flows that bypass conntrack (notrack) are not included.')),
 	]);
-	ui.showModal(clientIdentity(data, host.ip).textContent || host.ip + ' · ' + _('Traffic distribution'), [
-		el('div', { class: 'na-root' }, [body]),
-	]);
-	callHost(host.ip).then(function (detail) {
-		var node = find('na-host-ports');
-		if (!node) return;
-		var record = ((detail || {}).clients || []).filter(function (item) { return item.ip === host.ip; })[0] || {},
-			ports = (record.ports || []).slice().sort(function (a, b) {
-				return n(b.tx_bytes) + n(b.rx_bytes) - (n(a.tx_bytes) + n(a.rx_bytes));
-			});
-		clear(node);
-		if (!ports.length) {
-			node.appendChild(empty(_('No per-port data yet')));
-			return;
-		}
-		node.appendChild(table(
-			[_('Protocol'), _('Port'), _('Download'), _('Upload'), _('Share')],
-			ports.map(function (item) {
-				var sum = n(item.tx_bytes) + n(item.rx_bytes);
-				return el('tr', {}, [
-					cell(item.proto), cell(item.port), cell(bytes(item.rx_bytes)), cell(bytes(item.tx_bytes)),
-					cell(fixed(100 * sum / (n(record.tx_bytes) + n(record.rx_bytes) || 1)) + '%'),
-				]);
-			}),
-		));
-	}, function () {
-		var node = find('na-host-ports');
-		if (node) { clear(node); node.appendChild(empty(_('Port detail unavailable'))); }
-	});
 }
 
 function renderTraffic(data) {
@@ -1879,22 +1847,35 @@ function renderTraffic(data) {
 	if (!node) return;
 	clear(node);
 	var hosts = (data.clients || []).filter(function (host) {
-		return n(host.tx_bytes) + n(host.rx_bytes) > 0;
+		return n(host.active_flows) > 0 || (host.ports || []).length;
 	}).sort(function (a, b) {
-		return n(b.tx_bytes) + n(b.rx_bytes) - (n(a.tx_bytes) + n(a.rx_bytes));
+		return n(b.active_flows) - n(a.active_flows);
 	});
 	if (!hosts.length) {
-		node.appendChild(empty(_('No LAN host traffic counted yet. Real accounting needs the audit service with the flow accounting module.')));
+		node.appendChild(empty(_('No active LAN host detected')));
 		return;
 	}
 	node.appendChild(table(
-		[_('LAN host'), _('Download'), _('Upload'), _('Total'), _('TCP / UDP')],
+		[_('LAN host'), _('Active flows'), _('TCP / UDP ports'), _('Applications'), _('Ports in use')],
 		hosts.map(function (host) {
-			return hostTrafficRow(data, host, function () { hostModal(data, host); });
+			var ports = hostPorts(host),
+				tcp = ports.filter(function (p) { return p.proto === 'TCP'; }).length,
+				udp = ports.filter(function (p) { return p.proto === 'UDP'; }).length,
+				apps = hostApps(data, host.ip);
+			return el('tr', { class: 'na-traffic-row', tabindex: 0, click: function () { hostModal(data, host); }, keydown: function (ev) {
+				if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); hostModal(data, host); }
+			} }, [
+				el('td', {}, clientIdentity(data, host.ip)),
+				cell(host.active_flows),
+				cell(tcp + ' / ' + udp),
+				cell(apps.length ? appName(apps[0]) + (apps.length > 1 ? ' +' + (apps.length - 1) : '') : '—'),
+				el('td', {}, el('div', { class: 'na-pill-line' }, ports.slice(0, 6).map(function (item) {
+					return badge(item.proto + ' ' + item.port, item.proto === 'UDP' ? 'quic' : 'ok');
+				}).concat(ports.length > 6 ? [badge('+' + (ports.length - 6), '')] : []))),
+			]);
 		}),
 	));
 }
-
 function renderClients(data) {
 	var node = find('na-clients');
 	if (!node) return;
@@ -1935,8 +1916,7 @@ function renderClients(data) {
 				_('5s new'),
 				_('Unique ports'),
 				_('Unique IPs'),
-				_('Download'),
-				_('Upload'),
+				_('Ports in use'),
 			],
 			clients.map(function (client) {
 				return el('tr', {}, [
@@ -1963,8 +1943,7 @@ function renderClients(data) {
 					cell(client.new_flows_win),
 					cell(client.uniq_dports),
 					cell(client.uniq_dips),
-					cell(bytes(client.rx_bytes)),
-					cell(bytes(client.tx_bytes)),
+					cell((client.ports || []).map(function (item) { return item.proto + ' ' + item.port; }).join(', ') || '—'),
 				]);
 			}),
 		),
@@ -2010,8 +1989,6 @@ function renderClients(data) {
 						]),
 						el('span', { class: 'na-stat' }, [
 							_('Unique IPs'),
-				_('Download'),
-				_('Upload'),
 							el('strong', {}, num(client.uniq_dips)),
 						]),
 					]),
@@ -3186,8 +3163,8 @@ function dashboard(data) {
 				el('h3', { class: 'na-title' }, _('Client details')),
 				el('div', { id: 'na-client-table' }),
 			]),
-			card(_('LAN host traffic (cumulative)'), [
-				el('p', { class: 'na-meta' }, _('Upload and download counted by Core 4 from kernel flow records. Click a host for its protocol and port distribution.')),
+			card(_('LAN host activity'), [
+				el('p', { class: 'na-meta' }, _('Active flows, classified applications and ports per LAN host. Click a host for details.')),
 				el('div', { id: 'na-traffic' }),
 			]),
 			el('section', { class: 'na-card' }, [

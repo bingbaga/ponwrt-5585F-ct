@@ -8,16 +8,16 @@ The `telemetry` object in the status JSON (state, heartbeat, loops) is published
 by the OAF/risk loop on Core 4, and the CLI only reads cores 4 and 5 from the
 auxiliary core status.
 
-Real LAN-host traffic is accounted by Core 4: `kmod-airoha-npu-audit-acct`
-walks conntrack accounting every 200 ms, reports only flows whose byte
-counters changed (at most 4096 records per walk) into the reserved NPU DRAM
-window at `0x84700000`, and Core 4 aggregates upload/download per host, per
-(proto, dport) and per OAF port-rule category. The module is enabled through
+Core 4 aggregates the protocols and ports each LAN host uses from the
+kernel flow records (`kmod-airoha-npu-audit-acct`, conntrack deltas, at most
+4096 records per 200 ms walk, written to the reserved NPU DRAM window at
+`0x84700000`). The module is enabled through
 `/sys/kernel/debug/airoha_npu_audit_acct/enable` by `airoha-npu-audit start`.
-Flows that bypass conntrack (PPe-first `notrack` policy routes) are not counted.
-Per-host totals appear in every snapshot (`tx_bytes`, `rx_bytes`,
-`tcp_bytes`, `udp_bytes`); `snapshot --json --client A.B.C.D` adds the
-per-port table for one host.
+Byte counters are not published: hardware-offloaded flows (flowtable hardware
+offload and PPe-first policy routes) bypass the CPU after their first packets,
+so conntrack accounting cannot measure them. Every full snapshot lists the
+`ports` each client currently uses; the per-host traffic card shows active
+flows, classified applications and ports only.
 
 The native CLI and packaged RV32 firmware share the header in
 `custom/hg5585f-ct/npu-fw/audit/npu_audit_abi.h`.
