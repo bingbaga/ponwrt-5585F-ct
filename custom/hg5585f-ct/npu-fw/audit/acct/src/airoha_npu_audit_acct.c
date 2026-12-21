@@ -15,6 +15,7 @@
 #include <linux/io.h>
 #include <linux/jhash.h>
 #include <linux/jiffies.h>
+#include <linux/ktime.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
@@ -179,7 +180,7 @@ static void acct_walk(struct work_struct *work)
 {
 	struct hlist_nulls_head *hash;
 	unsigned int size, bucket;
-	u32 count = 0, walk_ms = jiffies_to_msecs(jiffies);
+	u32 count = 0, walk_ms = (u32)ktime_to_ms(ktime_get());
 
 	if (!acct || !acct->enabled)
 		return;
@@ -190,7 +191,7 @@ static void acct_walk(struct work_struct *work)
 	hash = nf_conntrack_hash;
 	acct->walk_id++;
 	acct->seq |= 1U;
-	writel(acct->seq, acct->region);
+	writel(acct->seq, acct->region + 12U);
 	wmb();
 
 	for (bucket = 0; bucket < size; bucket++) {
@@ -218,7 +219,7 @@ restart:
 	writel(count, acct->region + 4U);
 	writel(walk_ms, acct->region + 8U);
 	acct->seq++;
-	writel(acct->seq, acct->region);
+	writel(acct->seq, acct->region + 12U);
 	acct->walks++;
 	schedule_delayed_work(&acct->work, msecs_to_jiffies(ACCT_WALK_MS));
 }
@@ -250,7 +251,7 @@ static int acct_enable(bool enable)
 		cancel_delayed_work_sync(&acct->work);
 		writel(0, acct->region + 4U);
 		acct->seq += 2U;
-		writel(acct->seq, acct->region);
+		writel(acct->seq, acct->region + 12U);
 		memset(acct->slots, 0, ACCT_SLOT_CAP * sizeof(*acct->slots));
 	}
 	return 0;
