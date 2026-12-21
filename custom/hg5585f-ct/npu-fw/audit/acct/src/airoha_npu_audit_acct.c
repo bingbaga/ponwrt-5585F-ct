@@ -121,13 +121,13 @@ static int acct_collect(struct nf_conn *ct, u32 *count)
 	/* Attribute the flow to its private (LAN) endpoint: upload is what the
 	 * LAN host sent, download is what it received. */
 	if (acct_lan_address(tuple->src.u3.ip)) {
-		ip = tuple->src.u3.ip;
-		port = tuple->dst.u.all;
+		ip = ntohl(tuple->src.u3.ip);
+		port = ntohs(tuple->dst.u.all);
 		orig = IP_CT_DIR_ORIGINAL;
 		reply = IP_CT_DIR_REPLY;
 	} else if (acct_lan_address(tuple->dst.u3.ip)) {
-		ip = tuple->dst.u3.ip;
-		port = tuple->src.u.all;
+		ip = ntohl(tuple->dst.u3.ip);
+		port = ntohs(tuple->src.u.all);
 		orig = IP_CT_DIR_REPLY;
 		reply = IP_CT_DIR_ORIGINAL;
 	} else {
@@ -136,10 +136,11 @@ static int acct_collect(struct nf_conn *ct, u32 *count)
 	tx_total = atomic64_read(&acct_ext->counter[orig].bytes);
 	rx_total = atomic64_read(&acct_ext->counter[reply].bytes);
 
-	key.src = tuple->src.u3.ip;
-	key.dst = tuple->dst.u3.ip;
-	key.sport = tuple->src.u.all;
-	key.dport = tuple->dst.u.all;
+	/* The ABI publishes host-order addresses and ports. */
+	key.src = ntohl(tuple->src.u3.ip);
+	key.dst = ntohl(tuple->dst.u3.ip);
+	key.sport = ntohs(tuple->src.u.all);
+	key.dport = ntohs(tuple->dst.u.all);
 	key.proto = tuple->dst.protonum;
 	slot = acct_slot(&key);
 	if (!slot) {
