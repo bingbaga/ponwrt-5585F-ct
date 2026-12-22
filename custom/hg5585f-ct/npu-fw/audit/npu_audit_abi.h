@@ -60,10 +60,11 @@ typedef unsigned short uint16_t;
 #define NPU_AUDIT_CLIENT_SET_CAP	32U
 #define NPU_AUDIT_PORTS_PER_CLIENT	16U
 
-/* Kernel -> Core 4 flow records live outside the 1 MiB SHM, in the free NPU
- * reserved DRAM between the audit rings and the tunnel rings. */
-#define NPU_AUDIT_FLOW_REC_PHYS		0x84700000U
-#define NPU_AUDIT_FLOW_REC_UNCACHED	0x44700000U
+/* Kernel -> Core 4 flow records live outside the 1 MiB SHM, in free NPU
+ * reserved DRAM above the Core 6 tunnel spare pool (0x848c8000..0x84947fff),
+ * keeping 0x84700000 exclusively for the TUN3 tunnel_core6 payload. */
+#define NPU_AUDIT_FLOW_REC_PHYS		0x84980000U
+#define NPU_AUDIT_FLOW_REC_UNCACHED	0x44980000U
 #define NPU_AUDIT_FLOW_REC_MAGIC	0x4e504652U /* "NPFR" */
 #define NPU_AUDIT_FLOW_REC_CAP		4096U
 

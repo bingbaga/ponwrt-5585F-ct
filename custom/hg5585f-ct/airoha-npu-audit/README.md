@@ -11,7 +11,7 @@ auxiliary core status.
 Core 4 aggregates the protocols and ports each LAN host uses from the
 kernel flow records (`kmod-airoha-npu-audit-acct`, conntrack deltas, at most
 4096 records per 200 ms walk, written to the reserved NPU DRAM window at
-`0x84700000`). The module is enabled through
+`0x84980000`). The module is enabled through
 `/sys/kernel/debug/airoha_npu_audit_acct/enable` by `airoha-npu-audit start`.
 Byte counters are not published: hardware-offloaded flows (flowtable hardware
 offload and PPe-first policy routes) bypass the CPU after their first packets,

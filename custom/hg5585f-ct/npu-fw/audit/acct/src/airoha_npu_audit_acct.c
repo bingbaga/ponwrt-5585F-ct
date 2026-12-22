@@ -30,7 +30,7 @@
 
 #define DRV_NAME "airoha_npu_audit_acct"
 
-#define ACCT_REGION_PHYS	0x84700000UL
+#define ACCT_REGION_PHYS	0x84980000UL
 #define ACCT_REC_CAP		4096U
 #define ACCT_HDR_WORDS		4U
 #define ACCT_MAGIC		0x4e504652U /* "NPFR" */
@@ -303,7 +303,8 @@ static int __init acct_init(void)
 	if (!acct)
 		return -ENOMEM;
 	INIT_DELAYED_WORK(&acct->work, acct_walk);
-	acct->region = ioremap(ACCT_REGION_PHYS, (ACCT_REC_CAP + ACCT_HDR_WORDS) * 4U);
+	acct->region = ioremap(ACCT_REGION_PHYS,
+			       ACCT_HDR_WORDS * 4U + ACCT_REC_CAP * 16U);
 	if (!acct->region) {
 		err = -ENOMEM;
 		goto free_state;

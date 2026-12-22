@@ -508,8 +508,8 @@ log "injected NPU AMP Stub (998-90), exclusive Tunnel RX17/TX31 rings (998-91), 
 mkdir -p "$NPU_MAIN_FW_PKG_DIR/files"
 install -m 0644 "$NPU_MAIN_FW_SRC/en7581_MT7916_npu_rv32.bin" "$NPU_MAIN_FW_PKG_DIR/files/en7581_MT7916_npu_rv32.bin"
 install -m 0644 "$NPU_MAIN_FW_SRC/en7581_MT7916_npu_data.bin" "$NPU_MAIN_FW_PKG_DIR/files/en7581_MT7916_npu_data.bin"
-sed -i 's/^PKG_RELEASE:=5$/PKG_RELEASE:=6/' "$NPU_MAIN_FW_PKG_DIR/Makefile"
-log "replaced main NPU firmware with ClankerNPU 98K-compatible build (PKG_RELEASE:=6)"
+sed -i 's/^PKG_RELEASE:=5$/PKG_RELEASE:=7/' "$NPU_MAIN_FW_PKG_DIR/Makefile"
+log "replaced main NPU firmware with ClankerNPU 98K-compatible build (PKG_RELEASE:=7)"
 
 # 4) Declarative PPe-first policy routing: UCI service, nftables first-packet classification,
 # and PPe one-way hardware FOE offload (zero NPU Core 6 policy logic).
@@ -660,7 +660,7 @@ fi
 [ -x "$NPU_AUX_VERIFY_DST" ] || die "verify-npu-amp.sh is not executable"
 cmp -s "$NPU_MAIN_FW_SRC/en7581_MT7916_npu_rv32.bin" "$NPU_MAIN_FW_PKG_DIR/files/en7581_MT7916_npu_rv32.bin" || die "ClankerNPU rv32 binary mismatch in package working copy"
 cmp -s "$NPU_MAIN_FW_SRC/en7581_MT7916_npu_data.bin" "$NPU_MAIN_FW_PKG_DIR/files/en7581_MT7916_npu_data.bin" || die "ClankerNPU data binary mismatch in package working copy"
-grep -qx 'PKG_RELEASE:=6' "$NPU_MAIN_FW_PKG_DIR/Makefile" || die "airoha-en7581-mt7916-npu-firmware PKG_RELEASE was not bumped to 6"
+grep -qx 'PKG_RELEASE:=7' "$NPU_MAIN_FW_PKG_DIR/Makefile" || die "airoha-en7581-mt7916-npu-firmware PKG_RELEASE was not bumped to 7"
 [ -x "$NPU_POLICY_PACKAGE_DST/files/usr/sbin/npu-policyctl" ] || die "npu-policyctl is not executable"
 [ -x "$NPU_POLICY_PACKAGE_DST/probes/ppe-one-way-probe.sh" ] || die "ppe-one-way-probe.sh is not executable"
 [ -x files/usr/libexec/ponwrt-net-tuning.sh ] || die "ponwrt-net-tuning.sh is not executable"
