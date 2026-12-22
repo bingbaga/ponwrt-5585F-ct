@@ -52,6 +52,8 @@ NPU_TUNNEL_FW_DST=files/usr/share/airoha-npu-poc/tunnel_core6.bin
 NPU_TUNNEL_FW_LIB_DST=files/lib/firmware/airoha/tunnel_core6.bin
 NPU_AUX_VERIFY_SRC="$SCRIPT_DIR/npu-fw/verify-npu-amp.sh"
 NPU_AUX_VERIFY_DST=files/usr/libexec/verify-npu-amp.sh
+NPU_MAIN_FW_SRC="$SCRIPT_DIR/npu-fw/clanker-98k"
+NPU_MAIN_FW_PKG_DIR=package/firmware/airoha-en7581-mt7916-npu-firmware
 
 SUPERVISOR_REPO=${SUPERVISOR_REPO:-https://git.routeros.cc/david/supervisor-go.git}
 SUPERVISOR_BRANCH=${SUPERVISOR_BRANCH:-main}
@@ -498,6 +500,17 @@ cp -f "$NPU_AUX_VERIFY_SRC" "$NPU_AUX_VERIFY_DST"
 chmod 0755 "$NPU_AUX_VERIFY_DST"
 log "injected NPU AMP Stub (998-90), exclusive Tunnel RX17/TX31 rings (998-91), automatic tunnel control plane (998-92), audit RX16 (999-03), PPE DPI marking (999-04), Core 6 firmware, and verify-npu-amp.sh"
 
+# 3b) Replace main NPU WiFi firmware in build working copy with ClankerNPU
+# 98K-compatible open-source build (branch exp/clanker-npu-98k).
+[ -f "$NPU_MAIN_FW_SRC/SHA256SUMS" ] || die "missing $NPU_MAIN_FW_SRC/SHA256SUMS"
+[ -f "$NPU_MAIN_FW_PKG_DIR/Makefile" ] || die "missing $NPU_MAIN_FW_PKG_DIR/Makefile"
+(cd "$NPU_MAIN_FW_SRC" && sha256sum -c SHA256SUMS) || die "ClankerNPU 98K firmware checksum mismatch"
+mkdir -p "$NPU_MAIN_FW_PKG_DIR/files"
+install -m 0644 "$NPU_MAIN_FW_SRC/en7581_MT7916_npu_rv32.bin" "$NPU_MAIN_FW_PKG_DIR/files/en7581_MT7916_npu_rv32.bin"
+install -m 0644 "$NPU_MAIN_FW_SRC/en7581_MT7916_npu_data.bin" "$NPU_MAIN_FW_PKG_DIR/files/en7581_MT7916_npu_data.bin"
+sed -i 's/^PKG_RELEASE:=5$/PKG_RELEASE:=6/' "$NPU_MAIN_FW_PKG_DIR/Makefile"
+log "replaced main NPU firmware with ClankerNPU 98K-compatible build (PKG_RELEASE:=6)"
+
 # 4) Declarative PPe-first policy routing: UCI service, nftables first-packet classification,
 # and PPe one-way hardware FOE offload (zero NPU Core 6 policy logic).
 rm -rf "$NPU_POLICY_PACKAGE_DST"
@@ -645,6 +658,9 @@ if command -v clang >/dev/null 2>&1 && command -v ld.lld >/dev/null 2>&1; then
     [ -s "$NPU_TUNNEL_FW_LIB_DST" ] || die "NPU Core 6 tunnel firmware missing in /lib/firmware/airoha"
 fi
 [ -x "$NPU_AUX_VERIFY_DST" ] || die "verify-npu-amp.sh is not executable"
+cmp -s "$NPU_MAIN_FW_SRC/en7581_MT7916_npu_rv32.bin" "$NPU_MAIN_FW_PKG_DIR/files/en7581_MT7916_npu_rv32.bin" || die "ClankerNPU rv32 binary mismatch in package working copy"
+cmp -s "$NPU_MAIN_FW_SRC/en7581_MT7916_npu_data.bin" "$NPU_MAIN_FW_PKG_DIR/files/en7581_MT7916_npu_data.bin" || die "ClankerNPU data binary mismatch in package working copy"
+grep -qx 'PKG_RELEASE:=6' "$NPU_MAIN_FW_PKG_DIR/Makefile" || die "airoha-en7581-mt7916-npu-firmware PKG_RELEASE was not bumped to 6"
 [ -x "$NPU_POLICY_PACKAGE_DST/files/usr/sbin/npu-policyctl" ] || die "npu-policyctl is not executable"
 [ -x "$NPU_POLICY_PACKAGE_DST/probes/ppe-one-way-probe.sh" ] || die "ppe-one-way-probe.sh is not executable"
 [ -x files/usr/libexec/ponwrt-net-tuning.sh ] || die "ponwrt-net-tuning.sh is not executable"
