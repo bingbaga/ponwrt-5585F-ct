@@ -1,6 +1,6 @@
 #!/bin/sh
 # On-device verification script for HG5585F-CT hot-loadable NPU AMP Stub
-# (Cores 4/5/6 trampoline @ 0x84400000 + Core 6 Tunnel slice @ 0x84700000/0x84800000).
+# (Cores 4/5/6/7 trampoline @ 0x84400000 + Core 6 Tunnel slice @ 0x84700000/0x84800000).
 #
 # Modes:
 #   verify-npu-amp.sh           # Check AMP stub status + 8-core PCs (read-only)
@@ -95,8 +95,8 @@ echo ""
 echo "=== 3. AMP Stub initial status ==="
 cat "$DBG/status"
 
-# Verify Cores 4, 5, 6 all report AMP stub magic 0x41555831 ("AUX1") and idle state 0x00000001
-for h in 4 5 6; do
+# Verify Cores 4, 5, 6, 7 all report AMP stub magic 0x41555831 ("AUX1") and idle state 0x00000001
+for h in 4 5 6 7; do
     line=$(grep "^core=$h enabled=1 " "$DBG/status" || true)
     if [ -z "$line" ]; then
         echo "FAIL: core=$h not enabled in AMP status"
@@ -120,7 +120,7 @@ fi
 
 if [ "${1:-}" != "--hotload" ]; then
     echo ""
-    echo "PASS: AMP stub active on Cores 4/5/6 (run with --hotload to test Core 6 tunnel_payload lifecycle)."
+    echo "PASS: AMP stub active on Cores 4/5/6/7 (run with --hotload to test Core 6 tunnel_payload lifecycle)."
     exit 0
 fi
 

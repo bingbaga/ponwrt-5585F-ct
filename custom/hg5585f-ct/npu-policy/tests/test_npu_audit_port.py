@@ -238,7 +238,7 @@ class FirmwareAndCliContractTest(unittest.TestCase):
         self.assertIn("ld.lld", build)
         self.assertIn("llvm-objcopy", build)
         self.assertIn("riscv64", build)
-        self.assertIn("32768", build)
+        self.assertIn("16384", build)
         self.assertIn(".rodata", build)
         self.assertIn(".data", build)
         self.assertIn(".bss", build)

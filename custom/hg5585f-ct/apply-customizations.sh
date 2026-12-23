@@ -444,7 +444,7 @@ sed -i 's/airoha_fe_wr(eth, REG_PPE_BIND_RATE(i), 0x001e001e);/airoha_fe_wr(eth,
 cp -f "$PPE_BIND_FINAL_PATCH_SRC" "$PPE_BIND_FINAL_PATCH_DST"
 log "patched worktree AN7581 PPE bind_rate to 5 pps in early and final initialization"
 
-# 3) Hot-loadable NPU AMP Stub on idle Cores 4/5/6 (0x84400000) + Core 6 Tunnel slice, exclusive RX17/TX31 rings, automatic tunnel control plane, and PPe-first policy flow manager
+# 3) Hot-loadable NPU AMP Stub on idle Cores 4/5/6/7 (0x84400000) + Core 6 Tunnel slice, exclusive RX17/TX31 rings, automatic tunnel control plane, and PPe-first policy flow manager
 [ -f "$NPU_AUX_PATCH_SRC" ] || die "missing $NPU_AUX_PATCH_SRC"
 [ -f "$NPU_TUNNEL_RING_PATCH_SRC" ] || die "missing $NPU_TUNNEL_RING_PATCH_SRC"
 [ -f "$NPU_TUNNEL_CTRL_PATCH_SRC" ] || die "missing $NPU_TUNNEL_CTRL_PATCH_SRC"

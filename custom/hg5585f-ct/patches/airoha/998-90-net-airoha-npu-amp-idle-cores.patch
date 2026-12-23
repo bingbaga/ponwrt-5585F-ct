@@ -1,7 +1,7 @@
 From: HG5585F-CT Maintainer <hg5585f-ct@local>
 Subject: [PATCH] net: airoha: boot idle MT7916 NPU cores into hot-loadable AMP stub
 
-Boot idle MT7916 NPU cores 4-6 into a polling RV32IC AMP trampoline at
+Boot idle MT7916 NPU cores 4-7 into a polling RV32IC AMP trampoline at
 0x84400000 with per-core control slots at 0x84401000, built-in trap recovery,
 and debugfs hot-load controls under /sys/kernel/debug/airoha_npu_aux/.
 
@@ -34,7 +34,7 @@ Core 4/5 workloads.
  
  #include "airoha_eth.h"
  
-@@ -77,6 +80,470 @@
+@@ -77,6 +80,478 @@
  #define WDT_EN_MASK			BIT(25)
  #define WDT_INTR_MASK			BIT(21)
  
@@ -51,10 +51,10 @@ Core 4/5 workloads.
 +#define NPU_AUX_CMD_RUN			1
 +#define NPU_AUX_CMD_STOP		2
 +
-+static unsigned int aux_cores_mask = 0x70;
++static unsigned int aux_cores_mask = 0xf0;
 +module_param(aux_cores_mask, uint, 0444);
 +MODULE_PARM_DESC(aux_cores_mask,
-+		"Bitmask of idle NPU cores (subset of 0x70) booted into AMP stub");
++		"Bitmask of idle NPU cores (subset of 0xf0) booted into AMP stub");
 +
 +struct airoha_npu_aux_slot {
 +	u32 magic;
@@ -76,20 +76,28 @@ Core 4/5 workloads.
 +static_assert(sizeof(struct airoha_npu_aux_slot) == 0x40);
 +
 +/*
-+ * RV32IC polling AMP trampoline for idle AN7581 NPU cores (harts 4-6).
-+ * Derived from Enceka/ponwrt exp/npu-idle-cores stub with only the upper
-+ * entry bound at +0x0be widened from 0x84520000 to 0x84800000 (word[48]:
-+ * 0xff638452 -> 0xff638480) so Core 6 can also execute from the dedicated
-+ * tunnel_payload window (0x84700000..0x847fffff). Kernel ctrl_write still
-+ * strictly restricts entry to [0x84420000, 0x84520000) or [0x84700000, 0x84800000).
++ * RV32IC polling AMP trampoline for idle AN7581 NPU cores (harts 4-7).
++ * Derived from Enceka/ponwrt exp/npu-idle-cores stub with:
++ *  - upper entry bound at +0x0be widened from 0x84520000 to 0x84800000
++ *    (word[48]: 0xff638452 -> 0xff638480) so Core 6 can also execute from
++ *    tunnel_payload (0x84700000..0x847fffff);
++ *  - hart upper bound at +0x028 widened from 2 to 3 (word[10]: 0x64634309 ->
++ *    0x6463430d) so hart 7 enters the polling loop instead of trapping to wfi;
++ *  - per-hart stack stride narrowed from 32 KiB (<< 15) to 16 KiB (<< 14) at
++ *    +0x056 (word[22]: 0x911a00f2 -> 0x911a00e2) and trap recovery +0x14e
++ *    (word[83]: 0x02beffc4 -> 0x02baffc4) so stacks for harts 4-7 occupy
++ *    [0x84408000, 0x84418000) without colliding with slots (0x84401000..
++ *    0x844010ff) or npu_audit payload (0x84420000).
++ * Kernel ctrl_write strictly restricts entry to [0x84420000, 0x84520000) or
++ * [0x84700000, 0x84800000).
 + */
 +static const u32 npu_aux_stub[] = {
 +	0x00010001, 0x00010001, 0x00010001, 0x00010001,
 +	0x0000100f, 0x0ff0000f, 0x30047073, 0x30401073,
-+	0xf14024f3, 0xffc48293, 0x64634309, 0x03171453,
++	0xf14024f3, 0xffc48293, 0x6463430d, 0x03171453,
 +	0x03130000, 0x10730e63, 0x14373053, 0x93134440,
 +	0x941a0062, 0x24234305, 0x24f30064, 0x8293f140,
-+	0xc137ffc4, 0x93138440, 0x911a00f2, 0x44401437,
++	0xc137ffc4, 0x93138440, 0x911a00e2, 0x44401437,
 +	0x00629313, 0x6337941a, 0x03134155, 0x20238313,
 +	0xc0440064, 0xb00022f3, 0x000d73b7, 0xd8038393,
 +	0xb0002373, 0x40530e33, 0xfe7e6ce3, 0x00642823,
@@ -104,7 +112,7 @@ Core 4/5 workloads.
 +	0xb78d0004, 0xf14024f3, 0xffc48293, 0x44401437,
 +	0x9416029a, 0x342022f3, 0x02542223, 0x341022f3,
 +	0x02542423, 0x343022f3, 0x02542623, 0x00042a23,
-+	0x2423428d, 0x000f0054, 0x82930310, 0x02beffc4,
++	0x2423428d, 0x000f0054, 0x82930310, 0x02baffc4,
 +	0x8440c137, 0x02979116, 0x82930000, 0x9073ef42,
 +	0x02933412, 0xb0730880, 0x10733002, 0x00733040,
 +	0x00733020, 0xbff51050,
@@ -147,7 +155,7 @@ Core 4/5 workloads.
 +	phys_addr_t end = start + size;
 +	unsigned int hart;
 +
-+	for (hart = 4; hart <= 6; hart++) {
++	for (hart = 4; hart <= 7; hart++) {
 +		struct airoha_npu_aux_slot __iomem *slot;
 +		u32 entry;
 +
@@ -186,7 +194,7 @@ Core 4/5 workloads.
 +		seq_printf(seq, "core=%u BOOT_BASE=0x%08x PC=0x%08x\n",
 +			   hart, boot, pc);
 +	}
-+	for (hart = 4; hart <= 6; hart++) {
++	for (hart = 4; hart <= 7; hart++) {
 +		struct airoha_npu_aux_slot __iomem *slot;
 +
 +		slot = airoha_npu_aux_slot(npu, hart);
@@ -239,7 +247,7 @@ Core 4/5 workloads.
 +	if (!argv)
 +		return -ENOMEM;
 +	if (argc < 2 || argc > 4 || kstrtouint(argv[1], 10, &hart) ||
-+	    hart < 4 || hart > 6 || !(npu->aux_mask & BIT(hart)))
++	    hart < 4 || hart > 7 || !(npu->aux_mask & BIT(hart)))
 +		goto out;
 +	if (!strcmp(argv[0], "run")) {
 +		cmd = NPU_AUX_CMD_RUN;
@@ -418,7 +426,7 @@ Core 4/5 workloads.
 +	struct airoha_npu_aux_slot __iomem *slot;
 +	int err = 0;
 +
-+	if (!npu || hart < 4 || hart > 6 || !(npu->aux_mask & BIT(hart)))
++	if (!npu || hart < 4 || hart > 7 || !(npu->aux_mask & BIT(hart)))
 +		return -EINVAL;
 +	if (!airoha_npu_aux_entry_valid(npu, entry))
 +		return -EINVAL;
@@ -443,7 +451,7 @@ Core 4/5 workloads.
 +	struct airoha_npu_aux_slot __iomem *slot;
 +	int i, err = 0;
 +
-+	if (!npu || hart < 4 || hart > 6 || !(npu->aux_mask & BIT(hart)))
++	if (!npu || hart < 4 || hart > 7 || !(npu->aux_mask & BIT(hart)))
 +		return -EINVAL;
 +
 +	mutex_lock(&npu->aux_lock);
@@ -505,7 +513,7 @@ Core 4/5 workloads.
  enum {
  	NPU_OP_SET = 1,
  	NPU_OP_SET_NO_WAIT,
-@@ -282,9 +749,10 @@
+@@ -282,9 +757,10 @@
  					NPU_EN7581_FIRMWARE_DATA_MAX_SIZE);
  }
  
@@ -517,7 +525,7 @@ Core 4/5 workloads.
  	const struct airoha_npu_soc_data *soc;
  	void __iomem *addr;
  	int ret;
-@@ -296,6 +764,9 @@
+@@ -296,6 +772,9 @@
  	addr = devm_ioremap_resource(dev, res);
  	if (IS_ERR(addr))
  		return PTR_ERR(addr);
@@ -527,7 +535,7 @@ Core 4/5 workloads.
  
  	/* Try to load firmware images using the firmware names provided via
  	 * dts if available.
-@@ -790,6 +1261,7 @@
+@@ -790,6 +1269,7 @@
  		return -ENOMEM;
  
  	npu->dev = dev;
@@ -535,7 +543,7 @@ Core 4/5 workloads.
  	npu->ops.ppe_init = airoha_npu_ppe_init;
  	npu->ops.ppe_deinit = airoha_npu_ppe_deinit;
  	npu->ops.ppe_init_stats = airoha_npu_ppe_stats_setup;
-@@ -864,7 +1336,7 @@
+@@ -864,7 +1344,7 @@
  			return -ENOMEM;
  	}
  
@@ -544,13 +552,13 @@ Core 4/5 workloads.
  	if (err)
  		return err;
  
-@@ -888,15 +1360,32 @@
+@@ -888,15 +1368,32 @@
  	regmap_write(npu->regmap, REG_CR_NPU_MIB(21), 1);
  	msleep(100);
  
 +	if (npu->mt7916_rx_only && res.start == 0x84000000 &&
 +	    npu->binary_size >= NPU_AUX_SHM_OFFSET + NPU_AUX_REGION_SIZE) {
-+		npu->aux_mask = aux_cores_mask & (BIT(4) | BIT(5) | BIT(6));
++		npu->aux_mask = aux_cores_mask & (BIT(4) | BIT(5) | BIT(6) | BIT(7));
 +		if (npu->aux_mask) {
 +			memset_io(npu->binary_base + NPU_AUX_STUB_OFFSET, 0, SZ_8K);
 +			memcpy_toio(npu->binary_base + NPU_AUX_STUB_OFFSET,
@@ -578,7 +586,7 @@ Core 4/5 workloads.
  
  	if (npu->mt7916_rx_only) {
  		dev_info(dev,
-@@ -913,7 +1402,7 @@
+@@ -913,7 +1410,7 @@
  
  	platform_set_drvdata(pdev, npu);
  
