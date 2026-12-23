@@ -104,6 +104,8 @@ git reset --hard origin/master
 
 17. 审计固件 ABI 必须为 v4，并与 `airoha-npu-audit` CLI 共用 `custom/hg5585f-ct/npu-fw/audit/npu_audit_abi.h`。必须编译 `kmod-airoha-npu-audit-acct`（源码在 `custom/hg5585f-ct/npu-fw/audit/acct`，由后置脚本复制到 `package/kernel/`），它把 conntrack 字节增量按每流记录写入 NPU 保留区 `0x84980000`，由 Core 4 聚合每主机正在使用的协议与端口。硬件转发的流在首包之后不再经过 CPU，conntrack 字节计数不完整，因此审计页不得展示每主机字节数；后置脚本必须断言 `CONFIG_PACKAGE_kmod-airoha-npu-audit-acct=y` 和 ABI 版本为 4，构建时必须通过 `audit_selftest.c` 的主机侧测试。
 
+18. **主 NPU Wi-Fi 固件必须使用开源 `ClankerNPU` 固件**（禁止打包原厂闭源 98K 二进制 `en7581_MT7916_npu_rv32.bin`、`258208 B`、SHA-256 `c2ac0920cf8ba5cf9a3168335ab0557d04cf83afc5090b40afaff207c3140339` 及 `patch_tdma_lock.py` 修补版，或原厂 `en7581_MT7916_npu_data.bin`、`2940 B`、SHA-256 `11013d492120f406586413bad2689305f2713da2f0ebdde21feaf03fc93b0e3a`）。源码位于 `/app/ClankerNPU` 的 `feat/an7581-mt7916-98k-compat` 分支（`COMPAT_98K=1`，当前固定 commit `cf35600`，构建需保持干净 `GITREV` 无 `-dirty`），产物置于 `custom/hg5585f-ct/npu-fw/clanker-98k/`（含 `SHA256SUMS` 与 `README.md`）。`apply-customizations.sh` 必须在构建工作副本中覆盖 `package/firmware/airoha-en7581-mt7916-npu-firmware/files/`、校验 `SHA256SUMS`、拒绝原厂闭源哈希、断言包含 `ClankerNOPU` 开源版本标识、将 `PKG_RELEASE` 升为 `7`（每次更新固件产物时递增）并执行 `cmp -s` 校验。Core 6 隧道卸载（`tunnel_core6`，独占 `0x84700000`）与 Core 4/5 审计（`npu_audit` ABI v4，流记录区 `0x84980000`）保持隔离，Core 7 在 `COMPAT_98K` 下保持 `npu_dbg_idle()`。
+
 ## 5. 定制内容
 
 - 将原版 package/luci-app-airoha-npu 替换为 https://github.com/Enceka/luci-app-airoha-npu 的 main 分支。当前固定 commit 为 `6bfd3877bae156ce6376cedf307259eccd1693b2`。替换发生在构建工作副本，并固定记录 commit。
@@ -153,6 +155,7 @@ git -C /workspace/repo reset --hard origin/master
 - CONFIG_PACKAGE_openvpn-openssl=y 和 CONFIG_PACKAGE_luci-proto-openvpn=y（OpenVPN 客户端，OpenSSL 加密后端，libopenssl 已在基础配置中；LuCI 的 openvpn 接口协议由 luci-proto-openvpn 提供）；luci-proto-openvpn 使用 custom/hg5585f-ct/luci-proto-openvpn 下的自研精简版替换上游包：只保留连接和路由两组字段，支持导入 .ovpn、直接粘贴证书和填写用户名密码，可选择是否接收服务端推送路由、是否由隧道接管默认路由（不接管时通过 /etc/hotplug.d/openvpn/90-ovpn-default-route 删除 netifd 因 route-gateway 加入的隧道默认路由）；
 - 构建工作副本中的 package/luci-app-airoha-npu/Makefile 指向 Enceka 仓库；
 - 最终 manifest 中包含 miniupnpd-nftables 和 luci-app-upnp，不包含 miniupnpd-iptables；
+- 最终固件内 `lib/firmware/airoha/en7581_MT7916_npu_rv32.bin` 与 `en7581_MT7916_npu_data.bin` 的 SHA-256 与 `custom/hg5585f-ct/npu-fw/clanker-98k/SHA256SUMS` 一致，且不是原厂闭源 98K 哈希（含 `ClankerNOPU` 标识）；
 - 最终固件中没有 tailscale、vantage、cpufreq、ttyd 安装包；
 - 最终只发布 HG5585F-CT 的固件文件。
 

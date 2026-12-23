@@ -661,6 +661,11 @@ fi
 cmp -s "$NPU_MAIN_FW_SRC/en7581_MT7916_npu_rv32.bin" "$NPU_MAIN_FW_PKG_DIR/files/en7581_MT7916_npu_rv32.bin" || die "ClankerNPU rv32 binary mismatch in package working copy"
 cmp -s "$NPU_MAIN_FW_SRC/en7581_MT7916_npu_data.bin" "$NPU_MAIN_FW_PKG_DIR/files/en7581_MT7916_npu_data.bin" || die "ClankerNPU data binary mismatch in package working copy"
 grep -qx 'PKG_RELEASE:=7' "$NPU_MAIN_FW_PKG_DIR/Makefile" || die "airoha-en7581-mt7916-npu-firmware PKG_RELEASE was not bumped to 7"
+npu_rv32_sha=$(sha256sum "$NPU_MAIN_FW_PKG_DIR/files/en7581_MT7916_npu_rv32.bin" | awk '{print $1}')
+npu_data_sha=$(sha256sum "$NPU_MAIN_FW_PKG_DIR/files/en7581_MT7916_npu_data.bin" | awk '{print $1}')
+[ "$npu_rv32_sha" != "c2ac0920cf8ba5cf9a3168335ab0557d04cf83afc5090b40afaff207c3140339" ] || die "refusing legacy vendor closed-source 98K rv32 NPU firmware"
+[ "$npu_data_sha" != "11013d492120f406586413bad2689305f2713da2f0ebdde21feaf03fc93b0e3a" ] || die "refusing legacy vendor closed-source 98K data NPU firmware"
+LC_ALL=C grep -a -q 'ClankerNOPU' "$NPU_MAIN_FW_PKG_DIR/files/en7581_MT7916_npu_rv32.bin" || die "main NPU firmware does not contain open-source ClankerNPU signature"
 [ -x "$NPU_POLICY_PACKAGE_DST/files/usr/sbin/npu-policyctl" ] || die "npu-policyctl is not executable"
 [ -x "$NPU_POLICY_PACKAGE_DST/probes/ppe-one-way-probe.sh" ] || die "ppe-one-way-probe.sh is not executable"
 [ -x files/usr/libexec/ponwrt-net-tuning.sh ] || die "ponwrt-net-tuning.sh is not executable"
