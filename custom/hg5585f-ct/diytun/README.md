@@ -54,3 +54,34 @@ ip addr add 10.251.0.1/24 dev diytun0 && ip link set diytun0 up
   --user demo --pass "$DIYTUN_PASS" --mtu 1400 --max-pad 0
 ip addr add 10.251.0.2/24 dev diytun0 && ip link set diytun0 up
 ```
+
+## 实测基准（`ponwrt` AN7581 A53 ↔ `ponclient` x86_64，2026-12-23）
+
+### 1. Cortex-A53 单核 `1400B` XChaCha20-Poly1305 自测
+- `aarch64-neon-4blk`：**`90.3 MB/s (757.3 Mbps)`**
+- `portable-c`（标量）：**`67.8 MB/s (568.7 Mbps)`**
+- NEON 相对标量提升：**`+33.2%`**
+
+### 2. 双端 `diytun0` (`10.251.0.1/24` ↔ `10.251.0.2/24`, MTU `1400`) `iperf3`
+
+| 场景 | 吞吐 (Mbps) | 重传 / 丢包 / 抖动 | `ponwrt` 总 CPU（单核峰值） |
+| --- | ---: | --- | --- |
+| 基线无隧道 TCP TX (`-P 1`) | 928.4 | retr=174 | 33.6% (`cpu0:87%`, sirq 12.4%) |
+| 基线无隧道 TCP RX (`-P 1 -R`) | 938.5 | retr=0 | 15.7% (`cpu0:27%`, sirq 6.6%) |
+| `max_pad=0` TCP TX (`-P 1`, 解密) | **196.6** | retr=0 | 37.7% (`cpu2:93%`, usr 12.3% sys 21.0% sirq 4.4%) |
+| `max_pad=0` TCP TX (`-P 4`, 解密) | 195.2 | retr=174 | 38.8% (`cpu2:95%`, usr 11.9% sys 22.2% sirq 4.7%) |
+| `max_pad=0` TCP RX (`-P 1 -R`, 加密) | **258.2** | retr=0 | 30.6% (`cpu2:94%`, usr 14.8% sys 12.9% sirq 2.9%) |
+| `max_pad=0` TCP RX (`-P 4 -R`, 加密) | 227.8 | retr=22 | 29.5% (`cpu2:94%`, usr 13.4% sys 12.8% sirq 3.3%) |
+| `max_pad=0` UDP TX `100M` (`-l 1350`) | 100.0 | 0.00% / 0.029 ms | 36.1% (`cpu3:62%`, sirq 11.3%) |
+| `max_pad=0` UDP RX `100M -R` (`-l 1350`) | 100.0 | 0.01% / 0.062 ms | 32.7% (`cpu3:66%`, sirq 5.7%) |
+| `max_pad=0` UDP TX `300M` (`-l 1350`) | 300.0 | 6.78% / 0.032 ms | 39.7% (`cpu3:94%`, sirq 5.8%) |
+| `max_pad=0` UDP RX `300M -R` (`-l 1350`) | 300.0 | 0.96% / 0.035 ms | 37.7% (`cpu2:87%`, sirq 3.2%) |
+| `max_pad=64` TCP TX (`-P 1`, 解密) | **194.2** | retr=0 | 36.9% (`cpu2:93%`, usr 11.3% sys 20.8% sirq 4.8%) |
+| `max_pad=64` TCP RX (`-P 1 -R`, 加密) | **255.0** | retr=0 | 30.2% (`cpu2:94%`, usr 14.5% sys 12.7% sirq 3.0%) |
+| `max_pad=64` UDP TX `100M` (`-l 1350`) | 100.0 | 0.00% / 0.023 ms | 36.5% (`cpu2:63%`, sirq 10.9%) |
+| `max_pad=64` UDP RX `100M -R` (`-l 1350`) | 100.0 | 0.00% / 0.077 ms | 32.7% (`cpu3:54%`, sirq 5.6%) |
+
+- `max_pad=0` 双向 RTT `1.190 ms` avg（`0%` 丢包），`ponclient` 统计 `tx=657,173` / `rx=699,583` 包（1.53 GB），`auth_fail=0` / `replay_drop=0` / `bad_frame=0`。
+- `max_pad=64` 双向 RTT `1.280 ms` avg（`0%` 丢包），两端字节级完全对称（`ponwrt tx=303,798 / rx=271,757`，`ponclient tx=271,757 / rx=303,798`），`auth_fail=0` / `replay_drop=0` / `bad_frame=0`。
+- 当前瓶颈是**单线程用户态事件循环打满 1 个 A53 核心**（`cpu2: 93–95%`）以及逐包 `read/write /dev/net/tun` + 每包独立 32B 头 AEAD / `HChaCha20` 系统调用与内存拷贝开销，而非加密本身（纯 1400B NEON AEAD 可达 `757 Mbps`/核）。后续提速方向：多 TCP 连接分核、合并头+负载减少一次 `HChaCha20`、NEON 向量化 Poly1305、`recvmmsg`/`sendmmsg` 或 `vhost-net`/NPU `FE IFC` 分流。
+
