@@ -2006,6 +2006,32 @@ static uint32_t poll_rx16_ring(struct rx16_ring_ctx *ctx, uint16_t qdma_id,
 	return handled;
 }
 
+/* Suppress repeated pre-bind L7 events for the same flow, protocol and host
+ * within the short dedup window (matching the former sw_event_recent). */
+static int prebind_event_recent(volatile struct npu_audit_prebind_recent *recent,
+				const struct parsed_pkt *pkt, uint32_t ts_ms)
+{
+	volatile struct npu_audit_prebind_recent *slot;
+	uint32_t key = 2166136261U ^ pkt->l7_type ^ ((uint32_t)pkt->ip_ver << 8) ^
+		       (uint32_t)pkt->proto_l4;
+
+	for (uint32_t index = 0; index < 4U; index++) {
+		key = (key ^ pkt->src_ip[index]) * 16777619U;
+		key = (key ^ pkt->dst_ip[index]) * 16777619U;
+	}
+	key = (key ^ pkt->src_port) * 16777619U;
+	key = (key ^ pkt->dst_port) * 16777619U;
+	for (uint32_t index = 0; index < pkt->host_len && index < sizeof(pkt->host); index++)
+		key = (key ^ (uint8_t)pkt->host[index]) * 16777619U;
+	key |= 1U;
+	slot = &recent[key & (NPU_AUDIT_PREBIND_EVENT_CAP - 1U)];
+	if (slot->key == key && (uint32_t)(ts_ms - slot->ms) < NPU_AUDIT_PREBIND_EVENT_WINDOW_MS)
+		return 1;
+	slot->key = key;
+	slot->ms = ts_ms;
+	return 0;
+}
+
 /* Drain first-packet frames fed by the kernel pre-bind ring (999-13). */
 static __attribute__((noinline)) void poll_prebind_ring(uint32_t ts_ms,
 			      volatile struct npu_audit_stats *stats,
@@ -2016,6 +2042,8 @@ static __attribute__((noinline)) void poll_prebind_ring(uint32_t ts_ms,
 		(volatile struct npu_audit_prebind_hdr *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_PREBIND_RING);
 	volatile struct npu_audit_prebind_slot *slots =
 		(volatile struct npu_audit_prebind_slot *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_PREBIND_RING + sizeof(*phdr));
+	volatile struct npu_audit_prebind_recent *recent =
+		(volatile struct npu_audit_prebind_recent *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_PREBIND_RECENT);
 
 	uint32_t cap = phdr->capacity;
 	if (cap != NPU_AUDIT_PREBIND_CAP)
@@ -2043,7 +2071,7 @@ static __attribute__((noinline)) void poll_prebind_ring(uint32_t ts_ms,
 			int parsed = parse_packet(sl->data, pkt_len, &pkt);
 			stats->rx16_pkts++;
 			stats->rx16_crsn_dpi++;
-			if (pkt.l7_type != NPU_AUDIT_L7_NONE) {
+			if (parsed && pkt.l7_type != NPU_AUDIT_L7_NONE) {
 				if (pkt.l7_type == NPU_AUDIT_L7_TLS_SNI ||
 				    pkt.l7_type == NPU_AUDIT_L7_TLS_NO_SNI ||
 				    pkt.l7_type == NPU_AUDIT_L7_TLS_CERT)
@@ -2055,17 +2083,13 @@ static __attribute__((noinline)) void poll_prebind_ring(uint32_t ts_ms,
 				else if (pkt.l7_type == NPU_AUDIT_L7_QUIC_INIT ||
 					 pkt.l7_type == NPU_AUDIT_L7_QUIC_SNI)
 					stats->l7_quic++;
-				emit_l7_event(rings, ev_ring, ts_ms, NPU_AUDIT_PREBIND_QDMA_ID,
-					      NPU_AUDIT_FOE_PREBIND, 0x1bU, sport,
-					      (uint16_t)pkt_len, 1U, &pkt, sl->data);
-			} else {
-				stats->l7_other++;
-				if (parsed && pkt.payload_head_len) {
-					pkt.l7_type = NPU_AUDIT_L7_SAMPLE;
+				if (!prebind_event_recent(recent, &pkt, ts_ms)) {
 					emit_l7_event(rings, ev_ring, ts_ms, NPU_AUDIT_PREBIND_QDMA_ID,
 						      NPU_AUDIT_FOE_PREBIND, 0x1bU, sport,
 						      (uint16_t)pkt_len, 1U, &pkt, sl->data);
 				}
+			} else {
+				stats->l7_other++;
 			}
 		}
 
@@ -2123,6 +2147,8 @@ static uint32_t run_core5(uint32_t arg, volatile struct airoha_npu_aux_slot *slo
 			(volatile struct npu_audit_prebind_hdr *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_PREBIND_RING);
 		zero_mem32((volatile uint32_t *)phdr, sizeof(*phdr) / 4U);
 		phdr->capacity = NPU_AUDIT_PREBIND_CAP;
+		zero_mem32((volatile uint32_t *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_PREBIND_RECENT),
+			   (NPU_AUDIT_PREBIND_EVENT_CAP * sizeof(struct npu_audit_prebind_recent)) / 4U);
 		mem_fence();
 	}
 

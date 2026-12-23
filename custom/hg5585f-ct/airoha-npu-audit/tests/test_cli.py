@@ -84,6 +84,31 @@ def main():
         assert data['alerts'][0]['type'] == 'PORT_SCAN'
         assert len(json.loads(run('snapshot', '--limit', '1'))['events']) == 1
         assert not json.loads(run('snapshot', '--limit', '0'))['events']
+        # Redundant SAMPLE events on a flow that already has a plaintext L7
+        # identity (forward or reverse) must be suppressed, while standalone
+        # SAMPLE events for signature/port-only flows remain visible.
+        sample_mem = bytearray(memory)
+        struct.pack_into('<I', sample_mem, 0x100, 6)
+        # seq 3: TLS_SNI (192.168.5.10:51000 -> 1.1.1.1:443)
+        struct.pack_into('<IIHHBBBBHBBI4I4IHHHH96s', sample_mem, 0x4000 + 2 * 160,
+                         3, 100, 2, 0xfffe, 27, 0xfe, 6, 1, 512, 4, 1, 0,
+                         0xc0a8050a, 0, 0, 0, 0x01010101, 0, 0, 0, 51000, 443, 0x2b68, 11, b'example.com')
+        # seq 4: forward SAMPLE on same 5-tuple -> suppress
+        struct.pack_into('<IIHHBBBBHBBI4I4IHHHH96s', sample_mem, 0x4000 + 3 * 160,
+                         4, 101, 0, 10, 27, 4, 6, 5, 146, 4, 0, 0,
+                         0xc0a8050a, 0, 0, 0, 0x01010101, 0, 0, 0, 51000, 443, 0, 0, b'')
+        # seq 5: reverse SAMPLE on same 5-tuple -> suppress
+        struct.pack_into('<IIHHBBBBHBBI4I4IHHHH96s', sample_mem, 0x4000 + 4 * 160,
+                         5, 102, 0, 10, 27, 4, 6, 5, 146, 4, 0, 0,
+                         0x01010101, 0, 0, 0, 0xc0a8050a, 0, 0, 0, 443, 51000, 0, 0, b'')
+        # seq 6: standalone SAMPLE on a different flow -> keep
+        struct.pack_into('<IIHHBBBBHBBI4I4IHHHH96s', sample_mem, 0x4000 + 5 * 160,
+                         6, 103, 0, 11, 27, 4, 6, 5, 120, 4, 0, 0,
+                         0xc0a8050a, 0, 0, 0, 0x08080808, 0, 0, 0, 52000, 22, 0, 0, b'')
+        (aux / 'shm').write_bytes(sample_mem)
+        dedup_events = json.loads(run('snapshot', '--json', '--limit', '2'))['events']
+        assert [ev['seq'] for ev in dedup_events] == [6, 3], dedup_events
+        (aux / 'shm').write_bytes(memory)
         with (aux / 'shm').open('r+b') as file:
             file.seek(0x43400)
             file.write(struct.pack('<8I', 1200, 0, 5800, 0, 6000, 0, 1000, 0))

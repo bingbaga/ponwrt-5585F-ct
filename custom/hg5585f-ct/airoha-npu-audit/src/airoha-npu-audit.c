@@ -570,6 +570,73 @@ static const char *l7_name(uint32_t type)
 	return type < sizeof(names) / sizeof(names[0]) ? names[type] : "UNKNOWN";
 }
 
+struct event_flow_key {
+	uint32_t ip_a[4];
+	uint32_t ip_b[4];
+	uint16_t port_a;
+	uint16_t port_b;
+	uint8_t ip_ver;
+	uint8_t proto;
+};
+
+static uint32_t event_flow_canonical(const struct npu_audit_l7_event *ev, struct event_flow_key *key)
+{
+	memset(key, 0, sizeof(*key));
+	key->ip_ver = ev->ip_ver;
+	key->proto = ev->proto_l4;
+	uint32_t words = ev->ip_ver == 6 ? 4U : 1U;
+	int cmp = 0;
+	for (uint32_t i = 0; i < words; i++) {
+		if (ev->src_ip[i] != ev->dst_ip[i]) {
+			cmp = ev->src_ip[i] < ev->dst_ip[i] ? -1 : 1;
+			break;
+		}
+	}
+	if (!cmp && ev->src_port != ev->dst_port)
+		cmp = ev->src_port < ev->dst_port ? -1 : 1;
+	bool swap = cmp > 0;
+	for (uint32_t i = 0; i < words; i++) {
+		key->ip_a[i] = swap ? ev->dst_ip[i] : ev->src_ip[i];
+		key->ip_b[i] = swap ? ev->src_ip[i] : ev->dst_ip[i];
+	}
+	key->port_a = swap ? ev->dst_port : ev->src_port;
+	key->port_b = swap ? ev->src_port : ev->dst_port;
+
+	uint32_t h = 2166136261U ^ key->ip_ver ^ ((uint32_t)key->proto << 8);
+	for (uint32_t i = 0; i < words; i++) {
+		h = (h ^ key->ip_a[i]) * 16777619U;
+		h = (h ^ key->ip_b[i]) * 16777619U;
+	}
+	h = (h ^ key->port_a) * 16777619U;
+	h = (h ^ key->port_b) * 16777619U;
+	return h;
+}
+
+static bool event_has_l7_identity(uint32_t l7_type)
+{
+	return l7_type != NPU_AUDIT_L7_NONE &&
+	       l7_type != NPU_AUDIT_L7_SAMPLE &&
+	       l7_type != NPU_AUDIT_L7_QUIC_INIT;
+}
+
+static bool flow_ht_probe(uint16_t ht[1024], const struct npu_audit_l7_event *events,
+			  const struct event_flow_key *key, uint32_t hash, bool insert, uint16_t slot)
+{
+	struct event_flow_key other;
+	for (uint32_t step = 0; step < 1024U; step++) {
+		uint32_t idx = (hash + step) & 1023U;
+		if (ht[idx] == 0xffffU) {
+			if (insert)
+				ht[idx] = slot;
+			return false;
+		}
+		event_flow_canonical(&events[ht[idx]], &other);
+		if (!memcmp(key, &other, sizeof(*key)))
+			return true;
+	}
+	return false;
+}
+
 static const char *alert_name(uint32_t type)
 {
 	static const char *const names[] = { "UNKNOWN", "PORT_SCAN", "HIGH_FANOUT", "FLOW_FLOOD" };
@@ -850,12 +917,31 @@ static void print_json(const struct snapshot *snapshot, bool full, uint32_t limi
 	printf("],\"events\":["); comma = false;
 	const struct npu_audit_l7_event *events = REGION(snapshot, npu_audit_l7_event, NPU_AUDIT_OFF_L7_EVENTS);
 	uint32_t count = rings->l7_write_idx < NPU_AUDIT_L7_CAP ? rings->l7_write_idx : NPU_AUDIT_L7_CAP;
-	for (uint32_t index = 0; index < count && index < limit; index++) {
+	uint16_t flow_ht[1024];
+	memset(flow_ht, 0xff, sizeof(flow_ht));
+	for (uint32_t index = 0; index < count; index++) {
+		uint32_t expected = rings->l7_write_idx - index;
+		uint32_t slot = (expected - 1) % NPU_AUDIT_L7_CAP;
+		const struct npu_audit_l7_event *event = &events[slot];
+		if (!event->seq || event->seq != expected || !event_has_l7_identity(event->l7_type))
+			continue;
+		struct event_flow_key key;
+		uint32_t hash = event_flow_canonical(event, &key);
+		flow_ht_probe(flow_ht, events, &key, hash, true, (uint16_t)slot);
+	}
+	for (uint32_t index = 0, emitted = 0; index < count && emitted < limit; index++) {
 		uint32_t expected = rings->l7_write_idx - index;
 		uint32_t slot = (expected - 1) % NPU_AUDIT_L7_CAP;
 		const struct npu_audit_l7_event *event = &events[slot];
 		if (!event->seq || event->seq != expected)
 			continue;
+		if (event->l7_type == NPU_AUDIT_L7_SAMPLE && !event->host_len) {
+			struct event_flow_key key;
+			uint32_t hash = event_flow_canonical(event, &key);
+			if (flow_ht_probe(flow_ht, events, &key, hash, false, 0))
+				continue;
+		}
+		emitted++;
 		printf("%s{", comma ? "," : ""); comma = true;
 		FIELD(event, seq); FIELD(event, ts_ms);
 		printf("\"qdma\":%u,\"foe_hash\":%u,\"crsn\":%u,\"sport\":%u,\"proto\":", event->qdma_id, event->foe_hash, event->crsn, event->sport);

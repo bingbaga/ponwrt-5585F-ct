@@ -56,6 +56,7 @@ typedef unsigned short uint16_t;
 #define NPU_AUDIT_OFF_FOE_LOCK		0xC6100U
 #define NPU_AUDIT_OFF_SQM_STATS		0xC7000U
 #define NPU_AUDIT_OFF_PREBIND_RING	0xC8000U /* matches kernel 0x5e8000 */
+#define NPU_AUDIT_OFF_PREBIND_RECENT	0xCF900U /* Core 5 pre-bind dedup window */
 #define NPU_AUDIT_OFF_HTTP_TARGETS	0xD0000U
 #define NPU_AUDIT_OFF_SQM_FLOW_POL	0xE1000U /* matches kernel 0x601000 */
 #define NPU_AUDIT_OFF_SQM_FOE_MARK	0xF5000U
@@ -427,6 +428,15 @@ struct npu_audit_prebind_slot {
 	uint8_t data[NPU_AUDIT_PREBIND_DATA_MAX];
 };
 
+/* Offset 0xCF900 (128 * 8 = 1024 bytes) - Core 5 pre-bind event dedup window */
+#define NPU_AUDIT_PREBIND_EVENT_CAP		128U
+#define NPU_AUDIT_PREBIND_EVENT_WINDOW_MS	3000U
+
+struct npu_audit_prebind_recent {
+	uint32_t key;
+	uint32_t ms;
+};
+
 /* ---------- ABI v4: Dual-Core NPU Hardware SQM (no FE IFC required) ---------- */
 #define NPU_SQM_CLASS_BT		0U
 #define NPU_SQM_CLASS_BULK		1U
@@ -749,7 +759,8 @@ _Static_assert(NPU_AUDIT_OFF_OAF_APP_COUNTS + NPU_OAF_MAX_APPS * sizeof(struct n
 _Static_assert(NPU_AUDIT_OFF_SQM_CFG + sizeof(struct npu_sqm_cfg) <= NPU_AUDIT_OFF_FOE_LOCK, "sqm cfg overlap");
 _Static_assert(NPU_AUDIT_OFF_FOE_LOCK + sizeof(struct npu_audit_bakery_lock) <= NPU_AUDIT_OFF_SQM_STATS, "foe lock overlap");
 _Static_assert(NPU_AUDIT_OFF_SQM_STATS + sizeof(struct npu_sqm_stats) <= NPU_AUDIT_OFF_PREBIND_RING, "sqm stats overlap");
-_Static_assert(NPU_AUDIT_OFF_PREBIND_RING + sizeof(struct npu_audit_prebind_hdr) + NPU_AUDIT_PREBIND_CAP * sizeof(struct npu_audit_prebind_slot) <= NPU_AUDIT_OFF_HTTP_TARGETS, "prebind ring overlap");
+_Static_assert(NPU_AUDIT_OFF_PREBIND_RING + sizeof(struct npu_audit_prebind_hdr) + NPU_AUDIT_PREBIND_CAP * sizeof(struct npu_audit_prebind_slot) <= NPU_AUDIT_OFF_PREBIND_RECENT, "prebind ring overlap");
+_Static_assert(NPU_AUDIT_OFF_PREBIND_RECENT + NPU_AUDIT_PREBIND_EVENT_CAP * sizeof(struct npu_audit_prebind_recent) <= NPU_AUDIT_OFF_HTTP_TARGETS, "prebind recent overlap");
 _Static_assert(NPU_AUDIT_OFF_HTTP_TARGETS + NPU_AUDIT_L7_CAP * sizeof(struct npu_audit_http_target) <= NPU_AUDIT_OFF_SQM_FLOW_POL, "http targets overlap");
 _Static_assert(NPU_AUDIT_OFF_SQM_FLOW_POL + NPU_SQM_FLOW_POL_CAP * sizeof(struct npu_sqm_flow_pol) <= NPU_AUDIT_OFF_SQM_FOE_MARK, "sqm flow pol overlap");
 _Static_assert(sizeof(struct npu_ifc_observer) == 96, "ifc observer size");

@@ -949,7 +949,7 @@ msgstr "采样完成"
 
 #: htdocs/luci-static/resources/view/airoha_npu/audit.js:1090
 msgid "DPI pending"
-msgstr "采样中"
+msgstr "已采样（待清标）"
 
 #: htdocs/luci-static/resources/view/airoha_npu/audit.js:1099
 #: htdocs/luci-static/resources/view/airoha_npu/audit.js:1286

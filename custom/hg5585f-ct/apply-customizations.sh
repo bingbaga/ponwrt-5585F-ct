@@ -698,7 +698,7 @@ grep -q 'LUCI_URL:=https://github.com/Enceka/luci-app-airoha-npu' package/luci-a
 grep -q '+npu-policy' package/luci-app-airoha-npu/Makefile || die 'npu-policy LuCI dependency missing'
 grep -q '+airoha-npu-audit' package/luci-app-airoha-npu/Makefile || die 'airoha-npu-audit LuCI dependency missing'
 grep -qx 'PKG_VERSION:=1.5.6' package/luci-app-airoha-npu/Makefile || die 'luci-app-airoha-npu PKG_VERSION update missing'
-grep -qx 'PKG_RELEASE:=15' package/luci-app-airoha-npu/Makefile || die 'luci-app-airoha-npu PKG_RELEASE bump missing'
+grep -qx 'PKG_RELEASE:=16' package/luci-app-airoha-npu/Makefile || die 'luci-app-airoha-npu PKG_RELEASE bump missing'
 [ -f package/luci-app-airoha-npu/htdocs/luci-static/resources/view/airoha_npu/qos.js ] || die 'NPU QoS/SQM LuCI view missing'
 grep -q '"path": "airoha_npu/qos"' package/luci-app-airoha-npu/root/usr/share/luci/menu.d/luci-app-airoha-npu.json || die 'NPU QoS/SQM LuCI menu missing'
 grep -q '"luci.npu_policy"' package/luci-app-airoha-npu/root/usr/share/rpcd/acl.d/luci-app-airoha-npu.json || die 'luci.npu_policy ACL entry missing'

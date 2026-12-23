@@ -9,7 +9,7 @@ include $(TOPDIR)/rules.mk
 LUCI_NAME:=luci-app-airoha-npu
 
 PKG_VERSION:=1.5.6
-PKG_RELEASE:=15
+PKG_RELEASE:=16
 
 PKG_LICENSE:=Apache-2.0
 PKG_LICENSE_FILES:=LICENSE
