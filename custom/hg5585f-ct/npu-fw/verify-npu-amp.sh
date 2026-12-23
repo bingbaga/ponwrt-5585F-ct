@@ -158,10 +158,10 @@ hb1=$(shm_read32 0x0c)
 sleep 1
 hb2=$(shm_read32 0x0c)
 delta=$((hb2 - hb1))
-printf "tunnel_shm: magic=%s (expect 0x56584C4E) hart=%s (expect %d) abi=%s (expect 2)\n" "$magic" "$hart" "$CORE" "$abi"
+printf "tunnel_shm: magic=%s (expect 0x56584c4e) hart=%s (expect %d) abi=%s (expect 2)\n" "$magic" "$hart" "$CORE" "$abi"
 printf "tunnel_shm heartbeat: %s -> %s (delta=%d / sec)\n" "$hb1" "$hb2" "$delta"
 
-if [ "$magic" != "0x56584C4E" ] || [ "$((hart))" -ne "$CORE" ] || [ "$((abi))" -ne 2 ] || [ "$delta" -le 0 ]; then
+if [ "$magic" != "0x56584c4e" ] || [ "$((hart))" -ne "$CORE" ] || [ "$((abi))" -ne 2 ] || [ "$delta" -le 0 ]; then
     stop_core || true
     echo "FAIL: Hot-loaded Tunnel PoC did not report expected telemetry"
     exit 1
