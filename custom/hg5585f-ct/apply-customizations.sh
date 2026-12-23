@@ -595,12 +595,21 @@ disable_pkg() {
     sed -i "/^CONFIG_PACKAGE_$1=/d" .config
     grep -qx -- "# CONFIG_PACKAGE_$1 is not set" .config || printf "%s\n" "# CONFIG_PACKAGE_$1 is not set" >> .config
 }
+disable_config() {
+    sed -i "/^# $1 is not set$/d" .config
+    sed -i "/^$1=/d" .config
+    grep -qx -- "# $1 is not set" .config || printf "%s\n" "# $1 is not set" >> .config
+}
 
 assert_config() {
     grep -qx -- "$1" .config || die "missing config: $1"
 }
 assert_disabled() {
     grep -qx -- "# CONFIG_PACKAGE_$1 is not set" .config || die "package is not disabled: $1"
+}
+assert_config_disabled() {
+    ! grep -q "^$1=y$" .config || die "config is still enabled: $1"
+    grep -qx -- "# $1 is not set" .config || die "config is not disabled: $1"
 }
 assert_config 'CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_fiberhome_hg5585f-ct=y'
 assert_config 'CONFIG_PACKAGE_kmod-nft-tproxy=y'
@@ -632,6 +641,10 @@ done
 
 for pkg in tailscale luci-app-tailscale-community luci-theme-vantage luci-app-vantage luci-app-cpufreq luci-i18n-cpufreq-zh-cn cpufreq luci-app-ttyd luci-i18n-ttyd-zh-cn ttyd honk luci-app-honk luci-i18n-honk-zh-cn yq btrfs-progs kmod-fs-btrfs luci-app-diskman_INCLUDE_btrfs_progs v2ray-geoip v2ray-geosite; do
     assert_disabled "$pkg"
+done
+for cfg in CONFIG_AIROHA_MT7916_TDMA_LENGTH_GUARD CONFIG_AIROHA_MT7916_PIPELINE_ORDER CONFIG_AIROHA_MT7916_TDMA_ENQUEUE_LOCK; do
+    disable_config "$cfg"
+    assert_config_disabled "$cfg"
 done
 [ ! -e files/usr/libexec/honk-ppe-gate.sh ] || die 'honk-ppe-gate.sh must not be shipped'
 [ ! -e files/usr/bin/sb-honk ] || die 'sb-honk must not be shipped'
