@@ -70,6 +70,7 @@ detect_wan_hw() {
 	wan_chan=2
 	wan_pse=2
 	wan_gdm=1
+	wan_chan_shared=0
 
 	if [ -z "$dev" ] && [ -r /proc/net/route ]; then
 		dev="$(awk '$2 == "00000000" && $1 != "lo" && $1 != "br-lan" { print $1; exit }' /proc/net/route 2>/dev/null)"
@@ -92,6 +93,9 @@ detect_wan_hw() {
 			3) wan_pse=8 ;;
 			4) wan_pse=9 ;;
 		esac
+		if [ "$wan_bank" = 0 ] && [ "$wan_chan" = 0 ]; then
+			wan_chan_shared=1
+		fi
 	fi
 }
 
@@ -158,7 +162,15 @@ apply_sqm() {
 	detect_wan_hw
 	if [ -w "$SQM_QOS" ]; then
 		echo "wred ${wan_bank} ${sqm_wred}" > "$SQM_QOS" 2>/dev/null || true
-		echo "chan ${wan_bank} ${wan_chan} ${sqm_ul} ${sqm_bucket} sp2wrr6" > "$SQM_QOS" 2>/dev/null || return 1
+		if [ "$wan_chan_shared" = 1 ]; then
+			# QDMA0 ch=0 is shared by lan1 (gdm=4), eth0 DSA LAN ports, and CPU TX.
+			# Do NOT cap the shared channel to ul_kbps (that throttles br-lan DL too);
+			# keep sp2wrr6 + sqm_sram_sync=1 and let per-flow FOE meters shape UL/DL.
+			logger -t airoha-npu-audit "WAN uses shared QDMA0 ch=0; skipping channel rate cap (rate_kbps=0, sp2wrr6)"
+			echo "chan ${wan_bank} ${wan_chan} 0 ${sqm_bucket} sp2wrr6" > "$SQM_QOS" 2>/dev/null || return 1
+		else
+			echo "chan ${wan_bank} ${wan_chan} ${sqm_ul} ${sqm_bucket} sp2wrr6" > "$SQM_QOS" 2>/dev/null || return 1
+		fi
 	fi
 	generate_sqm_clients || return 1
 	"$CLI" sqm-clients-load "$SQM_CLIENTS" || return 1

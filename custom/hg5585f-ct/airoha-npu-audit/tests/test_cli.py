@@ -196,6 +196,8 @@ class ServiceScriptTest(unittest.TestCase):
         self.assertIn('reset_sqm', init)
         self.assertIn('sqm-apply', init)
         self.assertIn('/sys/kernel/debug/ppe/sqm_qos', init)
+        self.assertIn('wan_chan_shared=1', init)
+        self.assertIn('echo "chan ${wan_bank} ${wan_chan} 0 ${sqm_bucket} sp2wrr6"', init)
         start = init[init.index('start() {'):init.index('stop() {')]
         self.assertLess(start.index('"$CLI" start'), start.index('apply_sqm'))
         stop = init[init.index('stop() {'):init.index('reload() {')]
