@@ -14,37 +14,8 @@ decap/encap with zero ARM64 involvement and zero conflict with QDMA0 RX16
 (reserved for OAF audit).
 
 ---
---- a/drivers/net/ethernet/airoha/airoha_eth.h
-+++ b/drivers/net/ethernet/airoha/airoha_eth.h
-@@ -30,6 +30,19 @@
- #define AIROHA_NUM_QOS_QUEUES		8
- #define AIROHA_NUM_TX_RING		32
- #define AIROHA_NUM_RX_RING		32
-+#define AIROHA_NPU_TUNNEL_RX_RING	17
-+#define AIROHA_NPU_TUNNEL_TX_RING	31
-+#define AIROHA_NPU_TUNNEL_NDESC		256
-+#define AIROHA_NPU_TUNNEL_BUF_STRIDE	2048
-+#define AIROHA_NPU_TUNNEL_BUF_HEADROOM	64
-+#define AIROHA_NPU_TUNNEL_BUF_LEN	(AIROHA_NPU_TUNNEL_BUF_STRIDE - \
-+					 AIROHA_NPU_TUNNEL_BUF_HEADROOM)
-+#define AIROHA_NPU_TUNNEL_RING_OFFSET	0x840000
-+#define AIROHA_NPU_TUNNEL_RX17_DESC_OFF	0x840000
-+#define AIROHA_NPU_TUNNEL_TX31_DESC_OFF	0x844000
-+#define AIROHA_NPU_TUNNEL_RX17_BUF_OFF	0x848000
-+#define AIROHA_NPU_TUNNEL_SPARE_BUF_OFF	0x8c8000
-+#define AIROHA_NPU_TUNNEL_END_OFF	0x948000
- #define AIROHA_NUM_NETDEV_TX_RINGS	(AIROHA_NUM_TX_RING + \
- 					 AIROHA_NUM_QOS_CHANNELS)
- #define AIROHA_FE_MC_MAX_VLAN_TABLE	64
-@@ -621,6 +634,8 @@
- 
- 	struct airoha_queue q_tx[AIROHA_NUM_TX_RING];
- 	struct airoha_queue q_rx[AIROHA_NUM_RX_RING];
-+	bool npu_tunnel_rx17_owned;
-+	bool npu_tunnel_tx31_owned;
- 
- 	DECLARE_BITMAP(qos_channel_map, AIROHA_NUM_QOS_CHANNELS);
- };
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
+index bd3f373..e1c21fb 100644
 --- a/drivers/net/ethernet/airoha/airoha_eth.c
 +++ b/drivers/net/ethernet/airoha/airoha_eth.c
 @@ -5,6 +5,8 @@
@@ -68,7 +39,7 @@ decap/encap with zero ARM64 involvement and zero conflict with QDMA0 RX16
  u32 airoha_rr(void __iomem *base, u32 offset)
  {
  	return readl(base + offset);
-@@ -1277,6 +1284,163 @@
+@@ -1286,6 +1293,163 @@ static void airoha_qdma_cleanup_rx_queue(struct airoha_queue *q)
  			FIELD_PREP(RX_RING_DMA_IDX_MASK, q->tail));
  }
  
@@ -232,7 +203,7 @@ decap/encap with zero ARM64 involvement and zero conflict with QDMA0 RX16
  static int airoha_qdma_init_rx(struct airoha_qdma *qdma)
  {
  	int i;
-@@ -1289,6 +1452,10 @@
+@@ -1298,6 +1462,10 @@ static int airoha_qdma_init_rx(struct airoha_qdma *qdma)
  			continue;
  		}
  
@@ -243,7 +214,7 @@ decap/encap with zero ARM64 involvement and zero conflict with QDMA0 RX16
  		err = airoha_qdma_init_rx_queue(&qdma->q_rx[i], qdma,
  						RX_DSCP_NUM(i));
  		if (err)
-@@ -1580,6 +1747,10 @@
+@@ -1590,6 +1758,10 @@ static int airoha_qdma_init_tx(struct airoha_qdma *qdma)
  	}
  
  	for (i = 0; i < ARRAY_SIZE(qdma->q_tx); i++) {
@@ -254,7 +225,7 @@ decap/encap with zero ARM64 involvement and zero conflict with QDMA0 RX16
  		err = airoha_qdma_init_tx_queue(&qdma->q_tx[i], qdma,
  						TX_DSCP_NUM);
  		if (err)
-@@ -1954,6 +2125,21 @@
+@@ -1993,6 +2165,21 @@ static int airoha_qdma_hw_init(struct airoha_qdma *qdma)
  				  RX_DELAY_INT_MASK);
  	}
  
@@ -276,7 +247,7 @@ decap/encap with zero ARM64 involvement and zero conflict with QDMA0 RX16
  	airoha_qdma_set(qdma, REG_TXQ_CNGST_CFG,
  			TXQ_CNGST_DROP_EN | TXQ_CNGST_DEI_DROP_EN);
  	airoha_qdma_init_qos_stats(qdma);
-@@ -2110,6 +2296,16 @@
+@@ -2149,6 +2336,16 @@ static void airoha_qdma_cleanup(struct airoha_eth *eth,
  		}
  	}
  
@@ -293,13 +264,46 @@ decap/encap with zero ARM64 involvement and zero conflict with QDMA0 RX16
  	for (i = 0; i < ARRAY_SIZE(qdma->q_tx_irq); i++) {
  		if (!qdma->q_tx_irq[i].size)
  			continue;
-@@ -3054,6 +3250,9 @@
- 	qdma = rcu_dereference(dev->qdma);
- 	qid = airoha_qdma_get_txq(qdma, skb_get_queue_mapping(skb));
+@@ -3111,6 +3308,9 @@ static netdev_tx_t airoha_dev_xmit_common(
+ 		return NETDEV_TX_BUSY;
+ 	}
  
 +	if (qdma->npu_tunnel_tx31_owned && qid == AIROHA_NPU_TUNNEL_TX_RING)
 +		qid = AIROHA_NPU_TUNNEL_TX_RING - 1;
 +
- 	/* Reserve ring space before changing skb headers: BUSY must leave
- 	 * the DSA tag intact for qdisc retry. Pull/COW can only reduce the
- 	 * fragment count; recompute it before populating descriptors.
+ 	pon_tag = READ_ONCE(dev->pon_qdma_tag);
+ 	if (ctrl) {
+ 		/* Control frames use dedicated OAM and OMCC descriptor mappings. */
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
+index dd224e8..5a53fc5 100644
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -30,6 +30,19 @@
+ #define AIROHA_NUM_QOS_QUEUES		8
+ #define AIROHA_NUM_TX_RING		32
+ #define AIROHA_NUM_RX_RING		32
++#define AIROHA_NPU_TUNNEL_RX_RING	17
++#define AIROHA_NPU_TUNNEL_TX_RING	31
++#define AIROHA_NPU_TUNNEL_NDESC		256
++#define AIROHA_NPU_TUNNEL_BUF_STRIDE	2048
++#define AIROHA_NPU_TUNNEL_BUF_HEADROOM	64
++#define AIROHA_NPU_TUNNEL_BUF_LEN	(AIROHA_NPU_TUNNEL_BUF_STRIDE - \
++					 AIROHA_NPU_TUNNEL_BUF_HEADROOM)
++#define AIROHA_NPU_TUNNEL_RING_OFFSET	0x840000
++#define AIROHA_NPU_TUNNEL_RX17_DESC_OFF	0x840000
++#define AIROHA_NPU_TUNNEL_TX31_DESC_OFF	0x844000
++#define AIROHA_NPU_TUNNEL_RX17_BUF_OFF	0x848000
++#define AIROHA_NPU_TUNNEL_SPARE_BUF_OFF	0x8c8000
++#define AIROHA_NPU_TUNNEL_END_OFF	0x948000
+ #define AIROHA_NUM_NETDEV_TX_RINGS	(AIROHA_NUM_TX_RING + \
+ 					 AIROHA_NUM_QOS_CHANNELS)
+ #define AIROHA_FE_MC_MAX_VLAN_TABLE	64
+@@ -625,6 +638,8 @@ struct airoha_qdma {
+ 
+ 	struct airoha_queue q_tx[AIROHA_NUM_TX_RING];
+ 	struct airoha_queue q_rx[AIROHA_NUM_RX_RING];
++	bool npu_tunnel_rx17_owned;
++	bool npu_tunnel_tx31_owned;
+ 
+ 	DECLARE_BITMAP(qos_channel_map, AIROHA_NUM_QOS_CHANNELS);
+ };

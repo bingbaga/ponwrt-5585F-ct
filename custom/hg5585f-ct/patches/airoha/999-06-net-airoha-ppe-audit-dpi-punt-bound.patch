@@ -14,57 +14,11 @@ behaviour) is used, so the flow returns to hardware forwarding. Expose the
 limit and the counters through debugfs.
 
 ---
---- a/drivers/net/ethernet/airoha/airoha_eth.h
---- a/drivers/net/ethernet/airoha/airoha_eth.h
-+++ b/drivers/net/ethernet/airoha/airoha_eth.h
-@@ -399,6 +399,7 @@
- #define AIROHA_FOE_CHANNEL			GENMASK(15, 11)
- #define AIROHA_FOE_QID				GENMASK(10, 8)
- #define AIROHA_FOE_DPI				BIT(7)
-+#define AIROHA_PPE_AUDIT_DPI_PUNT_LIMIT	8
- #define AIROHA_FOE_TUNNEL			BIT(6)
- #define AIROHA_FOE_TUNNEL_ID			GENMASK(5, 0)
- 
-@@ -596,6 +597,8 @@
- 
- 	struct hlist_node l2_subflow_node; /* PPE L2 subflow entry */
- 	u32 hash;
-+	/* CPU-delivered packets of a DPI-marked bound entry */
-+	u16 audit_dpi_punts;
- 
- 	struct airoha_foe_stats64 stats;
- 	enum airoha_flow_entry_type type;
-@@ -869,6 +872,9 @@
- 	unsigned int stale;
- 	unsigned int fallback;
- 	unsigned int flushes;
-+	unsigned int audit_dpi_punt_limit;
-+	unsigned int audit_dpi_punts;
-+	unsigned int audit_dpi_sw_clears;
- };
- 
- struct airoha_ppe {
-@@ -893,6 +899,9 @@
- 	u32 audit_saved_cdm2_qsel6;
- 	bool audit_qsel_saved;
- 	bool audit_sram_sync;
-+	u32 audit_dpi_punt_limit;
-+	atomic_t audit_dpi_punts;
-+	atomic_t audit_dpi_sw_clears;
- 	struct airoha_ppe_policy_probe policy_probe;
- 	struct airoha_ppe_policy_flow policy_flow;
- 	bool hw_initialized;
-@@ -1033,6 +1042,7 @@
- 				       struct airoha_ppe_policy_flow_status *status);
- void airoha_ppe_check_skb(struct airoha_ppe_dev *dev, struct sk_buff *skb,
- 			  u16 hash, bool rx_wlan);
-+void airoha_ppe_audit_dpi_punt(struct airoha_ppe_dev *dev, u16 hash);
- int airoha_ppe_setup_tc_block_cb(struct airoha_ppe_dev *dev, void *type_data);
- int airoha_ppe_setup_tc_wed(struct airoha_eth *eth, struct net_device *dev,
- 			    enum tc_setup_type type, void *type_data);
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
+index ccb2253..0df1470 100644
 --- a/drivers/net/ethernet/airoha/airoha_eth.c
 +++ b/drivers/net/ethernet/airoha/airoha_eth.c
-@@ -1172,9 +1172,13 @@
+@@ -1185,9 +1185,13 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
  		}
  
  		hash = FIELD_GET(AIROHA_RXD4_FOE_ENTRY, msg1);
@@ -79,19 +33,70 @@ limit and the counters through debugfs.
  
  		reason = FIELD_GET(AIROHA_RXD4_PPE_CPU_REASON, msg1);
  		if (reason == PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED ||
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
+index e67a45b..6b8f526 100644
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -399,6 +399,7 @@ struct airoha_foe_mac_info {
+ #define AIROHA_FOE_CHANNEL			GENMASK(15, 11)
+ #define AIROHA_FOE_QID				GENMASK(10, 8)
+ #define AIROHA_FOE_DPI				BIT(7)
++#define AIROHA_PPE_AUDIT_DPI_PUNT_LIMIT	8
+ #define AIROHA_FOE_TUNNEL			BIT(6)
+ #define AIROHA_FOE_TUNNEL_ID			GENMASK(5, 0)
+ 
+@@ -597,6 +598,8 @@ struct airoha_flow_table_entry {
+ 	struct hlist_node l2_subflow_node; /* PPE L2 subflow entry */
+ 	u32 hash;
+ 	u64 slot_gen;
++	/* CPU-delivered packets of a DPI-marked bound entry */
++	u16 audit_dpi_punts;
+ 
+ 	struct airoha_foe_stats64 stats;
+ 	enum airoha_flow_entry_type type;
+@@ -897,6 +900,9 @@ struct airoha_ppe_policy_flow_status {
+ 	unsigned int sweep_orphans;
+ 	unsigned int sweep_verify_fail;
+ 	unsigned int flushes;
++	unsigned int audit_dpi_punt_limit;
++	unsigned int audit_dpi_punts;
++	unsigned int audit_dpi_sw_clears;
+ };
+ 
+ struct airoha_ppe {
+@@ -942,6 +948,9 @@ struct airoha_ppe {
+ 	u32 audit_saved_cdm2_qsel6;
+ 	bool audit_qsel_saved;
+ 	bool audit_sram_sync;
++	u32 audit_dpi_punt_limit;
++	atomic_t audit_dpi_punts;
++	atomic_t audit_dpi_sw_clears;
+ 	struct airoha_ppe_policy_probe policy_probe;
+ 	struct airoha_ppe_policy_flow policy_flow;
+ 	bool hw_initialized;
+@@ -1091,6 +1100,7 @@ void airoha_ppe_policy_flow_get_status(struct airoha_ppe *ppe,
+ 				       struct airoha_ppe_policy_flow_status *status);
+ void airoha_ppe_check_skb(struct airoha_ppe_dev *dev, struct sk_buff *skb,
+ 			  u16 hash, bool rx_wlan);
++void airoha_ppe_audit_dpi_punt(struct airoha_ppe_dev *dev, u16 hash);
+ int airoha_ppe_setup_tc_block_cb(struct airoha_ppe_dev *dev, void *type_data);
+ int airoha_ppe_setup_tc_wed(struct airoha_eth *eth, struct net_device *dev,
+ 			    enum tc_setup_type type, void *type_data);
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+index 52dec44..75abf13 100644
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
-@@ -1166,22 +1166,26 @@
+@@ -1176,22 +1176,26 @@ static int airoha_ppe_foe_commit_sram_entry(struct airoha_ppe *ppe, u32 hash)
  	return err;
  }
  
--static int airoha_ppe_foe_commit_entry(struct airoha_ppe *ppe,
--				       struct airoha_foe_entry *e,
--				       u32 hash, bool rx_wlan)
-+static int airoha_ppe_foe_commit_entry_raw(struct airoha_ppe *ppe,
-+					   struct airoha_foe_entry *e,
-+					   u32 hash, bool rx_wlan,
-+					   bool mark_dpi, u16 dpi_punts)
+-static int airoha_ppe_foe_write_entry(struct airoha_ppe *ppe,
+-				      struct airoha_foe_entry *e,
+-				      u32 hash, bool rx_wlan)
++static int airoha_ppe_foe_write_entry_raw(struct airoha_ppe *ppe,
++					  struct airoha_foe_entry *e,
++					  u32 hash, bool rx_wlan,
++					  bool mark_dpi, u16 dpi_punts)
  {
  	u32 sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
  	struct airoha_foe_entry *hwe = ppe->foe + hash * sizeof(*hwe);
@@ -112,10 +117,48 @@ limit and the counters through debugfs.
  		hwe->ipv4.data |= AIROHA_FOE_DPI;
  	wmb();
  
-@@ -1203,6 +1207,65 @@
+@@ -1213,22 +1217,99 @@ static int airoha_ppe_foe_write_entry(struct airoha_ppe *ppe,
  	return err;
  }
  
+-static int airoha_ppe_foe_commit_entry(struct airoha_ppe *ppe,
+-				       struct airoha_foe_entry *entry,
+-				       u32 hash, bool rx_wlan)
++static int airoha_ppe_foe_commit_entry_raw(struct airoha_ppe *ppe,
++					   struct airoha_foe_entry *entry,
++					   u32 hash, bool rx_wlan,
++					   bool mark_dpi, u16 dpi_punts)
+ {
+ 	struct airoha_ppe_slot *slot = &ppe->slots[hash];
+ 	int err;
+ 
+ 	lockdep_assert_held(&ppe_lock);
+ 	airoha_intra_evict(ppe, hash);
+-	err = airoha_ppe_foe_write_entry(ppe, entry, hash, rx_wlan);
++	err = airoha_ppe_foe_write_entry_raw(ppe, entry, hash, rx_wlan,
++					     mark_dpi, dpi_punts);
+ 	slot->owner = AIROHA_PPE_SLOT_OWNER_NF;
+ 	slot->generation++;
+ 	slot->intra = NULL;
+ 	return err;
+ }
+ 
++static int airoha_ppe_foe_commit_entry(struct airoha_ppe *ppe,
++				       struct airoha_foe_entry *entry,
++				       u32 hash, bool rx_wlan)
++{
++	return airoha_ppe_foe_commit_entry_raw(ppe, entry, hash, rx_wlan,
++					       true, 0);
++}
++
++static int airoha_ppe_foe_write_entry(struct airoha_ppe *ppe,
++				      struct airoha_foe_entry *entry,
++				      u32 hash, bool rx_wlan)
++{
++	return airoha_ppe_foe_write_entry_raw(ppe, entry, hash, rx_wlan,
++					      true, 0);
++}
++
 +static int airoha_ppe_foe_commit_entry(struct airoha_ppe *ppe,
 +				       struct airoha_foe_entry *e,
 +				       u32 hash, bool rx_wlan)
@@ -178,7 +221,7 @@ limit and the counters through debugfs.
  static void airoha_ppe_foe_remove_flow(struct airoha_ppe *ppe,
  				       struct airoha_flow_table_entry *e)
  {
-@@ -1471,8 +1534,8 @@
+@@ -1643,8 +1724,8 @@ probe_collision:
  				spin_unlock(&ppe->policy_flow.lock);
  				continue;
  			}
@@ -189,7 +232,7 @@ limit and the counters through debugfs.
  			if (!err) {
  				commit_done = true;
  				e->hash = hash;
-@@ -1504,7 +1567,7 @@
+@@ -1680,7 +1761,7 @@ probe_collision:
  		e->data.ib1 &= ~AIROHA_FOE_IB1_BIND_STATE;
  		e->data.ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE,
  					 AIROHA_FOE_STATE_BIND);
@@ -197,8 +240,8 @@ limit and the counters through debugfs.
 +		airoha_ppe_foe_commit_flow_entry(ppe, e, hash, rx_wlan);
  		commit_done = true;
  		e->hash = hash;
- 		if (e == probe_candidate) {
-@@ -2355,6 +2418,7 @@
+ 		e->slot_gen = ppe->slots[hash].generation;
+@@ -2642,6 +2723,7 @@ static bool airoha_ppe_policy_register_slot(struct airoha_ppe *ppe,
  				struct airoha_ppe_policy_slot, pool_node);
  	slot->entry.type = FLOW_TYPE_L4_POLICY;
  	slot->entry.hash = 0xffff;
@@ -206,9 +249,9 @@ limit and the counters through debugfs.
  	slot->entry.cookie = mark;
  	slot->entry.egress_dev = egress_dev;
  	memcpy(&slot->entry.data, &foe_copy, sizeof(foe_copy));
-@@ -2622,6 +2686,9 @@
- 	status->stale = ppe->policy_flow.stale;
- 	status->fallback = ppe->policy_flow.fallback;
+@@ -2912,6 +2994,9 @@ void airoha_ppe_policy_flow_get_status(struct airoha_ppe *ppe,
+ 	status->sweep_orphans = ppe->policy_flow.sweep_orphans;
+ 	status->sweep_verify_fail = ppe->policy_flow.sweep_verify_fail;
  	status->flushes = ppe->policy_flow.flushes;
 +	status->audit_dpi_punt_limit = READ_ONCE(ppe->audit_dpi_punt_limit);
 +	status->audit_dpi_punts = atomic_read(&ppe->audit_dpi_punts);
@@ -216,7 +259,7 @@ limit and the counters through debugfs.
  	spin_unlock_bh(&ppe->policy_flow.lock);
  }
  
-@@ -3644,6 +3711,7 @@
+@@ -4851,6 +4936,7 @@ int airoha_ppe_init(struct airoha_eth *eth)
  	if (err)
  		goto error_flow_table_destroy;
  
@@ -224,9 +267,11 @@ limit and the counters through debugfs.
  	airoha_ppe_policy_flow_init(ppe);
  	err = airoha_ppe_debugfs_init(ppe);
  	if (err)
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+index 74ecd07..fe14474 100644
 --- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
-@@ -350,6 +350,52 @@
+@@ -350,6 +350,52 @@ static const struct file_operations airoha_ppe_debugfs_audit_dpi_fops = {
  	.write = airoha_ppe_debugfs_audit_dpi_write,
  };
  
@@ -279,7 +324,7 @@ limit and the counters through debugfs.
  static int airoha_ppe_policy_probe_show(struct seq_file *m, void *private)
  {
  	struct airoha_ppe *ppe = m->private;
-@@ -520,6 +566,9 @@
+@@ -524,6 +570,9 @@ static int airoha_ppe_policy_status_show(struct seq_file *m, void *private)
  		   "policy_max_flows=%u\n"
  		   "audit_dpi_mode=%u\n"
  		   "audit_sram_sync=%u\n"
@@ -289,7 +334,7 @@ limit and the counters through debugfs.
  		   "rx17_dma=%u\n",
  		   ifc_enabled, ifc_enabled, status.generation, status.marks,
  		   status.candidates, status.bound, status.pending,
-@@ -528,6 +577,8 @@
+@@ -534,6 +583,8 @@ static int airoha_ppe_policy_status_show(struct seq_file *m, void *private)
  		   AIROHA_PPE_POLICY_MAX_FLOWS,
  		   READ_ONCE(ppe->audit_dpi_mode),
  		   READ_ONCE(ppe->audit_sram_sync),
@@ -298,7 +343,7 @@ limit and the counters through debugfs.
  		   (u32)FIELD_GET(RX_RING_DMA_IDX_MASK, rx17_dma));
  	return 0;
  }
-@@ -543,6 +594,8 @@
+@@ -549,6 +600,8 @@ int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
  			    &airoha_ppe_debugfs_bind_rate_fops);
  	debugfs_create_file("audit_dpi_mode", 0644, ppe->debugfs_dir, ppe,
  			    &airoha_ppe_debugfs_audit_dpi_fops);

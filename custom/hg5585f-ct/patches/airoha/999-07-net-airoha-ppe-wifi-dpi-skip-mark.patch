@@ -11,9 +11,11 @@ their first packets. Count the skipped marks through debugfs. Also count a
 CPU punt only for a flow the kernel did mark.
 
 ---
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
+index 6b8f526..cb884d8 100644
 --- a/drivers/net/ethernet/airoha/airoha_eth.h
 +++ b/drivers/net/ethernet/airoha/airoha_eth.h
-@@ -875,6 +875,7 @@
+@@ -903,6 +903,7 @@ struct airoha_ppe_policy_flow_status {
  	unsigned int audit_dpi_punt_limit;
  	unsigned int audit_dpi_punts;
  	unsigned int audit_dpi_sw_clears;
@@ -21,7 +23,7 @@ CPU punt only for a flow the kernel did mark.
  };
  
  struct airoha_ppe {
-@@ -902,6 +903,7 @@
+@@ -951,6 +952,7 @@ struct airoha_ppe {
  	u32 audit_dpi_punt_limit;
  	atomic_t audit_dpi_punts;
  	atomic_t audit_dpi_sw_clears;
@@ -29,9 +31,11 @@ CPU punt only for a flow the kernel did mark.
  	struct airoha_ppe_policy_probe policy_probe;
  	struct airoha_ppe_policy_flow policy_flow;
  	bool hw_initialized;
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+index 75abf13..97b05df 100644
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
-@@ -1184,9 +1184,19 @@
+@@ -1194,9 +1194,19 @@ static int airoha_ppe_foe_write_entry_raw(struct airoha_ppe *ppe,
  
  	memcpy(&hwe->d, &e->d, sizeof(*hwe) - sizeof(hwe->ib1));
  	punt_limit = READ_ONCE(ppe->audit_dpi_punt_limit);
@@ -54,7 +58,7 @@ CPU punt only for a flow the kernel did mark.
  	wmb();
  
  	e->ib1 &= ~AIROHA_FOE_IB1_BIND_TIMESTAMP;
-@@ -1244,14 +1254,13 @@
+@@ -1288,14 +1298,13 @@ void airoha_ppe_audit_dpi_punt(struct airoha_ppe_dev *dev, u16 hash)
  	    hash >= airoha_ppe_get_total_num_entries(ppe))
  		return;
  
@@ -70,7 +74,7 @@ CPU punt only for a flow the kernel did mark.
  		if (++e->audit_dpi_punts < limit)
  			break;
  		e->audit_dpi_punts = limit;
-@@ -2689,6 +2698,7 @@
+@@ -2997,6 +3006,7 @@ void airoha_ppe_policy_flow_get_status(struct airoha_ppe *ppe,
  	status->audit_dpi_punt_limit = READ_ONCE(ppe->audit_dpi_punt_limit);
  	status->audit_dpi_punts = atomic_read(&ppe->audit_dpi_punts);
  	status->audit_dpi_sw_clears = atomic_read(&ppe->audit_dpi_sw_clears);
@@ -78,9 +82,11 @@ CPU punt only for a flow the kernel did mark.
  	spin_unlock_bh(&ppe->policy_flow.lock);
  }
  
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+index fe14474..4dcd4d4 100644
 --- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
-@@ -569,6 +569,7 @@
+@@ -573,6 +573,7 @@ static int airoha_ppe_policy_status_show(struct seq_file *m, void *private)
  		   "audit_dpi_punt_limit=%u\n"
  		   "audit_dpi_punts=%u\n"
  		   "audit_dpi_sw_clears=%u\n"
@@ -88,7 +94,7 @@ CPU punt only for a flow the kernel did mark.
  		   "rx17_dma=%u\n",
  		   ifc_enabled, ifc_enabled, status.generation, status.marks,
  		   status.candidates, status.bound, status.pending,
-@@ -578,7 +579,7 @@
+@@ -584,7 +585,7 @@ static int airoha_ppe_policy_status_show(struct seq_file *m, void *private)
  		   READ_ONCE(ppe->audit_dpi_mode),
  		   READ_ONCE(ppe->audit_sram_sync),
  		   status.audit_dpi_punt_limit, status.audit_dpi_punts,

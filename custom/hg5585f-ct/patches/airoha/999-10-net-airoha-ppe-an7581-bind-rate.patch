@@ -5,9 +5,11 @@ airoha_ppe_hw_init(). The common initializer then overwrites both PPEs with
 30 pps. Select the AN7581 threshold in that final initializer as well, so
 initial setup and reinitialization consistently use 5 pps.
 
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+index eef74b7..598bb27 100644
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
-@@ -258,6 +258,7 @@ static void airoha_ppe_hw_init(struct airoha_ppe *ppe)
+@@ -271,6 +271,7 @@ static void airoha_ppe_hw_init(struct airoha_ppe *ppe)
  	u32 sram_ppe_num_data_entries = PPE_SRAM_NUM_ENTRIES, sram_num_entries;
  	u32 sram_tb_size, dram_num_entries;
  	struct airoha_eth *eth = ppe->eth;
@@ -15,7 +17,7 @@ initial setup and reinitialization consistently use 5 pps.
  	int i, sram_num_stats_entries;
  
  	sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
-@@ -313,8 +314,8 @@ static void airoha_ppe_hw_init(struct airoha_ppe *ppe)
+@@ -327,8 +328,8 @@ static void airoha_ppe_hw_init(struct airoha_ppe *ppe)
  		airoha_fe_rmw(eth, REG_PPE_BIND_RATE(i),
  			      PPE_BIND_RATE_L2B_BIND_MASK |
  			      PPE_BIND_RATE_BIND_MASK,

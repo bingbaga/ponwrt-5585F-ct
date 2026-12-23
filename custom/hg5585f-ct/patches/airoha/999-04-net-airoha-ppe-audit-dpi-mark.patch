@@ -8,7 +8,7 @@ The hook composes with FLOW_TYPE_L4_POLICY commits from the PPe-first policy
 manager and leaves Core 6 tunnel entries untouched.
 
 diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
-index 357b3e3..feb3fdf 100644
+index 9abaa14..e67a45b 100644
 --- a/drivers/net/ethernet/airoha/airoha_eth.h
 +++ b/drivers/net/ethernet/airoha/airoha_eth.h
 @@ -134,6 +134,7 @@ enum {
@@ -37,7 +37,7 @@ index 357b3e3..feb3fdf 100644
  enum airoha_gdm_index {
  	AIROHA_GDM1_IDX = 1,
  	AIROHA_GDM2_IDX = 2,
-@@ -878,6 +888,11 @@ struct airoha_ppe {
+@@ -927,6 +937,11 @@ struct airoha_ppe {
  	dma_addr_t foe_stats_dma;
  
  	struct dentry *debugfs_dir;
@@ -49,7 +49,7 @@ index 357b3e3..feb3fdf 100644
  	struct airoha_ppe_policy_probe policy_probe;
  	struct airoha_ppe_policy_flow policy_flow;
  	bool hw_initialized;
-@@ -1031,6 +1046,7 @@ struct airoha_foe_entry *airoha_ppe_foe_get_entry(struct airoha_ppe *ppe,
+@@ -1089,6 +1104,7 @@ struct airoha_foe_entry *airoha_ppe_foe_get_entry(struct airoha_ppe *ppe,
  						  u32 hash);
  void airoha_ppe_foe_entry_get_stats(struct airoha_ppe *ppe, u32 hash,
  				    struct airoha_foe_stats64 *stats);
@@ -58,12 +58,12 @@ index 357b3e3..feb3fdf 100644
  #ifdef CONFIG_DEBUG_FS
  int airoha_ppe_debugfs_init(struct airoha_ppe *ppe);
 diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
-index 80eabc9..9870c50 100644
+index b2786fe..ae8e574 100644
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
-@@ -34,6 +34,105 @@ static int airoha_ppe_offload_setup(struct airoha_eth *eth);
- DEFINE_MUTEX(flow_offload_mutex);
- static DEFINE_SPINLOCK(ppe_lock);
+@@ -48,6 +48,105 @@ static void airoha_intra_nf_replace(struct airoha_ppe *ppe,
+ static bool airoha_intra_check(struct airoha_ppe *ppe, struct sk_buff *skb,
+ 			       u16 hash, bool fin);
  
 +struct airoha_npu_sram_lock {
 +	u32 arm_want;
@@ -167,7 +167,7 @@ index 80eabc9..9870c50 100644
  static const struct rhashtable_params airoha_flow_table_params = {
  	.head_offset = offsetof(struct airoha_flow_table_entry, node),
  	.key_offset = offsetof(struct airoha_flow_table_entry, cookie),
-@@ -977,24 +1076,30 @@ airoha_ppe_foe_get_entry_locked(struct airoha_ppe *ppe, u32 hash)
+@@ -992,24 +1091,30 @@ airoha_ppe_foe_get_entry_locked(struct airoha_ppe *ppe, u32 hash)
  
  	if (hash < sram_num_entries) {
  		u32 *hwe = ppe->foe + hash * sizeof(struct airoha_foe_entry);
@@ -208,7 +208,7 @@ index 80eabc9..9870c50 100644
  	}
  
  	return ppe->foe + hash * sizeof(struct airoha_foe_entry);
-@@ -1032,10 +1137,12 @@ static bool airoha_ppe_foe_compare_entry(struct airoha_flow_table_entry *e,
+@@ -1048,10 +1153,12 @@ static bool airoha_ppe_foe_compare_entry(struct airoha_flow_table_entry *e,
  static int airoha_ppe_foe_commit_sram_entry(struct airoha_ppe *ppe, u32 hash)
  {
  	struct airoha_foe_entry *hwe = ppe->foe + hash * sizeof(*hwe);
@@ -222,7 +222,7 @@ index 80eabc9..9870c50 100644
  	for (i = 0; i < sizeof(*hwe) / sizeof(*ptr); i++)
  		airoha_fe_wr(ppe->eth, REG_PPE_RAM_ENTRY(ppe2, i), ptr[i]);
  
-@@ -1044,10 +1151,12 @@ static int airoha_ppe_foe_commit_sram_entry(struct airoha_ppe *ppe, u32 hash)
+@@ -1060,10 +1167,12 @@ static int airoha_ppe_foe_commit_sram_entry(struct airoha_ppe *ppe, u32 hash)
  		     FIELD_PREP(PPE_SRAM_CTRL_ENTRY_MASK, hash) |
  		     PPE_SRAM_CTRL_WR_MASK | PPE_SRAM_CTRL_REQ_MASK);
  
@@ -238,8 +238,8 @@ index 80eabc9..9870c50 100644
 +	return err;
  }
  
- static int airoha_ppe_foe_commit_entry(struct airoha_ppe *ppe,
-@@ -1065,6 +1174,8 @@ static int airoha_ppe_foe_commit_entry(struct airoha_ppe *ppe,
+ static int airoha_ppe_foe_write_entry(struct airoha_ppe *ppe,
+@@ -1081,6 +1190,8 @@ static int airoha_ppe_foe_write_entry(struct airoha_ppe *ppe,
  		return -ENODEV;
  
  	memcpy(&hwe->d, &e->d, sizeof(*hwe) - sizeof(hwe->ib1));
@@ -248,7 +248,7 @@ index 80eabc9..9870c50 100644
  	wmb();
  
  	e->ib1 &= ~AIROHA_FOE_IB1_BIND_TIMESTAMP;
-@@ -3540,6 +3651,91 @@ int airoha_ppe_init(struct airoha_eth *eth)
+@@ -4758,6 +4869,91 @@ error_flow_table_destroy:
  	return err;
  }
  
@@ -340,7 +340,7 @@ index 80eabc9..9870c50 100644
  void airoha_ppe_deinit(struct airoha_eth *eth)
  {
  	struct airoha_ppe *ppe = eth->ppe;
-@@ -3553,6 +3749,15 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
+@@ -4785,6 +4981,15 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
  	spin_lock_bh(&ppe_lock);
  	was_initialized = ppe->hw_initialized;
  	WRITE_ONCE(ppe->hw_initialized, false);
@@ -357,7 +357,7 @@ index 80eabc9..9870c50 100644
  
  	npu = rcu_replace_pointer(eth->npu, NULL,
 diff --git a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
-index d113ec8..bef8ea6 100644
+index c608ec7..64e4bf1 100644
 --- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
 @@ -309,6 +309,47 @@ static const struct file_operations airoha_ppe_debugfs_bind_rate_fops = {
@@ -408,7 +408,7 @@ index d113ec8..bef8ea6 100644
  static int airoha_ppe_policy_probe_show(struct seq_file *m, void *private)
  {
  	struct airoha_ppe *ppe = m->private;
-@@ -496,6 +537,8 @@ int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
+@@ -502,6 +543,8 @@ int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
  			    &airoha_ppe_debugfs_config_fops);
  	debugfs_create_file("bind_rate", 0644, ppe->debugfs_dir, ppe,
  			    &airoha_ppe_debugfs_bind_rate_fops);

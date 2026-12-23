@@ -5,9 +5,11 @@ the software ring index without taking the host mutex and can observe a
 torn index on carry. Use the aligned 32-bit I/O helper for single-word
 SHM updates and retain the barrier after every transfer.
 
+diff --git a/drivers/net/ethernet/airoha/airoha_npu.c b/drivers/net/ethernet/airoha/airoha_npu.c
+index 29403b8..e3650a7 100644
 --- a/drivers/net/ethernet/airoha/airoha_npu.c
 +++ b/drivers/net/ethernet/airoha/airoha_npu.c
-@@ -374,7 +374,13 @@
+@@ -393,7 +393,13 @@ static ssize_t airoha_npu_aux_write(struct file *file,
  	if (check_busy && airoha_npu_aux_region_busy(npu, offset, size)) {
  		err = -EBUSY;
  	} else {

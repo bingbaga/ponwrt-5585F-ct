@@ -474,7 +474,7 @@ int main(void)
             "skb_header_pointer(skb, 0, sizeof(*eth_hdr), &eth_buf)",
             added,
         )
-        tag_index = patch.index("if (airoha_get_dsa_tag(skb, owner_netdev, &tag))")
+        tag_index = patch.index("if (tag < 0)")
         self.assertIn("goto error_unlock;", patch[tag_index:tag_index + 100])
         self.assertGreater(
             patch.index("airoha_ppe_policy_probe_xmit(dev->eth", tag_index),
@@ -487,7 +487,7 @@ int main(void)
         self.assertIn("ip_is_fragment(iph)", patch)
         self.assertIn("iph->protocol != IPPROTO_TCP", patch)
         self.assertIn("iph->protocol != IPPROTO_UDP", patch)
-        self.assertIn("if (!ctrl && !pon)", patch)
+        self.assertIn("if (!ctrl && !pon_data)", patch)
         self.assertNotIn("kfree_skb", patch)
 
     def test_candidate_uses_identical_ipv4_hnapt_tuple_and_arbitration(self):

@@ -4,9 +4,11 @@ Refresh the marked HNAPT forward slot on its own. When a companion
 bridge return is absent or cannot be reused, retry the existing resolver
 after releasing both locks. Only a forward miss needs full TX setup.
 
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+index 97b05df..eef74b7 100644
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
-@@ -2555,6 +2555,114 @@
+@@ -2860,6 +2860,114 @@ out_put:
  	dev_put(br_dev);
  }
  
@@ -121,7 +123,7 @@ after releasing both locks. Only a forward miss needs full TX setup.
  int airoha_ppe_policy_candidate_xmit(struct airoha_eth *eth,
  				     struct sk_buff *skb,
  				     struct net_device *conduit,
-@@ -2647,6 +2755,16 @@
+@@ -2952,6 +3060,16 @@ int airoha_ppe_policy_candidate_xmit(struct airoha_eth *eth,
  	rt = skb_rtable(skb);
  	gw_ip = mark_gw_ip ? mark_gw_ip : (rt ? rt_nexthop(rt, iph->daddr) : 0);
  
@@ -138,7 +140,7 @@ after releasing both locks. Only a forward miss needs full TX setup.
  	memset(&foe_data, 0, sizeof(foe_data));
  	err = airoha_ppe_foe_entry_prepare(eth, &foe_data, egress,
  					   PPE_PKT_TYPE_IPV4_HNAPT, &data,
-@@ -2662,15 +2780,19 @@
+@@ -2967,15 +3085,19 @@ int airoha_ppe_policy_candidate_xmit(struct airoha_eth *eth,
  	if (memcmp(orig_tuple, new_tuple, sizeof(*orig_tuple)))
  		goto fallback;
  

@@ -8,31 +8,31 @@ FULLCONE_PATCH_SRC="$SCRIPT_DIR/patches/fullconenat-nft"
 FULLCONE_DIR=package/network/utils/fullconenat-nft
 PPE_BIND_PATCH=target/linux/airoha/patches-6.18/991-net-airoha-ppe-direct-cpu-programming-for-AN7581.patch
 PPE_BIND_FINAL_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-10-net-airoha-ppe-an7581-bind-rate.patch"
-PPE_BIND_FINAL_PATCH_DST=target/linux/airoha/patches-6.18/999-10-net-airoha-ppe-an7581-bind-rate.patch
+PPE_BIND_FINAL_PATCH_DST=target/linux/airoha/patches-6.18/999-30-net-airoha-ppe-an7581-bind-rate.patch
 NPU_AUX_PATCH_SRC="$SCRIPT_DIR/patches/airoha/998-90-net-airoha-npu-amp-idle-cores.patch"
 NPU_AUX_PATCH_DST=target/linux/airoha/patches-6.18/998-90-net-airoha-npu-amp-idle-cores.patch
 NPU_TUNNEL_RING_PATCH_SRC="$SCRIPT_DIR/patches/airoha/998-91-net-airoha-npu-exclusive-tunnel-rx17.patch"
-NPU_TUNNEL_RING_PATCH_DST=target/linux/airoha/patches-6.18/998-91-net-airoha-npu-exclusive-tunnel-rx17.patch
+NPU_TUNNEL_RING_PATCH_DST=target/linux/airoha/patches-6.18/999-19-net-airoha-npu-exclusive-tunnel-rx17.patch
 NPU_TUNNEL_CTRL_PATCH_SRC="$SCRIPT_DIR/patches/airoha/998-92-net-airoha-npu-tunnel-ctrl.patch"
-NPU_TUNNEL_CTRL_PATCH_DST=target/linux/airoha/patches-6.18/998-92-net-airoha-npu-tunnel-ctrl.patch
+NPU_TUNNEL_CTRL_PATCH_DST=target/linux/airoha/patches-6.18/999-20-net-airoha-npu-tunnel-ctrl.patch
 NPU_PPE_POLICY_PROBE_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-01-net-airoha-ppe-policy-probe.patch"
-NPU_PPE_POLICY_PROBE_PATCH_DST=target/linux/airoha/patches-6.18/999-01-net-airoha-ppe-policy-probe.patch
+NPU_PPE_POLICY_PROBE_PATCH_DST=target/linux/airoha/patches-6.18/999-21-net-airoha-ppe-policy-probe.patch
 NPU_PPE_POLICY_FLOW_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-02-net-airoha-ppe-policy-flow.patch"
-NPU_PPE_POLICY_FLOW_PATCH_DST=target/linux/airoha/patches-6.18/999-02-net-airoha-ppe-policy-flow.patch
+NPU_PPE_POLICY_FLOW_PATCH_DST=target/linux/airoha/patches-6.18/999-22-net-airoha-ppe-policy-flow.patch
 NPU_AUDIT_RX16_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-03-net-airoha-npu-exclusive-rx16.patch"
-NPU_AUDIT_RX16_PATCH_DST=target/linux/airoha/patches-6.18/999-03-net-airoha-npu-exclusive-rx16.patch
+NPU_AUDIT_RX16_PATCH_DST=target/linux/airoha/patches-6.18/999-23-net-airoha-npu-exclusive-rx16.patch
 NPU_PPE_AUDIT_DPI_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-04-net-airoha-ppe-audit-dpi-mark.patch"
-NPU_PPE_AUDIT_DPI_PATCH_DST=target/linux/airoha/patches-6.18/999-04-net-airoha-ppe-audit-dpi-mark.patch
+NPU_PPE_AUDIT_DPI_PATCH_DST=target/linux/airoha/patches-6.18/999-24-net-airoha-ppe-audit-dpi-mark.patch
 NPU_PPE_AUDIT_LOCK_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-05-net-airoha-ppe-audit-lock-gate.patch"
-NPU_PPE_AUDIT_LOCK_PATCH_DST=target/linux/airoha/patches-6.18/999-05-net-airoha-ppe-audit-lock-gate.patch
+NPU_PPE_AUDIT_LOCK_PATCH_DST=target/linux/airoha/patches-6.18/999-25-net-airoha-ppe-audit-lock-gate.patch
 NPU_PPE_AUDIT_PUNT_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-06-net-airoha-ppe-audit-dpi-punt-bound.patch"
-NPU_PPE_AUDIT_PUNT_PATCH_DST=target/linux/airoha/patches-6.18/999-06-net-airoha-ppe-audit-dpi-punt-bound.patch
+NPU_PPE_AUDIT_PUNT_PATCH_DST=target/linux/airoha/patches-6.18/999-26-net-airoha-ppe-audit-dpi-punt-bound.patch
 NPU_PPE_WIFI_DPI_FIX_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-07-net-airoha-ppe-wifi-dpi-skip-mark.patch"
-NPU_PPE_WIFI_DPI_FIX_PATCH_DST=target/linux/airoha/patches-6.18/999-07-net-airoha-ppe-wifi-dpi-skip-mark.patch
+NPU_PPE_WIFI_DPI_FIX_PATCH_DST=target/linux/airoha/patches-6.18/999-27-net-airoha-ppe-wifi-dpi-skip-mark.patch
 NPU_PPE_POLICY_PAIR_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-08-net-airoha-ppe-policy-pair-lookup.patch"
-NPU_PPE_POLICY_PAIR_PATCH_DST=target/linux/airoha/patches-6.18/999-08-net-airoha-ppe-policy-pair-lookup.patch
+NPU_PPE_POLICY_PAIR_PATCH_DST=target/linux/airoha/patches-6.18/999-28-net-airoha-ppe-policy-pair-lookup.patch
 NPU_SHM_WORD_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-09-net-airoha-npu-shm-word-write.patch"
-NPU_SHM_WORD_PATCH_DST=target/linux/airoha/patches-6.18/999-09-net-airoha-npu-shm-word-write.patch
+NPU_SHM_WORD_PATCH_DST=target/linux/airoha/patches-6.18/999-29-net-airoha-npu-shm-word-write.patch
 NPU_PPE_POLICY_DSA_SRC="$SCRIPT_DIR/npu-policy/airoha_policy_dsa.h"
 NPU_PPE_POLICY_DSA_DST=target/linux/airoha/files-6.18/drivers/net/ethernet/airoha/airoha_policy_dsa.h
 NPU_POLICY_PACKAGE_SRC="$SCRIPT_DIR/npu-policy"
@@ -220,6 +220,8 @@ if [ -f /etc/init.d/packet_steering ]; then
     /etc/init.d/packet_steering disable 2>/dev/null || true
     /etc/init.d/packet_steering stop 2>/dev/null || true
 fi
+/etc/init.d/airoha-irq-affinity disable 2>/dev/null || true
+/etc/init.d/ponwrt-net-tune disable 2>/dev/null || true
 
 uci -q batch <<'UCIEOF'
 set firewall.@defaults[0].flow_offloading='1'
@@ -402,9 +404,16 @@ apply_irq_affinity
 
 sysctl -p /etc/sysctl.d/99-ponwrt-optimized.conf >/dev/null 2>&1 || true
 sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1 || true
-sysctl -w net.core.rmem_max=8388608 >/dev/null 2>&1 || true
-sysctl -w net.core.wmem_max=8388608 >/dev/null 2>&1 || true
-sysctl -w net.core.rps_sock_flow_entries=4096 >/dev/null 2>&1 || true
+# Dynamic memory-tiered socket/TCP buffers (256M->2M, 512M->4M, 1G+->8M)
+mem_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo 2>/dev/null || echo 460000)
+if [ "$mem_kb" -lt 358400 ]; then
+    buf_max=2097152; rmem_def=87380; backlog=2048
+elif [ "$mem_kb" -lt 786432 ]; then
+    buf_max=4194304; rmem_def=87380; backlog=4096
+else
+    buf_max=8388608; rmem_def=131072; backlog=8192
+fi
+sysctl -qw "net.core.netdev_max_backlog=$backlog" "net.core.rmem_max=$buf_max" "net.core.wmem_max=$buf_max" "net.ipv4.tcp_rmem=4096 $rmem_def $buf_max" "net.ipv4.tcp_wmem=4096 16384 $buf_max" "net.core.rps_sock_flow_entries=4096" 2>/dev/null || true
 for d in /sys/class/net/*; do
     tune_netdev "$(basename "$d")"
 done
@@ -416,8 +425,12 @@ for p in $(pgrep hostapd 2>/dev/null); do
     echo -500 > "/proc/$p/oom_score_adj" 2>/dev/null || true
 done
 if [ -d /sys/fs/cgroup/services/honk ]; then
-    echo 134217728 > /sys/fs/cgroup/services/honk/memory.high 2>/dev/null || true
-    echo 167772160 > /sys/fs/cgroup/services/honk/memory.max 2>/dev/null || true
+    echo max > /sys/fs/cgroup/services/honk/memory.high 2>/dev/null || true
+    echo 301989888 > /sys/fs/cgroup/services/honk/memory.max 2>/dev/null || true
+    if [ -d /sys/fs/cgroup/services/honk/honk ]; then
+        echo max > /sys/fs/cgroup/services/honk/honk/memory.high 2>/dev/null || true
+        echo 301989888 > /sys/fs/cgroup/services/honk/honk/memory.max 2>/dev/null || true
+    fi
 fi
 exit 0
 TUNE_EOF
@@ -461,11 +474,19 @@ log "patched worktree AN7581 PPE bind_rate to 5 pps in early and final initializ
 [ -f "$NPU_AUX_FW_GEN" ] || die "missing $NPU_AUX_FW_GEN"
 [ -f "$NPU_AUX_VERIFY_SRC" ] || die "missing $NPU_AUX_VERIFY_SRC"
 rm -f target/linux/airoha/patches-6.18/998-net-airoha-npu-aux-core5-firmware.patch \
+      target/linux/airoha/patches-6.18/998-91-net-airoha-npu-exclusive-tunnel-rx17.patch \
+      target/linux/airoha/patches-6.18/998-92-net-airoha-npu-tunnel-ctrl.patch \
       target/linux/airoha/patches-6.18/998-93-net-airoha-npu-policy-netlink.patch \
       target/linux/airoha/patches-6.18/998-95-net-airoha-npu-ppe-direct-caps.patch \
       target/linux/airoha/patches-6.18/998-96-net-airoha-npu-ppe-probe.patch \
       target/linux/airoha/patches-6.18/998-97-net-airoha-npu-ppe-probe-arm.patch \
       target/linux/airoha/patches-6.18/998-98-net-airoha-npu-ppe-status.patch \
+      target/linux/airoha/patches-6.18/999-05-net-airoha-ppe-audit-lock-gate.patch \
+      target/linux/airoha/patches-6.18/999-06-net-airoha-ppe-audit-dpi-punt-bound.patch \
+      target/linux/airoha/patches-6.18/999-07-net-airoha-ppe-wifi-dpi-skip-mark.patch \
+      target/linux/airoha/patches-6.18/999-08-net-airoha-ppe-policy-pair-lookup.patch \
+      target/linux/airoha/patches-6.18/999-09-net-airoha-npu-shm-word-write.patch \
+      target/linux/airoha/patches-6.18/999-10-net-airoha-ppe-an7581-bind-rate.patch \
       files/lib/firmware/airoha/hg5585f_core5_rv32.bin \
       files/usr/libexec/verify-npu-core5.sh
 cp -f "$NPU_AUX_PATCH_SRC" "$NPU_AUX_PATCH_DST"

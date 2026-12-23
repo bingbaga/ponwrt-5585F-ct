@@ -9,10 +9,10 @@ after cleanup and CDM queue restoration. Expose both states in policy_status
 for live comparison tests.
 
 diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+index ae8e574..52dec44 100644
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
-@@ -82,8 +82,9 @@ airoha_ppe_sram_npu_lock(struct airoha_ppe *ppe)
- 	struct airoha_npu_sram_lock __iomem *lock;
+@@ -65,7 +65,8 @@ airoha_ppe_sram_npu_lock(struct airoha_ppe *ppe)
  	struct airoha_npu *npu;
  	int i;
  
@@ -22,26 +22,33 @@ diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/air
  		return NULL;
  
  	rcu_read_lock();
-@@ -3742,4 +3743,5 @@ int airoha_ppe_set_audit_dpi_mode(struct airoha_ppe *ppe, u32 mode)
+@@ -4950,6 +4951,7 @@ int airoha_ppe_set_audit_dpi_mode(struct airoha_ppe *ppe, u32 mode)
+ 			     ppe->audit_saved_cdm2_qsel6);
  		ppe->audit_qsel_saved = false;
  	}
 +	WRITE_ONCE(ppe->audit_sram_sync, false);
  	spin_unlock_bh(&ppe_lock);
  	return 0;
+ }
 diff --git a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+index 64e4bf1..74ecd07 100644
 --- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
-@@ -1120,4 +1120,6 @@ static int airoha_ppe_policy_status_show(struct seq_file *m, void *private)
- 		   "policy_fallback=%u\n"
- 		   "policy_flushes=%u\n"
+@@ -522,6 +522,8 @@ static int airoha_ppe_policy_status_show(struct seq_file *m, void *private)
+ 		   "policy_sweep_orphans=%u\n"
+ 		   "policy_sweep_verify_fail=%u\n"
  		   "policy_max_flows=%u\n"
 +		   "audit_dpi_mode=%u\n"
 +		   "audit_sram_sync=%u\n"
  		   "rx17_dma=%u\n",
-@@ -1126,4 +1128,6 @@ static int airoha_ppe_policy_status_show(struct seq_file *m, void *private)
- 		   status.commit_errors, status.removed, status.collisions,
- 		   status.stale, status.fallback, status.flushes,
+ 		   ifc_enabled, ifc_enabled, status.generation, status.marks,
+ 		   status.candidates, status.bound, status.pending,
+@@ -530,6 +532,8 @@ static int airoha_ppe_policy_status_show(struct seq_file *m, void *private)
+ 		   status.release_verify_fail, status.sweep_orphans,
+ 		   status.sweep_verify_fail,
  		   AIROHA_PPE_POLICY_MAX_FLOWS,
 +		   READ_ONCE(ppe->audit_dpi_mode),
 +		   READ_ONCE(ppe->audit_sram_sync),
  		   (u32)FIELD_GET(RX_RING_DMA_IDX_MASK, rx17_dma));
+ 	return 0;
+ }

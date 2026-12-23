@@ -7,7 +7,7 @@ slice at 0x84700000 and preserving a 64 KiB guard gap. Reuse the tunnel
 ring memory-region lookup so the two features share one DT mapping path.
 
 diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
-index 4ae0bbb..4d6dd36 100644
+index 02b7a64..ccb2253 100644
 --- a/drivers/net/ethernet/airoha/airoha_eth.c
 +++ b/drivers/net/ethernet/airoha/airoha_eth.c
 @@ -27,6 +27,11 @@
@@ -22,7 +22,7 @@ index 4ae0bbb..4d6dd36 100644
  static bool npu_tunnel_rings = true;
  module_param(npu_tunnel_rings, bool, 0444);
  MODULE_PARM_DESC(npu_tunnel_rings,
-@@ -1340,7 +1345,7 @@ static bool airoha_qdma_get_npu_binary_phys(struct airoha_eth *eth,
+@@ -1353,7 +1358,7 @@ static bool airoha_qdma_get_npu_binary_phys(struct airoha_eth *eth,
  	struct device_node *npu_np, *mem_np;
  	struct resource res;
  
@@ -31,7 +31,7 @@ index 4ae0bbb..4d6dd36 100644
  		return false;
  
  	npu_np = of_parse_phandle(eth->dev->of_node, "airoha,npu", 0);
-@@ -1379,7 +1384,8 @@ static bool airoha_qdma_init_npu_tunnel_rx17(struct airoha_qdma *qdma)
+@@ -1392,7 +1397,8 @@ static bool airoha_qdma_init_npu_tunnel_rx17(struct airoha_qdma *qdma)
  	struct airoha_qdma_desc __iomem *desc;
  	int thr, j;
  
@@ -41,7 +41,7 @@ index 4ae0bbb..4d6dd36 100644
  		return false;
  
  	desc_phys = npu_base + AIROHA_NPU_TUNNEL_RX17_DESC_OFF;
-@@ -1491,6 +1497,98 @@ static bool airoha_qdma_init_npu_tunnel_tx31(struct airoha_qdma *qdma)
+@@ -1504,6 +1510,98 @@ static bool airoha_qdma_init_npu_tunnel_tx31(struct airoha_qdma *qdma)
  	return true;
  }
  
@@ -140,7 +140,7 @@ index 4ae0bbb..4d6dd36 100644
  static int airoha_qdma_init_rx(struct airoha_qdma *qdma)
  {
  	int i;
-@@ -1503,6 +1601,10 @@ static int airoha_qdma_init_rx(struct airoha_qdma *qdma)
+@@ -1516,6 +1614,10 @@ static int airoha_qdma_init_rx(struct airoha_qdma *qdma)
  			continue;
  		}
  
@@ -151,7 +151,7 @@ index 4ae0bbb..4d6dd36 100644
  		if (i == AIROHA_NPU_TUNNEL_RX_RING &&
  		    airoha_qdma_init_npu_tunnel_rx17(qdma))
  			continue;
-@@ -2197,6 +2299,21 @@ static int airoha_qdma_hw_init(struct airoha_qdma *qdma)
+@@ -2234,6 +2336,21 @@ static int airoha_qdma_hw_init(struct airoha_qdma *qdma)
  				  RX_DELAY_INT_MASK);
  	}
  
@@ -173,7 +173,7 @@ index 4ae0bbb..4d6dd36 100644
  	airoha_qdma_set(qdma, REG_TXQ_CNGST_CFG,
  			TXQ_CNGST_DROP_EN | TXQ_CNGST_DEI_DROP_EN);
  	airoha_qdma_init_qos_stats(qdma);
-@@ -2363,6 +2480,16 @@
+@@ -2400,6 +2517,16 @@ static void airoha_qdma_cleanup(struct airoha_eth *eth,
  		qdma->npu_tunnel_rx17_owned = false;
  	}
  
@@ -191,7 +191,7 @@ index 4ae0bbb..4d6dd36 100644
  		if (!qdma->q_tx_irq[i].size)
  			continue;
 diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
-index 5a9a100..357b3e3 100644
+index 184c694..9abaa14 100644
 --- a/drivers/net/ethernet/airoha/airoha_eth.h
 +++ b/drivers/net/ethernet/airoha/airoha_eth.h
 @@ -30,6 +30,13 @@
@@ -208,7 +208,7 @@ index 5a9a100..357b3e3 100644
  #define AIROHA_NPU_TUNNEL_RX_RING	17
  #define AIROHA_NPU_TUNNEL_TX_RING	31
  #define AIROHA_NPU_TUNNEL_NDESC		256
-@@ -635,6 +642,7 @@ struct airoha_qdma {
+@@ -639,6 +646,7 @@ struct airoha_qdma {
  
  	struct airoha_queue q_tx[AIROHA_NUM_TX_RING];
  	struct airoha_queue q_rx[AIROHA_NUM_RX_RING];
