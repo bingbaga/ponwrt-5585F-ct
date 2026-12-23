@@ -1,0 +1,567 @@
+Subject: [PATCH] net: airoha: add opt-in count-only SQM IFC auto observer on TCAM rows 80..81
+
+Add a count-only FE IFC observer for SQM elephant-flow metering using TCAM
+rows 80 (UL) and 81 (DL) with MIB groups 30 and 31, completely disjoint from
+the Core 6 tunnel control plane rules (50..79).
+
+Arbitrate REG_FE_CSR_IFC_CFG and indirect 0x204/0x210 access between
+AIROHA_IFC_USER_TUNNEL (BIT 0) and AIROHA_IFC_USER_SQM_MIB (BIT 1) using a
+shared mutex and refcount mask so neither subsystem can clobber the other.
+Verify readback after installing rows 80/81; if hardware rejects rows >= 64
+or times out, roll back and isolate without disturbing traffic or tunnels.
+
+Keep ifc_redirect_enabled strictly tied to tunnel_ctrl redirect rules (or
+external IFC users) and report real count-only activity in ifc_sqm_mib_active
+so npu-policyctl is never falsely blocked. Default off (ifc_auto=0).
+
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -156,6 +156,14 @@ enum airoha_ppe_audit_dpi_mode {
+ #define AIROHA_NPU_SQM_METER_LOCK_OFFSET	0x5e6000
+ #define AIROHA_NPU_AUDIT_PREBIND_OFFSET		0x5e8000
+ 
++#define AIROHA_IFC_USER_TUNNEL			BIT(0)
++#define AIROHA_IFC_USER_SQM_MIB			BIT(1)
++#define AIROHA_SQM_IFC_ROW_UL			80U
++#define AIROHA_SQM_IFC_ROW_DL			81U
++#define AIROHA_SQM_IFC_MIB_BASE			30U
++
++struct airoha_sqm_ifc;
++
+ enum airoha_gdm_index {
+ 	AIROHA_GDM1_IDX = 1,
+ 	AIROHA_GDM2_IDX = 2,
+@@ -954,6 +962,7 @@ struct airoha_ppe {
+ 	bool sqm_sram_sync;
+ 	struct airoha_npu __rcu *audit_npu;
+ 	bool prebind_hooks_registered;
++	struct airoha_sqm_ifc *sqm_ifc;
+ 
+ 	u32 sqm_chan_mask[AIROHA_MAX_NUM_QDMA];
+ 	u32 sqm_chan_rate[AIROHA_MAX_NUM_QDMA][32];
+@@ -1001,6 +1010,8 @@ struct airoha_eth {
+ 
+ 	struct airoha_ppe *ppe;
+ 	struct airoha_npu_tunnel *npu_tunnel;
++	u32 ifc_users;
++	u32 ifc_orig_cfg;
+ 	struct rhashtable flow_table;
+ 
+ 	struct reset_control_bulk_data rsts[AIROHA_MAX_NUM_RSTS];
+@@ -1142,6 +1153,14 @@ void airoha_npu_sqm_qos_show(struct seq_file *m, struct airoha_ppe *ppe);
+ int airoha_ppe_set_sqm_sram_sync(struct airoha_ppe *ppe, bool en);
+ void airoha_ppe_sqm_retire_v4_tuple(struct airoha_ppe *ppe, u32 src, u16 sport,
+ 				    u32 dst, u16 dport, u8 proto);
++void airoha_ifc_lock(void);
++void airoha_ifc_unlock(void);
++void airoha_ifc_enable_user_locked(struct airoha_eth *eth, u32 user);
++void airoha_ifc_disable_user_locked(struct airoha_eth *eth, u32 user);
++int airoha_sqm_ifc_set_auto(struct airoha_ppe *ppe, bool en);
++bool airoha_sqm_ifc_get_auto(struct airoha_ppe *ppe);
++bool airoha_sqm_ifc_is_active(struct airoha_ppe *ppe);
++void airoha_sqm_ifc_show(struct seq_file *m, struct airoha_ppe *ppe);
+ 
+ #ifdef CONFIG_DEBUG_FS
+ int airoha_ppe_debugfs_init(struct airoha_ppe *ppe);
+diff --git a/drivers/net/ethernet/airoha/airoha_npu_tunnel.c b/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
+--- a/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
++++ b/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
+@@ -246,13 +246,15 @@ static void airoha_npu_tunnel_ifc_disable(struct airoha_npu_tunnel *t)
+ {
+ 	unsigned int i;
+ 
++	airoha_ifc_lock();
+ 	if (t->ifc_active) {
+-		airoha_fe_wr(t->eth, REG_FE_CSR_IFC_CFG, t->orig_ifc_cfg);
++		airoha_ifc_disable_user_locked(t->eth, AIROHA_IFC_USER_TUNNEL);
+ 		t->ifc_active = false;
+ 	}
+ 	for (i = 0; i < t->ifc_rules_used; i++)
+ 		airoha_ifc_clear_rule(t->eth, airoha_npu_tunnel_ifc_rule(i));
+ 	t->ifc_rules_used = 0;
++	airoha_ifc_unlock();
+ }
+ 
+ static void airoha_npu_tunnel_ifc_apply(struct airoha_npu_tunnel *t,
+@@ -285,6 +287,7 @@ static void airoha_npu_tunnel_ifc_apply(struct airoha_npu_tunnel *t,
+ 		}
+ 	}
+ 
++	airoha_ifc_lock();
+ 	for (i = 0; i < n_vx && used < AIROHA_NPU_TUNNEL_IFC_MAX; i++) {
+ 		airoha_ifc_set_rx17_rule(t->eth,
+ 					 airoha_npu_tunnel_ifc_rule(used),
+@@ -325,13 +328,18 @@ static void airoha_npu_tunnel_ifc_apply(struct airoha_npu_tunnel *t,
+ 
+ 	if (used) {
+ 		if (!t->ifc_active) {
+-			t->orig_ifc_cfg = airoha_fe_rr(t->eth, REG_FE_CSR_IFC_CFG);
++			airoha_ifc_enable_user_locked(t->eth,
++						      AIROHA_IFC_USER_TUNNEL);
+ 			t->ifc_active = true;
+ 		}
+-		airoha_fe_set(t->eth, REG_FE_CSR_IFC_CFG, FE_IFC_EN_MASK);
+ 	} else {
+-		airoha_npu_tunnel_ifc_disable(t);
++		if (t->ifc_active) {
++			airoha_ifc_disable_user_locked(t->eth,
++						       AIROHA_IFC_USER_TUNNEL);
++			t->ifc_active = false;
++		}
+ 	}
++	airoha_ifc_unlock();
+ }
+ 
+ /* ---------- Hardware Egress Resolution (GDM / Bridge / DSA / PON) ---------- */
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -16,6 +16,7 @@
+ #include <linux/netfilter.h>
+ #include <linux/netfilter_ipv4.h>
+ #include <linux/platform_device.h>
++#include <linux/iopoll.h>
+ #include <linux/rhashtable.h>
+ #include <linux/tcp.h>
+ #include <linux/udp.h>
+@@ -532,6 +533,342 @@ int airoha_ppe_set_sqm_sram_sync(struct airoha_ppe *ppe, bool en)
+ 	return 0;
+ }
+ 
++/* ---------- Shared FE IFC arbitration & count-only SQM observer (rows 80..81) ---------- */
++static DEFINE_MUTEX(airoha_ifc_mutex);
++
++void airoha_ifc_lock(void)
++{
++	mutex_lock(&airoha_ifc_mutex);
++}
++
++void airoha_ifc_unlock(void)
++{
++	mutex_unlock(&airoha_ifc_mutex);
++}
++
++void airoha_ifc_enable_user_locked(struct airoha_eth *eth, u32 user)
++{
++	u32 users = READ_ONCE(eth->ifc_users);
++
++	if (!users)
++		eth->ifc_orig_cfg = airoha_fe_rr(eth, REG_FE_CSR_IFC_CFG);
++	WRITE_ONCE(eth->ifc_users, users | user);
++	airoha_fe_set(eth, REG_FE_CSR_IFC_CFG, FE_IFC_EN_MASK);
++}
++
++void airoha_ifc_disable_user_locked(struct airoha_eth *eth, u32 user)
++{
++	u32 users = READ_ONCE(eth->ifc_users) & ~user;
++
++	WRITE_ONCE(eth->ifc_users, users);
++	if (!users)
++		airoha_fe_wr(eth, REG_FE_CSR_IFC_CFG, eth->ifc_orig_cfg);
++}
++
++#define AIROHA_SQM_IFC_BOX_OFF		0x61d000U
++#define AIROHA_SQM_IFC_MAP_OFF		0x61e000U
++#define AIROHA_SQM_IFC_CFG_GEN_OFF	0x5e6010U
++#define AIROHA_SQM_IFC_V3		0x49464333U
++#define AIROHA_SQM_IFC_MAP_MAGIC	0x49464d31U
++#define AIROHA_SQM_IFC_STRIDE		128U
++
++struct airoha_sqm_ifc_row {
++	u32 tcam[2][9][2];
++	u32 action[3][3];
++};
++
++struct airoha_sqm_ifc {
++	struct delayed_work work;
++	struct airoha_ppe *ppe;
++	struct airoha_sqm_ifc_row saved[2];
++	bool active;
++	bool isolated;
++	bool auto_en;
++	u32 epoch;
++	u32 seq;
++	u32 samples;
++	u32 failures;
++	u32 last_kbps[2];
++};
++
++static int airoha_sqm_ifc_page(struct airoha_eth *eth, u32 bank, u32 id,
++			       u32 page, bool write, u32 *words, int count)
++{
++	u32 val;
++	int i, err;
++
++	if (write)
++		for (i = 0; i < count; i++)
++			airoha_fe_wr(eth, CSR_IFC_BASE + 0x10 + i * 4, words[i]);
++	wmb();
++	airoha_fe_wr(eth, CSR_IFC_BASE + 0x04,
++		     1U | ((u32)write << 1) | (bank << 4) | (page << 8) | (id << 16));
++	err = read_poll_timeout(airoha_fe_rr, val, val & BIT(31), 1, 1000,
++				false, eth, CSR_IFC_BASE + 0x04);
++	if (!err && !write)
++		for (i = 0; i < count; i++)
++			words[i] = airoha_fe_rr(eth, CSR_IFC_BASE + 0x10 + i * 4);
++	return err;
++}
++
++static int airoha_sqm_ifc_xfer(struct airoha_eth *eth, u32 row_id,
++			       struct airoha_sqm_ifc_row *row,
++			       bool write, bool both_banks)
++{
++	static const int sizes[] = { 2, 3, 1 };
++	int b, p, err;
++
++	for (b = 0; b < (both_banks ? 2 : 1); b++) {
++		for (p = 0; p < 9; p++) {
++			err = airoha_sqm_ifc_page(eth, b, row_id, p, write,
++						  row->tcam[b][p], 2);
++			if (err)
++				return err;
++		}
++	}
++	for (p = 0; p < 3; p++) {
++		err = airoha_sqm_ifc_page(eth, 2, row_id, p, write,
++					  row->action[p], sizes[p]);
++		if (err)
++			return err;
++	}
++	return 0;
++}
++
++/* Caller must hold flow_offload_mutex so audit_npu stays stable. */
++static u32 __iomem *airoha_sqm_ifc_box(struct airoha_ppe *ppe, u32 g)
++{
++	struct airoha_npu *npu;
++	u32 __iomem *box;
++
++	rcu_read_lock();
++	npu = rcu_dereference(ppe->audit_npu);
++	if (!npu || !npu->binary_base || !npu->aux_mask ||
++	    npu->binary_size < AIROHA_SQM_IFC_MAP_OFF + 4112U) {
++		rcu_read_unlock();
++		return NULL;
++	}
++	box = npu->binary_base + AIROHA_SQM_IFC_BOX_OFF + g * AIROHA_SQM_IFC_STRIDE;
++	if (readl(box + 16) != AIROHA_SQM_IFC_V3)
++		box = NULL;
++	rcu_read_unlock();
++	return box;
++}
++
++static bool airoha_sqm_ifc_ready(struct airoha_ppe *ppe, u32 *gen_out)
++{
++	struct airoha_npu *npu;
++	u32 __iomem *cfg, *map;
++	u32 gen, seq;
++
++	rcu_read_lock();
++	npu = rcu_dereference(ppe->audit_npu);
++	if (!npu || !npu->binary_base || !npu->aux_mask ||
++	    npu->binary_size < AIROHA_SQM_IFC_MAP_OFF + 4112U) {
++		rcu_read_unlock();
++		return false;
++	}
++	cfg = npu->binary_base + AIROHA_SQM_IFC_CFG_GEN_OFF;
++	map = npu->binary_base + AIROHA_SQM_IFC_MAP_OFF;
++	gen = readl(cfg);
++	seq = readl(map + 1);
++	if (!gen || (gen & 1U) || !seq ||
++	    readl(map) != AIROHA_SQM_IFC_MAP_MAGIC ||
++	    readl(map + 2) != gen) {
++		rcu_read_unlock();
++		return false;
++	}
++	if (gen_out)
++		*gen_out = gen;
++	rcu_read_unlock();
++	return true;
++}
++
++static void airoha_sqm_ifc_stop_locked(struct airoha_sqm_ifc *ifc)
++{
++	struct airoha_eth *eth = ifc->ppe->eth;
++	static const u32 rows[2] = { AIROHA_SQM_IFC_ROW_UL, AIROHA_SQM_IFC_ROW_DL };
++	int g;
++
++	if (!ifc->active)
++		return;
++	ifc->active = false;
++	airoha_ifc_lock();
++	airoha_ifc_disable_user_locked(eth, AIROHA_IFC_USER_SQM_MIB);
++	for (g = 0; g < 2; g++) {
++		if (airoha_sqm_ifc_xfer(eth, rows[g], &ifc->saved[g], true, true)) {
++			ifc->isolated = true;
++			ifc->failures++;
++			dev_err(eth->dev, "SQM IFC row %u restore failed; isolated\n", rows[g]);
++		}
++	}
++	airoha_ifc_unlock();
++}
++
++static int airoha_sqm_ifc_start_locked(struct airoha_sqm_ifc *ifc)
++{
++	struct airoha_eth *eth = ifc->ppe->eth;
++	static const u32 rows[2] = { AIROHA_SQM_IFC_ROW_UL, AIROHA_SQM_IFC_ROW_DL };
++	struct airoha_sqm_ifc_row probe, check;
++	u32 gen = 0;
++	int g;
++
++	if (ifc->isolated)
++		return -EIO;
++	if (!airoha_sqm_ifc_ready(ifc->ppe, &gen) ||
++	    !airoha_sqm_ifc_box(ifc->ppe, 0) ||
++	    !airoha_sqm_ifc_box(ifc->ppe, 1))
++		return -EAGAIN;
++
++	airoha_ifc_lock();
++	for (g = 0; g < 2; g++) {
++		if (airoha_sqm_ifc_xfer(eth, rows[g], &ifc->saved[g], false, true)) {
++			airoha_ifc_unlock();
++			return -ETIMEDOUT;
++		}
++		memset(&probe, 0, sizeof(probe));
++		memset(&check, 0, sizeof(check));
++		/* Count-only MIB group 30/31; NEVER set forceCPU bits. */
++		probe.action[2][0] = 0xc8000000U | ((AIROHA_SQM_IFC_MIB_BASE + g) << 16);
++		if (airoha_sqm_ifc_xfer(eth, rows[g], &probe, true, false) ||
++		    airoha_sqm_ifc_xfer(eth, rows[g], &check, false, false) ||
++		    memcmp(probe.action, check.action, sizeof(probe.action))) {
++			u32 fail_row = rows[g];
++
++			/* Hardware rejected row >= 64 or readback mismatch: roll back safely. */
++			while (g >= 0) {
++				airoha_sqm_ifc_xfer(eth, rows[g], &ifc->saved[g], true, true);
++				g--;
++			}
++			ifc->isolated = true;
++			ifc->failures++;
++			airoha_ifc_unlock();
++			dev_warn(eth->dev, "SQM IFC row %u probe failed; isolated safely\n", fail_row);
++			return -EIO;
++		}
++	}
++	airoha_ifc_enable_user_locked(eth, AIROHA_IFC_USER_SQM_MIB);
++	airoha_ifc_unlock();
++	if (!++ifc->epoch)
++		ifc->epoch++;
++	ifc->samples = 0;
++	ifc->active = true;
++	schedule_delayed_work(&ifc->work, msecs_to_jiffies(510));
++	return 0;
++}
++
++static void airoha_sqm_ifc_tick(struct work_struct *work)
++{
++	struct airoha_sqm_ifc *ifc = container_of(to_delayed_work(work),
++						  struct airoha_sqm_ifc, work);
++	struct airoha_eth *eth = ifc->ppe->eth;
++	u32 w[4], gen = 0;
++	int g;
++
++	mutex_lock(&flow_offload_mutex);
++	if (!ifc->active || !ifc->auto_en || !airoha_sqm_ifc_ready(ifc->ppe, &gen)) {
++		airoha_sqm_ifc_stop_locked(ifc);
++		mutex_unlock(&flow_offload_mutex);
++		return;
++	}
++	ifc->seq += 2;
++	if (!ifc->seq)
++		ifc->seq = 2;
++	airoha_ifc_lock();
++	for (g = 0; g < 2; g++) {
++		u32 __iomem *box = airoha_sqm_ifc_box(ifc->ppe, g);
++
++		if (!box || airoha_sqm_ifc_page(eth, 3, AIROHA_SQM_IFC_MIB_BASE + g,
++						0, false, w, 4)) {
++			airoha_ifc_unlock();
++			ifc->failures++;
++			airoha_sqm_ifc_stop_locked(ifc);
++			mutex_unlock(&flow_offload_mutex);
++			return;
++		}
++		writel(ifc->seq - 1, box);
++		wmb();
++		writel(AIROHA_SQM_IFC_V3, box + 1);
++		writel(ifc->epoch, box + 2);
++		writel(ktime_to_ms(ktime_get()), box + 3);
++		writel(w[0], box + 4);
++		writel(w[1], box + 5);
++		writel(w[2], box + 6);
++		writel(w[3] & 0xffffffU, box + 7);
++		writel(g, box + 8);
++		writel(gen, box + 15);
++		wmb();
++		writel(ifc->seq, box);
++		ifc->last_kbps[g] = readl(box + 18);
++	}
++	airoha_ifc_unlock();
++	ifc->samples++;
++	schedule_delayed_work(&ifc->work, msecs_to_jiffies(510));
++	mutex_unlock(&flow_offload_mutex);
++}
++
++int airoha_sqm_ifc_set_auto(struct airoha_ppe *ppe, bool en)
++{
++	struct airoha_sqm_ifc *ifc;
++	int err = 0;
++
++	if (!ppe)
++		return -EINVAL;
++	mutex_lock(&flow_offload_mutex);
++	if (!ppe->sqm_ifc) {
++		ifc = kzalloc(sizeof(*ifc), GFP_KERNEL);
++		if (!ifc) {
++			mutex_unlock(&flow_offload_mutex);
++			return -ENOMEM;
++		}
++		ifc->ppe = ppe;
++		INIT_DELAYED_WORK(&ifc->work, airoha_sqm_ifc_tick);
++		ppe->sqm_ifc = ifc;
++	}
++	ifc = ppe->sqm_ifc;
++	if (!en) {
++		ifc->auto_en = false;
++		airoha_sqm_ifc_stop_locked(ifc);
++	} else {
++		ifc->auto_en = true;
++		if (!ifc->active)
++			err = airoha_sqm_ifc_start_locked(ifc);
++		if (err)
++			ifc->auto_en = false;
++	}
++	mutex_unlock(&flow_offload_mutex);
++	return err;
++}
++
++bool airoha_sqm_ifc_get_auto(struct airoha_ppe *ppe)
++{
++	if (!ppe || !ppe->sqm_ifc)
++		return false;
++	return READ_ONCE(ppe->sqm_ifc->auto_en);
++}
++
++bool airoha_sqm_ifc_is_active(struct airoha_ppe *ppe)
++{
++	if (!ppe || !ppe->sqm_ifc)
++		return false;
++	return READ_ONCE(ppe->sqm_ifc->active);
++}
++
++void airoha_sqm_ifc_show(struct seq_file *m, struct airoha_ppe *ppe)
++{
++	struct airoha_sqm_ifc *ifc = ppe ? ppe->sqm_ifc : NULL;
++
++	seq_printf(m,
++		   "auto=%u active=%u isolated=%u rows=%u,%u mib=%u,%u epoch=%u samples=%u failures=%u ul_kbps=%u dl_kbps=%u\n",
++		   ifc ? ifc->auto_en : 0U, ifc ? ifc->active : 0U,
++		   ifc ? ifc->isolated : 0U,
++		   AIROHA_SQM_IFC_ROW_UL, AIROHA_SQM_IFC_ROW_DL,
++		   AIROHA_SQM_IFC_MIB_BASE, AIROHA_SQM_IFC_MIB_BASE + 1U,
++		   ifc ? ifc->epoch : 0U, ifc ? ifc->samples : 0U,
++		   ifc ? ifc->failures : 0U,
++		   ifc ? ifc->last_kbps[0] : 0U, ifc ? ifc->last_kbps[1] : 0U);
++}
++
+ static const struct rhashtable_params airoha_flow_table_params = {
+ 	.head_offset = offsetof(struct airoha_flow_table_entry, node),
+ 	.key_offset = offsetof(struct airoha_flow_table_entry, cookie),
+@@ -5598,6 +5935,10 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
+ 	spin_unlock_bh(&ppe_lock);
+ 
+ 	mutex_lock(&flow_offload_mutex);
++	if (ppe->sqm_ifc) {
++		ppe->sqm_ifc->auto_en = false;
++		airoha_sqm_ifc_stop_locked(ppe->sqm_ifc);
++	}
+ 	WRITE_ONCE(ppe->audit_dpi_mode, AIROHA_PPE_AUDIT_DPI_OFF);
+ 	WRITE_ONCE(ppe->sqm_sram_sync, false);
+ 	airoha_ppe_prebind_sync_hooks(ppe);
+@@ -5643,5 +5984,10 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
+ 
+ 	rhashtable_destroy(&eth->ppe->l2_flows);
+ 	rhashtable_destroy(&eth->flow_table);
++	if (eth->ppe->sqm_ifc) {
++		cancel_delayed_work_sync(&eth->ppe->sqm_ifc->work);
++		kfree(eth->ppe->sqm_ifc);
++		eth->ppe->sqm_ifc = NULL;
++	}
+ 	debugfs_remove(eth->ppe->debugfs_dir);
+ }
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+@@ -392,6 +392,31 @@ static const struct file_operations airoha_ppe_debugfs_sqm_qos_fops = {
+ 	.release = single_release,
+ 	.write = airoha_ppe_debugfs_sqm_qos_write,
+ };
++
++static int airoha_ppe_debugfs_ifc_auto_get(void *data, u64 *val)
++{
++	*val = airoha_sqm_ifc_get_auto(data) ? 1 : 0;
++	return 0;
++}
++
++static int airoha_ppe_debugfs_ifc_auto_set(void *data, u64 val)
++{
++	if (val > 1)
++		return -EINVAL;
++	return airoha_sqm_ifc_set_auto(data, val != 0);
++}
++
++DEFINE_DEBUGFS_ATTRIBUTE(airoha_ppe_debugfs_ifc_auto_fops,
++			 airoha_ppe_debugfs_ifc_auto_get,
++			 airoha_ppe_debugfs_ifc_auto_set, "%llu\n");
++
++static int airoha_ppe_debugfs_ifc_status_show(struct seq_file *m,
++					      void *private)
++{
++	airoha_sqm_ifc_show(m, m->private);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(airoha_ppe_debugfs_ifc_status);
+ 
+ static int airoha_ppe_debugfs_audit_dpi_punt_limit_show(struct seq_file *m,
+ 						       void *private)
+@@ -585,11 +610,16 @@ static int airoha_ppe_policy_status_show(struct seq_file *m, void *private)
+ {
+ 	struct airoha_ppe *ppe = m->private;
+ 	struct airoha_ppe_policy_flow_status status;
+-	u32 ifc_cfg, rx17_dma, ifc_enabled;
++	u32 ifc_cfg, rx17_dma, ifc_enabled, ifc_users, ifc_redirect_en, ifc_sqm_mib;
+ 
+ 	airoha_ppe_policy_flow_get_status(ppe, &status);
+ 	ifc_cfg = airoha_fe_rr(ppe->eth, REG_FE_CSR_IFC_CFG);
+ 	ifc_enabled = (u32)FIELD_GET(FE_IFC_EN_MASK, ifc_cfg);
++	ifc_users = READ_ONCE(ppe->eth->ifc_users);
++	ifc_sqm_mib = airoha_sqm_ifc_is_active(ppe) ? 1U : 0U;
++	ifc_redirect_en = (ifc_enabled &&
++			   ((ifc_users & AIROHA_IFC_USER_TUNNEL) ||
++			    !(ifc_users & AIROHA_IFC_USER_SQM_MIB))) ? 1U : 0U;
+ 	rx17_dma = airoha_qdma_rr(&ppe->eth->qdma[0],
+ 				  REG_RX_DMA_IDX(AIROHA_NPU_TUNNEL_RX_RING));
+ 	seq_printf(m,
+@@ -631,8 +661,8 @@ static int airoha_ppe_policy_status_show(struct seq_file *m, void *private)
+ 		   READ_ONCE(ppe->audit_dpi_mode),
+ 		   READ_ONCE(ppe->audit_sram_sync),
+ 		   READ_ONCE(ppe->sqm_sram_sync),
+-		   ifc_enabled,
+-		   0U,
++		   ifc_redirect_en,
++		   ifc_sqm_mib,
+ 		   status.audit_dpi_punt_limit, status.audit_dpi_punts,
+ 		   status.audit_dpi_sw_clears, status.audit_dpi_wlan_skips,
+ 		   (u32)FIELD_GET(RX_RING_DMA_IDX_MASK, rx17_dma));
+@@ -654,6 +684,10 @@ int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
+ 			    &airoha_ppe_debugfs_audit_dpi_punt_limit_fops);
+ 	debugfs_create_file("sqm_qos", 0644, ppe->debugfs_dir, ppe,
+ 			    &airoha_ppe_debugfs_sqm_qos_fops);
++	debugfs_create_file("ifc_auto", 0600, ppe->debugfs_dir, ppe,
++			    &airoha_ppe_debugfs_ifc_auto_fops);
++	debugfs_create_file("ifc_status", 0400, ppe->debugfs_dir, ppe,
++			    &airoha_ppe_debugfs_ifc_status_fops);
+ 	debugfs_create_file("entries", 0444, ppe->debugfs_dir, ppe,
+ 			    &airoha_ppe_debugfs_foe_all_fops);
+ 	debugfs_create_file("bind", 0444, ppe->debugfs_dir, ppe,

@@ -10,6 +10,7 @@ SETTINGS=/var/run/airoha-npu-audit.settings
 OAF_DB=/etc/airoha-npu-audit/oaf.db
 OAF_CFG=/etc/airoha-npu-audit/custom_oaf.cfg
 SQM_QOS=/sys/kernel/debug/ppe/sqm_qos
+SQM_IFC_AUTO=/sys/kernel/debug/ppe/ifc_auto
 
 load_settings() {
 	config_load airoha_npu_audit
@@ -38,6 +39,7 @@ load_settings() {
 	config_get_bool sqm_rtt_probe sqm_global rtt_probe 0
 	config_get sqm_rtt_thresh sqm_global rtt_thresh_ms 15
 	config_get_bool sqm_dscp sqm_global dscp_mark 0
+	config_get_bool sqm_ifc_auto sqm_global ifc_auto 0
 	config_get sqm_wan_if sqm_global wan_if ''
 }
 
@@ -94,7 +96,10 @@ detect_wan_hw() {
 }
 
 reset_sqm() {
-	"$CLI" sqm-apply --enabled 0 >/dev/null 2>&1 || true
+	if [ -w "$SQM_IFC_AUTO" ]; then
+		echo 0 > "$SQM_IFC_AUTO" 2>/dev/null || true
+	fi
+	"$CLI" sqm-apply --enabled 0 --ifc-auto 0 >/dev/null 2>&1 || true
 	"$CLI" sqm-clients-load /dev/null >/dev/null 2>&1 || true
 	# Wait for Core 4 to finish sqm_disable_all_meters() before kernel reset
 	# grabs meter_lock for the long 64..126 sweep (avoids 500us lock timeouts).
@@ -157,6 +162,10 @@ apply_sqm() {
 	fi
 	generate_sqm_clients || return 1
 	"$CLI" sqm-clients-load "$SQM_CLIENTS" || return 1
+	if [ "$sqm_ifc_auto" = 1 ] && [ "$sqm_demote" = 1 ]; then
+		logger -t airoha-npu-audit "ifc_auto=1 conflicts with auto_demote=1; forcing ifc_auto=0"
+		sqm_ifc_auto=0
+	fi
 	"$CLI" sqm-apply \
 		--enabled 1 \
 		--ul-kbps "$sqm_ul" \
@@ -177,7 +186,31 @@ apply_sqm() {
 		--auto-demote-sec "$sqm_demote_sec" \
 		--rtt-probe "$sqm_rtt_probe" \
 		--rtt-thresh-ms "$sqm_rtt_thresh" \
-		--dscp-mark "$sqm_dscp" || return 1
+		--dscp-mark "$sqm_dscp" \
+		--ifc-auto "$sqm_ifc_auto" || return 1
+	if [ -w "$SQM_IFC_AUTO" ]; then
+		if [ "$sqm_ifc_auto" = 1 ]; then
+			local ifc_try=0 ifc_ok=0
+			while [ "$ifc_try" -lt 6 ]; do
+				if echo 1 > "$SQM_IFC_AUTO" 2>/dev/null; then
+					ifc_ok=1
+					break
+				fi
+				ifc_try=$((ifc_try + 1))
+				if command -v usleep >/dev/null 2>&1; then
+					usleep 250000
+				else
+					sleep 1
+				fi
+			done
+			if [ "$ifc_ok" != 1 ]; then
+				logger -t airoha-npu-audit "SQM IFC auto observer (rows 80/81) unavailable or isolated; leaving disabled"
+				echo 0 > "$SQM_IFC_AUTO" 2>/dev/null || true
+			fi
+		else
+			echo 0 > "$SQM_IFC_AUTO" 2>/dev/null || true
+		fi
+	fi
 }
 
 append_rule() {

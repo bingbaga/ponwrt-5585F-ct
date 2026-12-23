@@ -1151,6 +1151,86 @@ static int parse_packet(const volatile uint8_t *pkt, uint32_t len,
 
 /* ---------- Pure-text SQM Helpers (unit-testable on host) ---------- */
 
+/* ---------- Phase 2: Count-only SQM IFC Observer (TCAM 80..81, MIB 30..31) ---------- */
+static uint32_t ifc_compute_kbps(uint64_t prev_bytes, uint64_t cur_bytes,
+				 uint32_t prev_ms, uint32_t cur_ms,
+				 uint64_t prev_pkts, uint64_t cur_pkts,
+				 uint32_t overhead_bytes)
+{
+	uint32_t dt_ms = cur_ms - prev_ms;
+	if (dt_ms < 100U || dt_ms > 5000U)
+		return 0U;
+	if (cur_bytes < prev_bytes || cur_pkts < prev_pkts)
+		return 0U;
+	uint64_t dbytes = cur_bytes - prev_bytes;
+	uint64_t dpkts = cur_pkts - prev_pkts;
+	uint64_t oh = dpkts * (uint64_t)overhead_bytes;
+	if (dbytes <= oh)
+		return 0U;
+	uint64_t payload = dbytes - oh;
+	/* Avoid libgcc __udivdi3 in freestanding RV32IMC build. */
+	uint32_t hi = (uint32_t)(payload >> 32);
+	uint32_t lo = (uint32_t)payload;
+	if (hi >= dt_ms)
+		return 0xffffffffULL;
+	uint32_t rem = hi;
+	uint32_t q = 0U;
+	for (int i = 31; i >= 0; i--) {
+		rem = (rem << 1) | ((lo >> i) & 1U);
+		if (rem >= dt_ms) {
+			rem -= dt_ms;
+			q |= (1U << i);
+		}
+	}
+	if (q > 0x1fffffffU)
+		return 0xffffffffU;
+	return q * 8U + (rem * 8U) / dt_ms;
+}
+
+#ifndef NPU_AUDIT_HOST_TEST
+static void ifc_step_group(volatile struct npu_ifc_observer *box,
+			   uint32_t *last_seq, uint32_t *last_epoch,
+			   uint32_t *prev_ms, uint64_t *prev_bytes,
+			   uint64_t *prev_pkts, uint32_t active_gen,
+			   int pressure)
+{
+	uint32_t s1 = box->seq;
+	if (!s1 || (s1 & 1U) || s1 == *last_seq)
+		return;
+	mem_fence();
+	uint32_t magic = box->magic;
+	uint32_t epoch = box->epoch;
+	uint32_t ms = box->ms;
+	uint64_t bytes = ((uint64_t)box->bytes_hi << 32) | box->bytes_lo;
+	uint64_t pkts = ((uint64_t)box->packets_hi << 32) | box->packets_lo;
+	uint32_t pgen = box->policy_gen;
+	mem_fence();
+	if (box->seq != s1)
+		return;
+	*last_seq = s1;
+	if (magic != NPU_IFC_V3 || !epoch || (active_gen && pgen != active_gen)) {
+		box->kbps = 0U;
+		box->decision = 0U;
+		box->ack = s1;
+		*last_epoch = 0U;
+		return;
+	}
+	uint32_t kbps = 0U;
+	if (epoch == *last_epoch)
+		kbps = ifc_compute_kbps(*prev_bytes, bytes, *prev_ms, ms,
+					*prev_pkts, pkts, 66U);
+	*last_epoch = epoch;
+	*prev_ms = ms;
+	*prev_bytes = bytes;
+	*prev_pkts = pkts;
+	box->kbps = kbps;
+	/* Only demote on high pressure and sustained >= NPU_SQM_ELEPHANT_KBPS. */
+	box->decision = (pressure && kbps >= NPU_SQM_ELEPHANT_KBPS) ? 1U : 0U;
+	mem_fence();
+	box->ack = s1;
+}
+#endif
+
 static uint32_t sqm_meter_rate_encode(uint32_t rate_kbps, uint32_t fast_tick_us)
 {
 	if (!rate_kbps || !fast_tick_us)
@@ -2818,6 +2898,23 @@ static uint32_t run_core4(uint32_t arg, volatile struct airoha_npu_aux_slot *slo
 		   (NPU_SQM_FLOW_POL_CAP * sizeof(struct npu_sqm_flow_pol)) / 4U);
 	zero_mem32((volatile uint32_t *)sqm_foe_mark, NPU_AUDIT_FOE_MAX / 4U);
 	*pol_ready = NPU_SQM_POL_READY;
+	volatile struct npu_ifc_observer *ifc_boxes[NPU_IFC_GROUPS];
+	volatile struct npu_ifc_map *ifc_map =
+		(volatile struct npu_ifc_map *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_IFC_MAP);
+	uint32_t ifc_last_seq[NPU_IFC_GROUPS] = { 0U, 0U };
+	uint32_t ifc_last_epoch[NPU_IFC_GROUPS] = { 0U, 0U };
+	uint32_t ifc_prev_ms[NPU_IFC_GROUPS] = { 0U, 0U };
+	uint64_t ifc_prev_bytes[NPU_IFC_GROUPS] = { 0ULL, 0ULL };
+	uint64_t ifc_prev_pkts[NPU_IFC_GROUPS] = { 0ULL, 0ULL };
+	uint32_t ifc_map_seq = 0U;
+	zero_mem32((volatile uint32_t *)ifc_map, sizeof(*ifc_map) / 4U);
+	for (uint32_t g = 0; g < NPU_IFC_GROUPS; g++) {
+		ifc_boxes[g] = (volatile struct npu_ifc_observer *)(NPU_AUDIT_SHM_UNCACHED +
+							NPU_AUDIT_OFF_IFC + g * NPU_IFC_STRIDE);
+		zero_mem32((volatile uint32_t *)ifc_boxes[g], sizeof(*ifc_boxes[g]) / 4U);
+		mem_fence();
+		ifc_boxes[g]->ready = NPU_IFC_V3;
+	}
 	sqm_cfg_shm->meter_lock.npu_want = 0U;
 	mem_fence();
 	sqm_cfg_shm->meter_lock.npu_active = 1U;
@@ -3203,6 +3300,28 @@ static uint32_t run_core4(uint32_t arg, volatile struct airoha_npu_aux_slot *slo
 				}
 				sqm_game_flows = 0U;
 				sqm_was_active = 1U;
+				if (sqm_cfg.ifc_auto && !sqm_cfg.auto_demote_en) {
+					int pressure = (mode == NPU_SQM_MODE_CONGESTION ||
+							mode == NPU_SQM_MODE_GAME ||
+							mode == NPU_SQM_MODE_RTT);
+					for (uint32_t g = 0; g < NPU_IFC_GROUPS; g++)
+						ifc_step_group(ifc_boxes[g], &ifc_last_seq[g],
+							       &ifc_last_epoch[g], &ifc_prev_ms[g],
+							       &ifc_prev_bytes[g], &ifc_prev_pkts[g],
+							       sqm_last_gen, pressure);
+					ifc_map_seq += 2U;
+					if (!ifc_map_seq) ifc_map_seq = 2U;
+					ifc_map->seq = ifc_map_seq - 1U;
+					mem_fence();
+					ifc_map->magic = NPU_IFC_MAP_MAGIC;
+					ifc_map->gen = sqm_last_gen;
+					ifc_map->pressure = pressure ? 1U : 0U;
+					mem_fence();
+					ifc_map->seq = ifc_map_seq;
+				} else {
+					ifc_map->magic = 0U;
+					ifc_map->pressure = 0U;
+				}
 			} else if (sqm_was_active) {
 				sqm_disable_client_meters(cl_active_mask, &sqm_cfg_shm->meter_lock, sqm_stats);
 				cl_active_mask = 0U;

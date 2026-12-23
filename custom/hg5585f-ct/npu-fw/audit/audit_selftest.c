@@ -973,6 +973,15 @@ int main(int argc, char **argv)
 		puts("PASS 15: ABI v4 flow records aggregate per host, port, protocol and category");
 	}
 
+	{
+		/* Phase 2: IFC count-only rate calculation (overhead-subtracted, wrap/stall safe) */
+		uint32_t k = ifc_compute_kbps(0ULL, 1250000ULL + 6600ULL, 1000U, 2000U, 0ULL, 100ULL, 66U);
+		assert(k == 10000U); /* 1.25 MB/s payload = 10 Mbps */
+		assert(ifc_compute_kbps(0ULL, 6600ULL, 1000U, 2000U, 0ULL, 100ULL, 66U) == 0U);
+		assert(ifc_compute_kbps(1000ULL, 500ULL, 1000U, 2000U, 0ULL, 10ULL, 66U) == 0U);
+		assert(ifc_compute_kbps(0ULL, 1250000ULL, 1000U, 1050U, 0ULL, 10ULL, 66U) == 0U);
+		puts("PASS 18: Phase 2 IFC observer rate calculation and bounds");
+	}
 	if (argc > 1) test_real_oaf(argv[1]);
 	puts("ALL NPU AUDIT SELFTESTS PASSED!");
 	return 0;

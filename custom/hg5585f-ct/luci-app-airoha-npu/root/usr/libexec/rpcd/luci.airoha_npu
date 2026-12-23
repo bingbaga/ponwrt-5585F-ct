@@ -2444,7 +2444,7 @@ lookup_policy_route() (
 )
 
 sqm_config_json() {
-	local enabled ul dl bi bg ti tg bucket hold demote dsec wred wed8 pmode rtt rthresh dscp wan
+	local enabled ul dl bi bg ti tg bucket hold demote dsec wred wed8 pmode rtt rthresh dscp ifc_auto wan
 	enabled=$(uci -q get airoha_npu_audit.sqm_global.enabled 2>/dev/null); audit_num "$enabled" 0 1 || enabled=0
 	ul=$(uci -q get airoha_npu_audit.sqm_global.ul_kbps 2>/dev/null); audit_num "$ul" 0 10000000 || ul=100000
 	dl=$(uci -q get airoha_npu_audit.sqm_global.dl_kbps 2>/dev/null); audit_num "$dl" 0 10000000 || dl=500000
@@ -2458,13 +2458,14 @@ sqm_config_json() {
 	dsec=$(uci -q get airoha_npu_audit.sqm_global.auto_demote_sec 2>/dev/null); audit_num "$dsec" 1 600 || dsec=3
 	wred=$(uci -q get airoha_npu_audit.sqm_global.wred 2>/dev/null); audit_num "$wred" 0 1 || wred=1
 	wed8=$(uci -q get airoha_npu_audit.sqm_global.wed_ch8_kbps 2>/dev/null); audit_num "$wed8" 0 10000000 || wed8=0
-	pmode=$(uci -q get airoha_npu_audit.sqm_global.policy_qos_mode 2>/dev/null); audit_num "$pmode" 0 1 || pmode=1
+	pmode=$(uci -q get airoha_npu_audit.sqm_global.policy_qos_mode 2>/dev/null); audit_num "$pmode" 0 1 || pmode=0
 	rtt=$(uci -q get airoha_npu_audit.sqm_global.rtt_probe 2>/dev/null); audit_num "$rtt" 0 1 || rtt=0
 	rthresh=$(uci -q get airoha_npu_audit.sqm_global.rtt_thresh_ms 2>/dev/null); audit_num "$rthresh" 1 1000 || rthresh=15
 	dscp=$(uci -q get airoha_npu_audit.sqm_global.dscp_mark 2>/dev/null); audit_num "$dscp" 0 1 || dscp=0
+	ifc_auto=$(uci -q get airoha_npu_audit.sqm_global.ifc_auto 2>/dev/null); audit_num "$ifc_auto" 0 1 || ifc_auto=0
 	wan=$(uci -q get airoha_npu_audit.sqm_global.wan_if 2>/dev/null || true)
-	printf '{"enabled":%s,"ul_kbps":%s,"dl_kbps":%s,"bulk_pct_idle":%s,"bulk_pct_game":%s,"bt_pct_idle":%s,"bt_pct_game":%s,"bucket_kib":%s,"game_hold_ms":%s,"auto_demote":%s,"auto_demote_sec":%s,"wred":%s,"wed_ch8_kbps":%s,"policy_qos_mode":%s,"rtt_probe":%s,"rtt_thresh_ms":%s,"dscp_mark":%s,"wan_if":"%s"}' \
-		"$enabled" "$ul" "$dl" "$bi" "$bg" "$ti" "$tg" "$bucket" "$hold" "$demote" "$dsec" "$wred" "$wed8" "$pmode" "$rtt" "$rthresh" "$dscp" "$(printf '%s' "$wan" | tr -cd 'a-zA-Z0-9._-')"
+	printf '{"enabled":%s,"ul_kbps":%s,"dl_kbps":%s,"bulk_pct_idle":%s,"bulk_pct_game":%s,"bt_pct_idle":%s,"bt_pct_game":%s,"bucket_kib":%s,"game_hold_ms":%s,"auto_demote":%s,"auto_demote_sec":%s,"wred":%s,"wed_ch8_kbps":%s,"policy_qos_mode":%s,"rtt_probe":%s,"rtt_thresh_ms":%s,"dscp_mark":%s,"ifc_auto":%s,"wan_if":"%s"}' \
+		"$enabled" "$ul" "$dl" "$bi" "$bg" "$ti" "$tg" "$bucket" "$hold" "$demote" "$dsec" "$wred" "$wed8" "$pmode" "$rtt" "$rthresh" "$dscp" "$ifc_auto" "$(printf '%s' "$wan" | tr -cd 'a-zA-Z0-9._-')"
 }
 
 get_sqm_status() {
@@ -2600,11 +2601,11 @@ set_sqm_clients() {
 
 set_sqm_config() {
 	local input="$1" cfg key kind value wan_if=""
-	local enabled ul dl bi bg ti tg bucket hold demote dsec wred wed8 pmode rtt rthresh dscp
+	local enabled ul dl bi bg ti tg bucket hold demote dsec wred wed8 pmode rtt rthresh dscp ifc_auto
 	. /usr/share/libubox/jshn.sh
 	json_init; json_load "$input" 2>/dev/null || { echo '{"ok":false,"error":"invalid JSON"}'; return; }
 	cfg=$(sqm_config_json)
-	for key in enabled ul_kbps dl_kbps bulk_pct_idle bulk_pct_game bt_pct_idle bt_pct_game bucket_kib game_hold_ms auto_demote auto_demote_sec wred wed_ch8_kbps policy_qos_mode rtt_probe rtt_thresh_ms dscp_mark; do
+	for key in enabled ul_kbps dl_kbps bulk_pct_idle bulk_pct_game bt_pct_idle bt_pct_game bucket_kib game_hold_ms auto_demote auto_demote_sec wred wed_ch8_kbps policy_qos_mode rtt_probe rtt_thresh_ms dscp_mark ifc_auto; do
 		json_get_type kind "$key"
 		if [ -n "$kind" ]; then
 			[ "$kind" = int ] || { echo '{"ok":false,"error":"settings must be integers"}'; return; }
@@ -2621,6 +2622,7 @@ set_sqm_config() {
 			wred) wred=$value ;; wed_ch8_kbps) wed8=$value ;;
 			policy_qos_mode) pmode=$value ;; rtt_probe) rtt=$value ;;
 			rtt_thresh_ms) rthresh=$value ;; dscp_mark) dscp=$value ;;
+			ifc_auto) ifc_auto=$value ;;
 		esac
 	done
 	json_get_type kind wan_if
@@ -2648,6 +2650,8 @@ set_sqm_config() {
 	audit_num "$rtt" 0 1 || { echo '{"ok":false,"error":"invalid rtt_probe"}'; return; }
 	audit_num "$rthresh" 1 1000 || { echo '{"ok":false,"error":"invalid rtt_thresh_ms"}'; return; }
 	audit_num "$dscp" 0 1 || { echo '{"ok":false,"error":"invalid dscp_mark"}'; return; }
+	audit_num "$ifc_auto" 0 1 || { echo '{"ok":false,"error":"invalid ifc_auto"}'; return; }
+	[ "$ifc_auto" = 1 ] && [ "$demote" = 1 ] && { echo '{"ok":false,"error":"ifc_auto cannot be enabled together with auto_demote"}'; return; }
 	[ -x /etc/init.d/airoha-npu-audit ] || { echo '{"ok":false,"error":"auditor service unavailable"}'; return; }
 	[ -f /etc/config/airoha_npu_audit ] || touch /etc/config/airoha_npu_audit 2>/dev/null
 	uci -q get airoha_npu_audit.sqm_global >/dev/null 2>&1 || uci -q set airoha_npu_audit.sqm_global=sqm
@@ -2669,6 +2673,7 @@ set_sqm_config() {
 		uci -q set airoha_npu_audit.sqm_global.rtt_probe="$rtt" &&
 		uci -q set airoha_npu_audit.sqm_global.rtt_thresh_ms="$rthresh" &&
 		uci -q set airoha_npu_audit.sqm_global.dscp_mark="$dscp" &&
+		uci -q set airoha_npu_audit.sqm_global.ifc_auto="$ifc_auto" &&
 		uci -q set airoha_npu_audit.sqm_global.wan_if="$wan_if" &&
 		uci -q commit airoha_npu_audit;
 	}; then
@@ -2683,7 +2688,7 @@ set_sqm_config() {
 
 case "$1" in
 	list)
-		echo '{"getStatus":{"skip_ppe_counts":"bool"},"getPpeEntries":{},"getFrameEngine":{},"setGovernor":{"governor":"str"},"setMinFreq":{"freq":"int"},"setMaxFreq":{"freq":"int"},"setOverclock":{"freq_mhz":"int"},"setPpeBindRate":{"rate":"int"},"lookupPolicyRoute":{"ip":"str"},"resetCpuFreq":{},"getAuditSnapshot":{},"getSqmStatus":{},"readOafFile":{"target":"str","offset":"int","length":"int"},"setAuditConfig":{"enabled":"int","dpi_mode":"int","port_scan_thresh":"int","fanout_thresh":"int","flow_flood_thresh":"int","max_sample_pkts":"int"},"setAuditRules":{"rules":"array"},"setSqmConfig":{"enabled":"int","ul_kbps":"int","dl_kbps":"int","bulk_pct_idle":"int","bulk_pct_game":"int","bt_pct_idle":"int","bt_pct_game":"int","bucket_kib":"int","game_hold_ms":"int","auto_demote":"int","auto_demote_sec":"int","wred":"int","wed_ch8_kbps":"int","policy_qos_mode":"int","rtt_probe":"int","rtt_thresh_ms":"int","dscp_mark":"int","wan_if":"str"},"setSqmClients":{"clients":"array"},"uploadOafFile":{"target":"str","mode":"str","hex":"str"},"compileOafDb":{},"clearOafRules":{"target":"str"}}'
+		echo '{"getStatus":{"skip_ppe_counts":"bool"},"getPpeEntries":{},"getFrameEngine":{},"setGovernor":{"governor":"str"},"setMinFreq":{"freq":"int"},"setMaxFreq":{"freq":"int"},"setOverclock":{"freq_mhz":"int"},"setPpeBindRate":{"rate":"int"},"lookupPolicyRoute":{"ip":"str"},"resetCpuFreq":{},"getAuditSnapshot":{},"getSqmStatus":{},"readOafFile":{"target":"str","offset":"int","length":"int"},"setAuditConfig":{"enabled":"int","dpi_mode":"int","port_scan_thresh":"int","fanout_thresh":"int","flow_flood_thresh":"int","max_sample_pkts":"int"},"setAuditRules":{"rules":"array"},"setSqmConfig":{"enabled":"int","ul_kbps":"int","dl_kbps":"int","bulk_pct_idle":"int","bulk_pct_game":"int","bt_pct_idle":"int","bt_pct_game":"int","bucket_kib":"int","game_hold_ms":"int","auto_demote":"int","auto_demote_sec":"int","wred":"int","wed_ch8_kbps":"int","policy_qos_mode":"int","rtt_probe":"int","rtt_thresh_ms":"int","dscp_mark":"int","ifc_auto":"int","wan_if":"str"},"setSqmClients":{"clients":"array"},"uploadOafFile":{"target":"str","mode":"str","hex":"str"},"compileOafDb":{},"clearOafRules":{"target":"str"}}'
 		;;
 	call)
 		case "$2" in

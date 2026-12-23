@@ -254,6 +254,33 @@ class FirmwareAndCliContractTest(unittest.TestCase):
         self.assertIn("READ_ONCE(prebind_seen_cnt[hidx]) >= 2", patch)
         self.assertIn("AIROHA_NPU_AUDIT_PREBIND_OFFSET", patch)
 
+    def test_sqm_ifc_auto_uses_rows_80_81_and_arbitrates_tunnel(self) -> None:
+        patch_path = PATCH_ROOT / "999-16-net-airoha-sqm-ifc-auto.patch"
+        validate_hunks(patch_path)
+        patch = read(patch_path)
+        for marker in (
+            "AIROHA_IFC_USER_TUNNEL",
+            "AIROHA_IFC_USER_SQM_MIB",
+            "AIROHA_SQM_IFC_ROW_UL\t\t\t80U",
+            "AIROHA_SQM_IFC_ROW_DL\t\t\t81U",
+            "AIROHA_SQM_IFC_MIB_BASE\t\t\t30U",
+            "airoha_ifc_lock();",
+            "airoha_ifc_enable_user_locked",
+            "airoha_ifc_disable_user_locked",
+            "fail_row = rows[g];",
+            'debugfs_create_file("ifc_auto"',
+            'debugfs_create_file("ifc_status"',
+        ):
+            self.assertIn(marker, patch)
+        self.assertNotIn("rows[g + 1]", patch)
+        self.assertIn("999-16-net-airoha-sqm-ifc-auto.patch", read(AUDIT_ROOT / "apply-customizations.sh"))
+        self.assertIn("999-36-net-airoha-sqm-ifc-auto.patch", read(AUDIT_ROOT / "apply-customizations.sh"))
+        self.assertIn("option ifc_auto '0'", read(PACKAGE_ROOT / "files/airoha_npu_audit.config"))
+        self.assertIn("option policy_qos_mode '0'", read(PACKAGE_ROOT / "files/airoha_npu_audit.config"))
+        self.assertIn("config_get_bool sqm_ifc_auto sqm_global ifc_auto 0", read(PACKAGE_ROOT / "files/airoha-npu-audit.init"))
+        self.assertIn('pmode=0', read(LUCI_ROOT / "root/usr/libexec/rpcd/luci.airoha_npu"))
+        self.assertIn('ifc_auto=0', read(LUCI_ROOT / "root/usr/libexec/rpcd/luci.airoha_npu"))
+
     def test_cli_never_controls_core6(self) -> None:
         source = read(PACKAGE_ROOT / "src/airoha-npu-audit.c")
         self.assertNotRegex(source, r"run\s+6(?:\\n|'|\"|\s)")

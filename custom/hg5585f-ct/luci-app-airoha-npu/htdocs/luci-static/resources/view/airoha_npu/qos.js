@@ -21,7 +21,7 @@ var callSetSqmConfig = rpc.declare({
 		'auto_demote', 'auto_demote_sec',
 		'wred', 'wed_ch8_kbps',
 		'policy_qos_mode', 'rtt_probe',
-		'rtt_thresh_ms', 'dscp_mark', 'wan_if'
+		'rtt_thresh_ms', 'dscp_mark', 'ifc_auto', 'wan_if'
 	],
 	expect: {}
 });
@@ -115,7 +115,8 @@ return view.extend({
 			'引擎 ' + (pol.policy_engine || '—') +
 			' · marks=' + (pol.policy_marks || 0) +
 			' · sqm_sync=' + (pol.sqm_sram_sync || 0) +
-			' · ifc_redir=' + (pol.ifc_redirect_enabled || 0));
+			' · ifc_redir=' + (pol.ifc_redirect_enabled || 0) +
+			' · ifc_mib=' + (pol.ifc_sqm_mib_active || 0));
 
 		var pre = document.getElementById('sqm-debugfs-raw');
 		if (pre) pre.textContent = (data && data.sqm_qos) ? data.sqm_qos : '（/sys/kernel/debug/ppe/sqm_qos 不可读）';
@@ -192,8 +193,13 @@ return view.extend({
 					rtt_probe: fields.rtt_probe.checked ? 1 : 0,
 					rtt_thresh_ms: parseInt(fields.rtt_thresh_ms.value, 10) || 15,
 					dscp_mark: fields.dscp_mark.checked ? 1 : 0,
+					ifc_auto: fields.ifc_auto.checked ? 1 : 0,
 					wan_if: (fields.wan_if.value || '').trim()
 				};
+				if (payload.ifc_auto && payload.auto_demote) {
+					ui.addNotification(null, E('p', '保存失败：FE IFC 自动观察与“启用自动降级”互斥，请只开启其中一项。'), 'error');
+					return;
+				}
 				return callSetSqmConfig(
 					payload.enabled, payload.ul_kbps, payload.dl_kbps,
 					payload.bulk_pct_idle, payload.bulk_pct_game,
@@ -202,7 +208,8 @@ return view.extend({
 					payload.auto_demote, payload.auto_demote_sec,
 					payload.wred, payload.wed_ch8_kbps,
 					payload.policy_qos_mode, payload.rtt_probe,
-					payload.rtt_thresh_ms, payload.dscp_mark, payload.wan_if
+					payload.rtt_thresh_ms, payload.dscp_mark,
+					payload.ifc_auto, payload.wan_if
 				).then(function(res) {
 					if (!res || !res.ok) {
 						ui.addNotification(null, E('p', '保存失败：' + ((res && res.error) || '未知错误')), 'error');
@@ -246,8 +253,8 @@ return view.extend({
 					formRow('上行带宽 (kbps)', mkNum('ul_kbps', cfg.ul_kbps, 0, 10000000, 1000), '例如 100000 表示 100 Mbps'),
 					formRow('下行带宽 (kbps)', mkNum('dl_kbps', cfg.dl_kbps, 0, 10000000, 1000), '例如 500000 表示 500 Mbps'),
 					formRow('策略路由兼容模式', mkSelect('policy_qos_mode', cfg.policy_qos_mode, [
-						[1, '仅调队列 / 限速，绝不改通道与出口（推荐）'],
-						[0, '完全旁路策略路由 / 非 WAN 表项']
+						[0, '完全旁路策略路由 / 非 WAN 表项（默认）'],
+						[1, '仅调队列 / 限速，绝不改通道与出口']
 					]), '控制命中 PPE 策略路由送往旁路由的流量如何参与 SQM'),
 					formRow('WAN 接口', wanInput, '可填物理口或逻辑口，留空则按默认路由自动探测'),
 					formRow('启用硬件 WRED', mkBool('wred', cfg.wred), '关闭 SQM 时自动恢复 QDMA 原有 WRED 寄存器值'),
@@ -268,7 +275,8 @@ return view.extend({
 					formRow('自动降级时长 (s)', mkNum('auto_demote_sec', cfg.auto_demote_sec, 1, 600)),
 					formRow('启用 RTT 探针标志', mkBool('rtt_probe', cfg.rtt_probe)),
 					formRow('RTT 抖动阈值 (ms)', mkNum('rtt_thresh_ms', cfg.rtt_thresh_ms, 1, 1000)),
-					formRow('启用 DSCP 标记标志', mkBool('dscp_mark', cfg.dscp_mark))
+					formRow('启用 DSCP 标记标志', mkBool('dscp_mark', cfg.dscp_mark)),
+					formRow('启用 FE IFC 自动观察（TCAM 80/81，只计数）', mkBool('ifc_auto', cfg.ifc_auto), '实验性选项，默认关闭；使用独立 TCAM 80/81 与 MIB 30/31，不干扰 Core 6 隧道（50~79）或策略路由。与“启用自动降级”互斥；若硬件拒绝或读回异常将自动回滚隔离。')
 				])
 			]),
 

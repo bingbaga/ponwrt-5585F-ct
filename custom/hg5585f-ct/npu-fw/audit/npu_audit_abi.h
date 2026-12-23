@@ -2,6 +2,7 @@
 #define NPU_AUDIT_ABI_H
 
 #ifdef NPU_AUX_H
+typedef unsigned long long uint64_t;
 typedef unsigned char uint8_t;
 typedef unsigned short uint16_t;
 #else
@@ -58,6 +59,33 @@ typedef unsigned short uint16_t;
 #define NPU_AUDIT_OFF_HTTP_TARGETS	0xD0000U
 #define NPU_AUDIT_OFF_SQM_FLOW_POL	0xE1000U /* matches kernel 0x601000 */
 #define NPU_AUDIT_OFF_SQM_FOE_MARK	0xF5000U
+/* Count-only SQM IFC observer (TCAM rows 80..81, MIB groups 30..31).
+ * Zero overlap with tunnel_ctrl TCAM 50..79, POL_READY 0xFD100, SQM_CLIENTS 0xFD200. */
+#define NPU_AUDIT_OFF_IFC		0xFD000U /* matches kernel 0x61d000 */
+#define NPU_IFC_GROUPS			2U
+#define NPU_IFC_STRIDE			128U
+#define NPU_IFC_V3			0x49464333U
+#define NPU_IFC_ROW_UL			80U
+#define NPU_IFC_ROW_DL			81U
+#define NPU_IFC_MIB_BASE		30U
+#define NPU_AUDIT_OFF_IFC_MAP		0xFE000U /* matches kernel 0x61e000 */
+#define NPU_IFC_MAP_MAGIC		0x49464d31U
+#define NPU_SQM_ELEPHANT_KBPS		10000U
+
+struct npu_ifc_observer {
+	uint32_t seq, magic, epoch, ms;
+	uint32_t bytes_lo, bytes_hi, packets_lo, packets_hi;
+	uint32_t direction, slot, sip, dip, ports;
+	uint32_t gen_lo, gen_hi, policy_gen;
+	uint32_t ready, ack, kbps, decision;
+	uint32_t reserved[4];
+};
+
+struct npu_ifc_map {
+	uint32_t magic, seq, gen, pressure;
+	uint32_t slots[2][512];
+};
+
 #define NPU_AUDIT_OFF_POL_READY		0xFD100U /* matches kernel 0x61d100 */
 #define NPU_AUDIT_OFF_SQM_CLIENTS	0xFD200U /* 27 client IPv4 rules (448 B) */
 #define NPU_SQM_POL_READY		0x504f4c31U /* "POL1" */
@@ -493,7 +521,8 @@ struct npu_sqm_cfg {
 	uint32_t lan_qdma0_chan;    /* 0=absent, 1..32=shaped channel plus one */
 	uint32_t wed_ch8_kbps;
 	uint32_t policy_qos_mode;   /* NPU_SQM_POLICY_BYPASS or NPU_SQM_POLICY_SHAPE_NO_CHAN */
-	uint32_t reserved[2];
+	uint32_t ifc_auto;
+	uint32_t reserved[1];
 };
 
 struct npu_sqm_client_rule {
@@ -723,7 +752,13 @@ _Static_assert(NPU_AUDIT_OFF_SQM_STATS + sizeof(struct npu_sqm_stats) <= NPU_AUD
 _Static_assert(NPU_AUDIT_OFF_PREBIND_RING + sizeof(struct npu_audit_prebind_hdr) + NPU_AUDIT_PREBIND_CAP * sizeof(struct npu_audit_prebind_slot) <= NPU_AUDIT_OFF_HTTP_TARGETS, "prebind ring overlap");
 _Static_assert(NPU_AUDIT_OFF_HTTP_TARGETS + NPU_AUDIT_L7_CAP * sizeof(struct npu_audit_http_target) <= NPU_AUDIT_OFF_SQM_FLOW_POL, "http targets overlap");
 _Static_assert(NPU_AUDIT_OFF_SQM_FLOW_POL + NPU_SQM_FLOW_POL_CAP * sizeof(struct npu_sqm_flow_pol) <= NPU_AUDIT_OFF_SQM_FOE_MARK, "sqm flow pol overlap");
-_Static_assert(NPU_AUDIT_OFF_SQM_FOE_MARK + NPU_AUDIT_FOE_MAX <= NPU_AUDIT_OFF_POL_READY, "sqm foe mark overlap");
+_Static_assert(sizeof(struct npu_ifc_observer) == 96, "ifc observer size");
+_Static_assert(sizeof(struct npu_ifc_observer) <= NPU_IFC_STRIDE, "ifc stride");
+_Static_assert(sizeof(struct npu_ifc_map) == 4112, "ifc map size");
+_Static_assert(NPU_AUDIT_OFF_SQM_FOE_MARK + NPU_AUDIT_FOE_MAX <= NPU_AUDIT_OFF_IFC, "sqm foe mark overlap");
+_Static_assert(NPU_AUDIT_OFF_IFC + NPU_IFC_GROUPS * NPU_IFC_STRIDE <= NPU_AUDIT_OFF_POL_READY, "ifc overlap with pol ready");
+_Static_assert(NPU_AUDIT_OFF_SQM_CLIENTS + sizeof(struct npu_sqm_client_table) <= NPU_AUDIT_OFF_IFC_MAP, "sqm clients overlap with ifc map");
+_Static_assert(NPU_AUDIT_OFF_IFC_MAP + sizeof(struct npu_ifc_map) <= 0x100000U, "ifc map outside shm");
 _Static_assert(NPU_AUDIT_OFF_POL_READY + 4U <= NPU_AUDIT_OFF_SQM_CLIENTS, "pol ready overlap");
 _Static_assert(NPU_AUDIT_OFF_SQM_CLIENTS + sizeof(struct npu_sqm_client_table) <= 0x100000U, "sqm clients outside shm");
 #endif

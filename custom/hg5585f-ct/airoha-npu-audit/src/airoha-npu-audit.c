@@ -789,7 +789,7 @@ static void print_json(const struct snapshot *snapshot, bool full, uint32_t limi
 	printf(",\"prebind\":{\"capacity\":%u,\"fed\":%u,\"consumed\":%u,\"dropped\":%u,\"pending\":%u}",
 	       snapshot->prebind.capacity, snapshot->prebind.fed_pkts, snapshot->prebind.consumed_pkts,
 	       snapshot->prebind.dropped, (uint32_t)(snapshot->prebind.write_idx - snapshot->prebind.read_idx));
-	printf(",\"sqm\":{\"enabled\":%u,\"active\":%u,\"gen\":%u,\"policy_qos_mode\":%u,"
+	printf(",\"sqm\":{\"enabled\":%u,\"active\":%u,\"gen\":%u,\"policy_qos_mode\":%u,\"ifc_auto\":%u,"
 	       "\"mode\":%u,\"reason\":%u,\"game_active\":%u,\"game_flows\":%u,"
 	       "\"ul_kbps\":%u,\"dl_kbps\":%u,\"dl_bulk_kbps\":%u,\"dl_bt_kbps\":%u,"
 	       "\"ul_bulk_kbps\":%u,\"ul_bt_kbps\":%u,\"wed_ch8_kbps\":%u,"
@@ -798,7 +798,7 @@ static void print_json(const struct snapshot *snapshot, bool full, uint32_t limi
 	       "\"meter_prog_ok\":%u,\"meter_prog_fail\":%u,\"client_flows_limited\":%u,"
 	       "\"client_limits_gen\":%u,\"client_limits_active_mask\":%u}",
 	       snapshot->sqm_cfg.enabled, snapshot->sqm_stats.active, snapshot->sqm_cfg.gen,
-	       snapshot->sqm_cfg.policy_qos_mode, snapshot->sqm_stats.mode_state,
+	       snapshot->sqm_cfg.policy_qos_mode, snapshot->sqm_cfg.ifc_auto, snapshot->sqm_stats.mode_state,
 	       snapshot->sqm_stats.last_adjust_reason, snapshot->sqm_stats.game_active,
 	       snapshot->sqm_stats.game_flows, snapshot->sqm_cfg.ul_kbps, snapshot->sqm_cfg.dl_kbps,
 	       snapshot->sqm_stats.qdma0_bulk_kbps, snapshot->sqm_stats.qdma0_bt_kbps,
@@ -979,6 +979,10 @@ static int show_status(bool json, bool full, uint32_t limit)
 
 static int apply_sqm(const struct npu_sqm_cfg *in)
 {
+	if (in->ifc_auto && in->auto_demote_en) {
+		errno = EINVAL;
+		return -1;
+	}
 	int fd = open(AUX "shm", O_RDWR | O_CLOEXEC);
 	if (fd < 0)
 		return -1;
@@ -1108,7 +1112,7 @@ static void usage(const char *program)
 {
 	fprintf(stderr, "Usage: %s start [--firmware PATH] [--dpi-mode 0|1|2] [--port-scan 1..255] [--fanout 1..255] [--flow-flood N] [--max-sample-pkts 1..63] [--rules FILE] [--oaf-db PATH] [--oaf-cfg PATH]\n"
 	        "       %s stop | rules-load FILE | sqm-clients-load FILE | status [--json] | snapshot [--json] [--limit 0..512]\n"
-	        "       %s sqm-apply [--enabled 0|1] [--ul-kbps N] [--dl-kbps N] [--bulk-pct-idle N] [--bulk-pct-game N] [--bt-pct-idle N] [--bt-pct-game N] [--bucket-kib N] [--game-hold-ms N] [--wan-pse-port N] [--wan-gdm-idx N] [--wan-chan-override N] [--wan-chan-orig N] [--wan-bank N] [--wan-chan N] [--wed-ch8-kbps N] [--policy-qos-mode 0|1] [--auto-demote 0|1] [--auto-demote-sec N] [--rtt-probe 0|1] [--rtt-thresh-ms N] [--dscp-mark 0|1]\n"
+	        "       %s sqm-apply [--enabled 0|1] [--ul-kbps N] [--dl-kbps N] [--bulk-pct-idle N] [--bulk-pct-game N] [--bt-pct-idle N] [--bt-pct-game N] [--bucket-kib N] [--game-hold-ms N] [--wan-pse-port N] [--wan-gdm-idx N] [--wan-chan-override N] [--wan-chan-orig N] [--wan-bank N] [--wan-chan N] [--wed-ch8-kbps N] [--policy-qos-mode 0|1] [--auto-demote 0|1] [--auto-demote-sec N] [--rtt-probe 0|1] [--rtt-thresh-ms N] [--dscp-mark 0|1] [--ifc-auto 0|1]\n"
 	        "       %s compile-db CFG DB | oaf-load [--db PATH] [--cfg PATH] | oaf-clear\n", program, program, program, program);
 }
 
@@ -1133,6 +1137,7 @@ int main(int argc, char **argv)
 		{ "policy-qos-mode", required_argument, NULL, 1017 }, { "auto-demote", required_argument, NULL, 1018 },
 		{ "auto-demote-sec", required_argument, NULL, 1019 }, { "rtt-probe", required_argument, NULL, 1020 },
 		{ "rtt-thresh-ms", required_argument, NULL, 1021 }, { "dscp-mark", required_argument, NULL, 1022 },
+		{ "ifc-auto", required_argument, NULL, 1023 },
 		{ NULL, 0, NULL, 0 }
 	};
 	if (argc < 2) {
@@ -1201,6 +1206,7 @@ int main(int argc, char **argv)
 			case 1020: if (number(optarg, 0, 1, &v)) goto invalid; if (v) sqm_cfg.flags |= NPU_SQM_FLAG_RTT_PROBE; else sqm_cfg.flags &= ~NPU_SQM_FLAG_RTT_PROBE; break;
 			case 1021: if (number(optarg, 1, 1000, &sqm_cfg.rtt_thresh_ms)) goto invalid; break;
 			case 1022: if (number(optarg, 0, 1, &v)) goto invalid; if (v) sqm_cfg.flags |= NPU_SQM_FLAG_DSCP_MARK; else sqm_cfg.flags &= ~NPU_SQM_FLAG_DSCP_MARK; break;
+			case 1023: if (number(optarg, 0, 1, &sqm_cfg.ifc_auto)) goto invalid; break;
 			default: goto invalid;
 			}
 		} else if (start) {

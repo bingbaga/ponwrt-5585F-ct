@@ -67,7 +67,11 @@ def main():
         sqm_body = struct.unpack_from('<7I', sqm_shm, 0xc6010)
         assert sqm_body[0] == 2 and sqm_body[1] == 1 and sqm_body[2] == 80000 and sqm_body[3] == 400000
         sqm_json = json.loads(run('status', '--json'))['sqm']
-        assert sqm_json['enabled'] == 1 and sqm_json['policy_qos_mode'] == 1 and sqm_json['wed_ch8_kbps'] == 60000
+        assert sqm_json['enabled'] == 1 and sqm_json['policy_qos_mode'] == 1 and sqm_json['wed_ch8_kbps'] == 60000 and sqm_json['ifc_auto'] == 0
+        # ifc_auto and auto_demote are mutually exclusive
+        run('sqm-apply', '--enabled', '1', '--ifc-auto', '1', '--auto-demote', '1', success=False)
+        run('sqm-apply', '--enabled', '1', '--ul-kbps', '80000', '--dl-kbps', '400000', '--ifc-auto', '1')
+        assert json.loads(run('status', '--json'))['sqm']['ifc_auto'] == 1
         assert data['events'][0]['seq'] == 2 and data['events'][1]['seq'] == 1
         assert data['events'][0]['src_ip'] == '2001:db8::1'
         assert data['events'][1]['src_ip'] == '192.168.5.120'
