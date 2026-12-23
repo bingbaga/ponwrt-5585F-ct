@@ -98,6 +98,13 @@ static inline uint32_t npu_uncached(uint32_t phys)
 	return 0x40000000U | (phys & 0x3FFFFFFFU);
 }
 
+static inline int is_valid_buf_base(uint32_t p)
+{
+	return p >= TUN3_RX17_BUF_PHYS &&
+	       p < (TUN3_SPARE_BUF_PHYS + TUN3_RING_NDESC * TUN3_BUF_STRIDE) &&
+	       ((p & (TUN3_BUF_STRIDE - 1U)) == 0U);
+}
+
 static inline void io_fence(void)
 {
 	__asm__ volatile ("fence iorw, iorw" ::: "memory");
@@ -433,18 +440,27 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 	/* Ensure 1024B SG split is disabled */
 	wr32(QDMA0_RX17_SG_CFG, 0U);
 
-	/* Load/init L1-cached zero-copy spare buffer table */
-	if (shm->pool_magic != TUN3_POOL_MAGIC) {
-		for (uint32_t i = 0; i < TUN3_RING_NDESC; i++) {
-			uint32_t p = TUN3_SPARE_BUF_PHYS + i * TUN3_BUF_STRIDE;
-			local_tx_pool[i] = p;
-			shm->tx_pool[i] = p;
+	/* Load/init L1-cached zero-copy spare buffer table; validate every slot
+	 * so stale/corrupt DRAM can never steer QDMA0 RX17 DMA outside the
+	 * reserved tunnel buffer window (0x84848000..0x84947fff). */
+	{
+		int pool_ok = (shm->pool_magic == TUN3_POOL_MAGIC);
+		for (uint32_t i = 0; pool_ok && i < TUN3_RING_NDESC; i++) {
+			uint32_t p = shm->tx_pool[i];
+			if (!is_valid_buf_base(p))
+				pool_ok = 0;
+			else
+				local_tx_pool[i] = p;
 		}
-		shm->pool_magic = TUN3_POOL_MAGIC;
-		io_fence();
-	} else {
-		for (uint32_t i = 0; i < TUN3_RING_NDESC; i++)
-			local_tx_pool[i] = shm->tx_pool[i];
+		if (!pool_ok) {
+			for (uint32_t i = 0; i < TUN3_RING_NDESC; i++) {
+				uint32_t p = TUN3_SPARE_BUF_PHYS + i * TUN3_BUF_STRIDE;
+				local_tx_pool[i] = p;
+				shm->tx_pool[i] = p;
+			}
+			shm->pool_magic = TUN3_POOL_MAGIC;
+			io_fence();
+		}
 	}
 
 	/* Load initial kernel table snapshot */
@@ -509,6 +525,11 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 			uint32_t refill_base = rx_slot_base;
 			uint32_t tx_phys = 0U, tx_len = 0U, tx_msg0 = 0U, tx_msg1 = 0U;
 			int matched = 0;
+
+			if (!is_valid_buf_base(rx_slot_base)) {
+				shm->tx_err++;
+				goto skip_desc;
+			}
 
 			b_rxb += len;
 
@@ -792,7 +813,12 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 						goto do_refill;
 				}
 				uint32_t next_tx = (tx_idx + 1U) & tx_mask;
-				refill_base = local_tx_pool[tx_idx];
+				uint32_t swap_base = local_tx_pool[tx_idx];
+				if (!is_valid_buf_base(swap_base)) {
+					shm->tx_err++;
+					goto do_refill;
+				}
+				refill_base = swap_base;
 				local_tx_pool[tx_idx] = rx_slot_base;
 
 				td->addr = tx_phys;
@@ -819,6 +845,7 @@ do_refill:
 				refill->ctrl = TUN3_BUF_LEN;
 			}
 
+skip_desc:
 			rx_head = rx_tail;
 			rx_tail = (rx_tail + 1U) & rx_mask;
 			burst++;

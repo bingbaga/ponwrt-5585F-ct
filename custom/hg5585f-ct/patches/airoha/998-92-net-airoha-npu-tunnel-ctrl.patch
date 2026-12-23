@@ -185,7 +185,7 @@ new file mode 100644
 index 0000000..c6a0e1e
 --- /dev/null
 +++ b/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
-@@ -0,0 +1,1790 @@
+@@ -0,0 +1,1797 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Automatic Linux kernel control plane for AN7581 NPU Core 6 tunnel offload.
@@ -1220,10 +1220,17 @@ index 0000000..c6a0e1e
 +
 +		/* Start Core 6 if not yet running */
 +		if (!t->core_running) {
-+			int err = airoha_npu_aux_tunnel_run(t->npu,
-+							    AIROHA_NPU_TUNNEL_HART,
-+							    TUN3_PAYLOAD_PHYS,
-+							    TUN3_SHM_NPU);
++			int err;
++
++			/* Force fresh spare-pool initialization so stale DRAM
++			 * in tunnel_shm.tx_pool can never alias RX17 or steer
++			 * QDMA DMA outside [0x84848000, 0x84948000). */
++			writel(0, &t->shm->pool_magic);
++			dma_wmb();
++			err = airoha_npu_aux_tunnel_run(t->npu,
++							AIROHA_NPU_TUNNEL_HART,
++							TUN3_PAYLOAD_PHYS,
++							TUN3_SHM_NPU);
 +			if (err) {
 +				dev_err(t->eth->dev,
 +					"npu_tunnel: failed to start Core %u (%d)\n",
