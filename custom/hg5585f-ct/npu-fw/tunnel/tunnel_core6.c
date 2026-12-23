@@ -193,8 +193,9 @@ static inline int dec_ipv4_ttl(volatile uint8_t *iph)
 		return 0;
 	iph[8] = (uint8_t)(ttl - 1U);
 	csum = get_be16(iph + 10U) + 0x0100U;
-	if (csum >= 0xFFFFU)
-		csum = (csum & 0xFFFFU) + 1U;
+	csum = (csum & 0xFFFFU) + (csum >> 16);
+	if (csum == 0xFFFFU)
+		csum = 0U;
 	put_be16(iph + 10U, (uint16_t)csum);
 	return 1;
 }

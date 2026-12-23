@@ -673,6 +673,30 @@ assert_disabled 'miniupnpd-iptables'
 assert_config 'CONFIG_PACKAGE_kmod-vxlan=y'
 assert_config 'CONFIG_PACKAGE_kmod-gre=y'
 assert_config 'CONFIG_PACKAGE_kmod-ipip=y'
+assert_config 'CONFIG_PACKAGE_kmod-pstore=y'
+assert_config 'CONFIG_PACKAGE_kmod-ramoops=y'
+# Reserve 512 KiB right above npu-ba@95000000 (0x95000000..0x951fffff) for
+# pstore/ramoops so warm reboots preserve panic/oops/console logs.
+HG5585F_CT_DTS=target/linux/airoha/dts/an7581-fiberhome-hg5585f-ct.dts
+if [ -f "$HG5585F_CT_DTS" ] && ! grep -q 'ramoops@95200000' "$HG5585F_CT_DTS"; then
+    cat >> "$HG5585F_CT_DTS" <<'DTS_EOF'
+
+&{/reserved-memory} {
+	ramoops@95200000 {
+		compatible = "ramoops";
+		reg = <0x0 0x95200000 0x0 0x80000>;
+		no-map;
+		record-size = <0x10000>;
+		console-size = <0x40000>;
+		ftrace-size = <0x0>;
+		pmsg-size = <0x0>;
+		ecc-size = <0>;
+	};
+};
+DTS_EOF
+fi
+grep -q 'ramoops@95200000' "$HG5585F_CT_DTS" || die 'ramoops reserved-memory node missing'
+
 assert_config 'CONFIG_PACKAGE_npu-policy=y'
 assert_config 'CONFIG_PACKAGE_airoha-npu-audit=y'
 assert_config 'CONFIG_PACKAGE_kmod-airoha-npu-audit-acct=y'

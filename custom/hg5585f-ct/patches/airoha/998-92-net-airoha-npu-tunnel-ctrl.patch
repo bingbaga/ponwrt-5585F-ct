@@ -185,7 +185,7 @@ new file mode 100644
 index 0000000..c6a0e1e
 --- /dev/null
 +++ b/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
-@@ -0,0 +1,1687 @@
+@@ -0,0 +1,1790 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Automatic Linux kernel control plane for AN7581 NPU Core 6 tunnel offload.
@@ -667,7 +667,11 @@ index 0000000..c6a0e1e
 +	writel(t->cfg_seq, &shm->cfg_seq);
 +	dma_wmb();
 +
-+	writel(TUN3_F_OWN_RX17 | TUN3_F_CDM_FALLBACK | TUN3_F_TX31_IRQ1,
++	/* Do NOT enable TUN3_F_TX31_IRQ1: Linux 6.18.67 maps q_tx[6] onto QDMA1
++	 * IRQ1 (TX_RING_IRQ_BLOCKING_MAP_MASK = BIT(6)), so hijacking IRQ1 and
++	 * draining completions blindly drops q_tx[6] TX-done events and races
++	 * QDMA1_INT_EN0_B0. airoha_qdma_tx_napi_poll() skips !q->ndesc safely. */
++	writel(TUN3_F_OWN_RX17 | TUN3_F_CDM_FALLBACK,
 +	       &shm->ctrl_flags);
 +	writel(tun_cnt, &shm->tunnel_count);
 +	writel(er_cnt, &shm->encap_route_count);
@@ -1179,55 +1183,154 @@ index 0000000..c6a0e1e
 +		dev_put(ndev);
 +	}
 +
-+	/* Commit table snapshot atomically to tunnel_shm */
-+	airoha_npu_tunnel_publish_shm(t, tuns, tun_cnt, er, er_cnt, dh, dh_cnt);
++	/* Commit table snapshot only when configuration actually changed,
++	 * avoiding cfg_seq churn and live TCAM rewrites on idle neigh events. */
++	{
++		static struct {
++			u8 proto;
++			u16 dport;
++			bool match_dport;
++		} last_ifc[AIROHA_NPU_TUNNEL_IFC_MAX], cur_ifc[AIROHA_NPU_TUNNEL_IFC_MAX];
++		static unsigned int last_ifc_cnt;
++		unsigned int cur_ifc_cnt = 0;
++		bool table_changed = !t->core_running ||
++				     tun_cnt != t->shadow_tun_cnt ||
++				     er_cnt != t->shadow_encap_cnt ||
++				     dh_cnt != t->shadow_decap_cnt;
++		bool ifc_changed;
++		u16 vx_ports[TUN3_MAX_TUNNELS];
++		unsigned int n_vx = 0, j;
++		bool need_gre = false, need_ipip = false;
 +
-+	/* Start Core 6 if not yet running */
-+	if (!t->core_running) {
-+		int err = airoha_npu_aux_tunnel_run(t->npu,
-+						    AIROHA_NPU_TUNNEL_HART,
-+						    TUN3_PAYLOAD_PHYS,
-+						    TUN3_SHM_NPU);
-+		if (err) {
-+			dev_err(t->eth->dev,
-+				"npu_tunnel: failed to start Core %u (%d)\n",
-+				AIROHA_NPU_TUNNEL_HART, err);
-+			goto out_unlock;
++		for (i = 0; !table_changed && i < tun_cnt; i++) {
++			if (memcmp(&tuns[i], &t->shadow_tunnels[i],
++				   offsetof(struct tun3_tunnel, rx_pkts)))
++				table_changed = true;
 +		}
-+		bool core_ready = false;
++		if (!table_changed && er_cnt &&
++		    memcmp(er, t->shadow_encap, er_cnt * sizeof(*er)))
++			table_changed = true;
++		if (!table_changed && dh_cnt &&
++		    memcmp(dh, t->shadow_decap, dh_cnt * sizeof(*dh)))
++			table_changed = true;
 +
-+		for (i = 0; i < 50; i++) {
-+			if (readl(&t->shm->magic) == TUN3_SHM_MAGIC &&
-+			    readl(&t->shm->state) == 2U) {
-+				core_ready = true;
-+				break;
++		if (table_changed)
++			airoha_npu_tunnel_publish_shm(t, tuns, tun_cnt, er,
++						      er_cnt, dh, dh_cnt);
++
++		/* Start Core 6 if not yet running */
++		if (!t->core_running) {
++			int err = airoha_npu_aux_tunnel_run(t->npu,
++							    AIROHA_NPU_TUNNEL_HART,
++							    TUN3_PAYLOAD_PHYS,
++							    TUN3_SHM_NPU);
++			if (err) {
++				dev_err(t->eth->dev,
++					"npu_tunnel: failed to start Core %u (%d)\n",
++					AIROHA_NPU_TUNNEL_HART, err);
++				goto out_unlock;
 +			}
-+			usleep_range(1000, 1500);
++			bool core_ready = false;
++
++			for (i = 0; i < 50; i++) {
++				if (readl(&t->shm->magic) == TUN3_SHM_MAGIC &&
++				    readl(&t->shm->state) == 2U) {
++					core_ready = true;
++					break;
++				}
++				usleep_range(1000, 1500);
++			}
++			if (!core_ready) {
++				airoha_npu_aux_tunnel_stop(t->npu, AIROHA_NPU_TUNNEL_HART);
++				dev_err(t->eth->dev,
++					"npu_tunnel: Core %u did not reach running state (state=0x%08x)\n",
++					AIROHA_NPU_TUNNEL_HART, readl(&t->shm->state));
++				goto out_unlock;
++			}
++			t->core_running = true;
++			last_ifc_cnt = 0;
++			dev_info(t->eth->dev,
++				 "npu_tunnel: Core %u auto-started (%u tunnels, %u encap routes, %u decap hosts)\n",
++				 AIROHA_NPU_TUNNEL_HART, tun_cnt, er_cnt, dh_cnt);
 +		}
-+		if (!core_ready) {
-+			airoha_npu_aux_tunnel_stop(t->npu, AIROHA_NPU_TUNNEL_HART);
-+			dev_err(t->eth->dev,
-+				"npu_tunnel: Core %u did not reach running state (state=0x%08x)\n",
-+				AIROHA_NPU_TUNNEL_HART, readl(&t->shm->state));
-+			goto out_unlock;
++
++		/* Build expected FE IFC rule list and skip live TCAM rewrite if unchanged */
++		memset(cur_ifc, 0, sizeof(cur_ifc));
++		for (i = 0; i < tun_cnt; i++) {
++			if (!(tuns[i].flags & TUN3_T_DECAP_EN))
++				continue;
++			if (tuns[i].proto == TUN3_PROTO_VXLAN && tuns[i].vxlan_dport_host) {
++				bool dup = false;
++
++				for (j = 0; j < n_vx; j++) {
++					if (vx_ports[j] == tuns[i].vxlan_dport_host) {
++						dup = true;
++						break;
++					}
++				}
++				if (!dup && n_vx < ARRAY_SIZE(vx_ports))
++					vx_ports[n_vx++] = tuns[i].vxlan_dport_host;
++			} else if (tuns[i].proto == TUN3_PROTO_GRETAP ||
++				   tuns[i].proto == TUN3_PROTO_GRE) {
++				need_gre = true;
++			} else if (tuns[i].proto == TUN3_PROTO_IPIP) {
++				need_ipip = true;
++			}
 +		}
-+		t->core_running = true;
-+		dev_info(t->eth->dev,
-+			 "npu_tunnel: Core %u auto-started (%u tunnels, %u encap routes, %u decap hosts)\n",
-+			 AIROHA_NPU_TUNNEL_HART, tun_cnt, er_cnt, dh_cnt);
++		for (i = 0; i < n_vx && cur_ifc_cnt < AIROHA_NPU_TUNNEL_IFC_MAX; i++) {
++			cur_ifc[cur_ifc_cnt].proto = IPPROTO_UDP;
++			cur_ifc[cur_ifc_cnt].dport = vx_ports[i];
++			cur_ifc[cur_ifc_cnt].match_dport = true;
++			cur_ifc_cnt++;
++		}
++		if (need_gre && cur_ifc_cnt < AIROHA_NPU_TUNNEL_IFC_MAX) {
++			cur_ifc[cur_ifc_cnt].proto = IPPROTO_GRE;
++			cur_ifc[cur_ifc_cnt].dport = 0;
++			cur_ifc[cur_ifc_cnt].match_dport = false;
++			cur_ifc_cnt++;
++		}
++		if (need_ipip && cur_ifc_cnt < AIROHA_NPU_TUNNEL_IFC_MAX) {
++			cur_ifc[cur_ifc_cnt].proto = IPPROTO_IPIP;
++			cur_ifc[cur_ifc_cnt].dport = 0;
++			cur_ifc[cur_ifc_cnt].match_dport = false;
++			cur_ifc_cnt++;
++		}
++		spin_lock_bh(&t->cache_lock);
++		for (i = 0; i < AIROHA_NPU_TUNNEL_MAX_EPORTS &&
++		     cur_ifc_cnt < AIROHA_NPU_TUNNEL_IFC_MAX; i++) {
++			if (!t->encap_ports[i].valid)
++				continue;
++			cur_ifc[cur_ifc_cnt].proto = t->encap_ports[i].proto;
++			cur_ifc[cur_ifc_cnt].dport = t->encap_ports[i].dport;
++			cur_ifc[cur_ifc_cnt].match_dport = true;
++			cur_ifc_cnt++;
++		}
++		spin_unlock_bh(&t->cache_lock);
++
++		ifc_changed = (!t->ifc_active && cur_ifc_cnt) ||
++			      cur_ifc_cnt != last_ifc_cnt ||
++			      (cur_ifc_cnt &&
++			       memcmp(cur_ifc, last_ifc,
++				      cur_ifc_cnt * sizeof(cur_ifc[0])));
++		if (ifc_changed) {
++			airoha_npu_tunnel_ifc_apply(t, tuns, tun_cnt);
++			if (cur_ifc_cnt)
++				memcpy(last_ifc, cur_ifc,
++				       cur_ifc_cnt * sizeof(cur_ifc[0]));
++			last_ifc_cnt = cur_ifc_cnt;
++		}
++
++		if (table_changed || ifc_changed) {
++			/* Save shadows for debugfs and future diff checks */
++			memcpy(t->shadow_tunnels, tuns, tun_cnt * sizeof(*tuns));
++			memcpy(t->shadow_names, names, tun_cnt * sizeof(names[0]));
++			memcpy(t->shadow_encap, er, er_cnt * sizeof(*er));
++			memcpy(t->shadow_decap, dh, dh_cnt * sizeof(*dh));
++			t->shadow_tun_cnt = tun_cnt;
++			t->shadow_encap_cnt = er_cnt;
++			t->shadow_decap_cnt = dh_cnt;
++		}
 +	}
-+
-+	/* Program FE IFC hardware steering rules 50..79 */
-+	airoha_npu_tunnel_ifc_apply(t, tuns, tun_cnt);
-+
-+	/* Save shadows for debugfs */
-+	memcpy(t->shadow_tunnels, tuns, tun_cnt * sizeof(*tuns));
-+	memcpy(t->shadow_names, names, tun_cnt * sizeof(names[0]));
-+	memcpy(t->shadow_encap, er, er_cnt * sizeof(*er));
-+	memcpy(t->shadow_decap, dh, dh_cnt * sizeof(*dh));
-+	t->shadow_tun_cnt = tun_cnt;
-+	t->shadow_encap_cnt = er_cnt;
-+	t->shadow_decap_cnt = dh_cnt;
 +
 +out_unlock:
 +	mutex_unlock(&t->lock);
