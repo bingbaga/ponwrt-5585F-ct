@@ -1,0 +1,67 @@
+Subject: [PATCH] net: airoha: expose CT SQM download headroom to Wi-Fi ACK control
+
+Core 4 publishes the eligible SQM generation in sqm_stats->wifi_download_gen
+(offset 47 u32 words inside 0x5e7000). Export airoha_ppe_wifi_download_ready()
+so Wi-Fi ACK pacing or 5 GHz download window logic can keep conservative
+budgets while policy is changing, meters are pending, or a game is active.
+
+diff --git a/include/linux/soc/airoha/airoha_offload.h b/include/linux/soc/airoha/airoha_offload.h
+--- a/include/linux/soc/airoha/airoha_offload.h
++++ b/include/linux/soc/airoha/airoha_offload.h
+@@ -88,6 +88,7 @@ airoha_ppe_intra_flush_wed(struct airoha_ppe_dev *dev, u8 wed_id)
+ }
+ 
+ #if (IS_BUILTIN(CONFIG_NET_AIROHA) || IS_MODULE(CONFIG_NET_AIROHA))
++bool airoha_ppe_wifi_download_ready(void);
+ struct airoha_ppe_dev *airoha_ppe_get_dev(struct device *dev);
+ void airoha_ppe_put_dev(struct airoha_ppe_dev *dev);
+ 
+@@ -113,6 +114,11 @@ airoha_ppe_dev_check_skb_reason(struct airoha_ppe_dev *dev,
+ 		dev->ops.check_skb_reason(dev, skb, hash, reason, ingress_gem);
+ }
+ #else
++static inline bool airoha_ppe_wifi_download_ready(void)
++{
++	return false;
++}
++
+ static inline struct airoha_ppe_dev *airoha_ppe_get_dev(struct device *dev)
+ {
+ 	return NULL;
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -168,6 +168,33 @@ static u32 airoha_ppe_foe_get_entry_hash(struct airoha_ppe *ppe,
+ #define AIROHA_POL_MASK		2047U
+ 
+ static struct airoha_ppe __rcu *airoha_policy_ppe;
++
++bool airoha_ppe_wifi_download_ready(void)
++{
++	struct airoha_ppe *ppe;
++	struct airoha_npu *npu;
++	u32 __iomem *cfg, *stats;
++	bool ready = false;
++	u32 gen;
++
++	rcu_read_lock();
++	ppe = rcu_dereference(airoha_policy_ppe);
++	if (!ppe)
++		goto out;
++	npu = rcu_dereference(ppe->audit_npu);
++	if (!npu || !npu->binary_base || !npu->aux_mask ||
++	    npu->binary_size < 0x5e7100)
++		goto out;
++	cfg = npu->binary_base + 0x5e6010;
++	stats = npu->binary_base + 0x5e7000;
++	gen = readl(stats + 47);
++	ready = gen && readl(cfg + 1) && readl(stats) && readl(stats + 1) == gen &&
++		!readl(stats + 2) && !readl(stats + 44) && readl(cfg) == gen;
++out:
++	rcu_read_unlock();
++	return ready;
++}
++EXPORT_SYMBOL_GPL(airoha_ppe_wifi_download_ready);
+ 
+ static void airoha_retire_policy(struct airoha_npu *npu, u32 src, u16 sport,
+ 				 u32 dst, u16 dport, u8 proto)

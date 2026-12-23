@@ -1,0 +1,100 @@
+Subject: [PATCH] net: airoha: keep negotiated TCP ECN on software flowtable when preserve_ecn=1
+
+A pure Not-ECT ACK can trigger PPE binding on an ECN-negotiated TCP flow,
+letting the fixed IB2 field strip ECN marks on subsequent data segments.
+
+Track SYN ECN negotiation in conntrack, propagate rule->tcp_ecn to flow
+offload drivers, and add an opt-in /sys/kernel/debug/ppe/preserve_ecn
+toggle (default 0). When enabled, decline hardware FOE offload for
+ECN-negotiated TCP flows so dynamic ECN marks remain intact.
+
+diff --git a/include/linux/netfilter/nf_conntrack_tcp.h b/include/linux/netfilter/nf_conntrack_tcp.h
+--- a/include/linux/netfilter/nf_conntrack_tcp.h
++++ b/include/linux/netfilter/nf_conntrack_tcp.h
+@@ -12,6 +12,7 @@ struct ip_ct_tcp_state {
+ 	u_int32_t	td_maxack;	/* max of ack */
+ 	u_int8_t	td_scale;	/* window scale factor */
+ 	u_int8_t	flags;		/* per direction options */
++	bool		ecn;
+ };
+ 
+ struct ip_ct_tcp {
+diff --git a/net/netfilter/nf_conntrack_proto_tcp.c b/net/netfilter/nf_conntrack_proto_tcp.c
+--- a/net/netfilter/nf_conntrack_proto_tcp.c
++++ b/net/netfilter/nf_conntrack_proto_tcp.c
+@@ -1313,6 +1313,11 @@ int nf_conntrack_tcp_packet(struct nf_conn *ct,
+ 	ct->proto.tcp.last_index = index;
+ 	ct->proto.tcp.last_dir = dir;
+ 
++	if (th->syn) {
++		bool ecn = th->ack ? th->ece || th->cwr || th->ae : th->ece && th->cwr;
++
++		WRITE_ONCE(ct->proto.tcp.seen[dir].ecn, ecn);
++	}
+ 	ct->proto.tcp.state = new_state;
+ 	if (old_state != new_state
+ 	    && new_state == TCP_CONNTRACK_FIN_WAIT)
+diff --git a/include/net/flow_offload.h b/include/net/flow_offload.h
+--- a/include/net/flow_offload.h
++++ b/include/net/flow_offload.h
+@@ -442,6 +442,7 @@ struct flow_rule {
+ 	struct flow_match	match;
+ 	/* A bridge fastpath must preserve the IP TTL and IPv6 hop limit. */
+ 	bool			is_bridge;
++	bool			tcp_ecn;
+ 	struct flow_action	action;
+ };
+ 
+diff --git a/net/netfilter/nf_flow_table_offload.c b/net/netfilter/nf_flow_table_offload.c
+--- a/net/netfilter/nf_flow_table_offload.c
++++ b/net/netfilter/nf_flow_table_offload.c
+@@ -852,6 +852,11 @@ nf_flow_offload_rule_alloc(struct net *net,
+ 	if (other_tuple->xmit_type == FLOW_OFFLOAD_XMIT_NEIGH)
+ 		other_dst = other_tuple->dst_cache;
+ 
++	if (tuple->l4proto == IPPROTO_TCP)
++		flow_rule->rule->tcp_ecn =
++			READ_ONCE(flow->ct->proto.tcp.seen[IP_CT_DIR_ORIGINAL].ecn) &&
++			READ_ONCE(flow->ct->proto.tcp.seen[IP_CT_DIR_REPLY].ecn);
++
+ 	err = nf_flow_rule_match(&flow_rule->match, tuple, other_dst);
+ 	if (err < 0)
+ 		goto err_flow_match;
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -962,6 +962,7 @@ struct airoha_ppe {
+ 	bool sqm_sram_sync;
+ 	struct airoha_npu __rcu *audit_npu;
+ 	bool prebind_hooks_registered;
++	bool preserve_ecn;
+ 	struct airoha_sqm_ifc *sqm_ifc;
+ 
+ 	u32 sqm_chan_mask[AIROHA_MAX_NUM_QDMA];
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -4781,6 +4781,9 @@ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
+ 	int err, i, offload_type;
+ 	u16 addr_type = 0;
+ 
++	if (rule->tcp_ecn && eth->ppe && READ_ONCE(eth->ppe->preserve_ecn))
++		return -EOPNOTSUPP;
++
+ 	if (rhashtable_lookup(&eth->flow_table, &f->cookie,
+ 			      airoha_flow_table_params))
+ 		return -EEXIST;
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+@@ -687,8 +687,10 @@ int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
+ 	debugfs_create_file("ifc_auto", 0600, ppe->debugfs_dir, ppe,
+ 			    &airoha_ppe_debugfs_ifc_auto_fops);
+ 	debugfs_create_file("ifc_status", 0400, ppe->debugfs_dir, ppe,
+ 			    &airoha_ppe_debugfs_ifc_status_fops);
++	debugfs_create_bool("preserve_ecn", 0600, ppe->debugfs_dir,
++			    &ppe->preserve_ecn);
+ 	debugfs_create_file("entries", 0444, ppe->debugfs_dir, ppe,
+ 			    &airoha_ppe_debugfs_foe_all_fops);
+ 	debugfs_create_file("bind", 0444, ppe->debugfs_dir, ppe,
+ 			    &airoha_ppe_debugfs_foe_bind_fops);

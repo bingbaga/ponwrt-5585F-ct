@@ -3288,6 +3288,11 @@ static uint32_t run_core4(uint32_t arg, volatile struct airoha_npu_aux_slot *slo
 				sqm_stats->sqm_sram_active = 1U;
 				sqm_stats->game_active = game_active;
 				sqm_stats->game_flows = sqm_game_flows;
+				sqm_stats->wifi_download_gen =
+					(!game_active && !sqm_stats->meter_pending &&
+					 mode == NPU_SQM_MODE_IDLE &&
+					 sqm_stats->active_gen == sqm_last_gen) ?
+					sqm_last_gen : 0U;
 				sqm_stats->game_last_ms = sqm_game_last_ms;
 				sqm_stats->mode_state = mode;
 				sqm_stats->wan_rx_kbps = wan_rx_kbps;

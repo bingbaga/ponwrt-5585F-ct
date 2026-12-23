@@ -281,6 +281,23 @@ class FirmwareAndCliContractTest(unittest.TestCase):
         self.assertIn('pmode=0', read(LUCI_ROOT / "root/usr/libexec/rpcd/luci.airoha_npu"))
         self.assertIn('ifc_auto=0', read(LUCI_ROOT / "root/usr/libexec/rpcd/luci.airoha_npu"))
 
+    def test_batch1_and_batch2_kernel_patches(self) -> None:
+        apply_sh = read(AUDIT_ROOT / "apply-customizations.sh")
+        checks = [
+            ("999-17-net-airoha-wed-tid0-dscp.patch", "999-37-net-airoha-wed-tid0-dscp.patch", "FE_PSE_PORT_GDM3 ? 0 : dsfield"),
+            ("999-18-net-airoha-debugfs-stream-yield.patch", "999-38-net-airoha-debugfs-stream-yield.patch", "AIROHA_FOE_DUMP_BATCH"),
+            ("999-19-netfilter-drain-flow-rules-before-unbind.patch", "999-39-netfilter-drain-flow-rules-before-unbind.patch", "FLOW_BLOCK_UNBIND"),
+            ("999-20-net-airoha-preserve-tcp-ecn.patch", "999-40-net-airoha-preserve-tcp-ecn.patch", "preserve_ecn"),
+            ("999-21-net-airoha-sqm-wifi-window-ready.patch", "999-41-net-airoha-sqm-wifi-window-ready.patch", "airoha_ppe_wifi_download_ready"),
+        ]
+        for src, dst, marker in checks:
+            p = PATCH_ROOT / src
+            validate_hunks(p)
+            self.assertIn(marker, read(p))
+            self.assertIn(src, apply_sh)
+            self.assertIn(dst, apply_sh)
+        self.assertIn("wifi_download_gen", read(FIRMWARE_ROOT / "npu_audit.c"))
+
     def test_cli_never_controls_core6(self) -> None:
         source = read(PACKAGE_ROOT / "src/airoha-npu-audit.c")
         self.assertNotRegex(source, r"run\s+6(?:\\n|'|\"|\s)")

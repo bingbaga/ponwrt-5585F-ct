@@ -45,6 +45,16 @@ NPU_SQM_POLICY_COMPAT_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-15-net-airoha-pp
 NPU_SQM_POLICY_COMPAT_PATCH_DST=target/linux/airoha/patches-6.18/999-35-net-airoha-ppe-policy-qos-compat.patch
 NPU_SQM_IFC_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-16-net-airoha-sqm-ifc-auto.patch"
 NPU_SQM_IFC_PATCH_DST=target/linux/airoha/patches-6.18/999-36-net-airoha-sqm-ifc-auto.patch
+NPU_WED_TID0_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-17-net-airoha-wed-tid0-dscp.patch"
+NPU_WED_TID0_PATCH_DST=target/linux/airoha/patches-6.18/999-37-net-airoha-wed-tid0-dscp.patch
+NPU_DBG_YIELD_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-18-net-airoha-debugfs-stream-yield.patch"
+NPU_DBG_YIELD_PATCH_DST=target/linux/airoha/patches-6.18/999-38-net-airoha-debugfs-stream-yield.patch
+NPU_FT_DRAIN_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-19-netfilter-drain-flow-rules-before-unbind.patch"
+NPU_FT_DRAIN_PATCH_DST=target/linux/airoha/patches-6.18/999-39-netfilter-drain-flow-rules-before-unbind.patch
+NPU_ECN_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-20-net-airoha-preserve-tcp-ecn.patch"
+NPU_ECN_PATCH_DST=target/linux/airoha/patches-6.18/999-40-net-airoha-preserve-tcp-ecn.patch
+NPU_WIFI_WIN_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-21-net-airoha-sqm-wifi-window-ready.patch"
+NPU_WIFI_WIN_PATCH_DST=target/linux/airoha/patches-6.18/999-41-net-airoha-sqm-wifi-window-ready.patch
 NPU_PPE_POLICY_DSA_SRC="$SCRIPT_DIR/npu-policy/airoha_policy_dsa.h"
 NPU_PPE_POLICY_DSA_DST=target/linux/airoha/files-6.18/drivers/net/ethernet/airoha/airoha_policy_dsa.h
 NPU_POLICY_PACKAGE_SRC="$SCRIPT_DIR/npu-policy"
@@ -488,6 +498,11 @@ log "patched worktree AN7581 PPE bind_rate to 5 pps in early and final initializ
 [ -f "$NPU_SQM_RETIRE_PATCH_SRC" ] || die "missing $NPU_SQM_RETIRE_PATCH_SRC"
 [ -f "$NPU_SQM_POLICY_COMPAT_PATCH_SRC" ] || die "missing $NPU_SQM_POLICY_COMPAT_PATCH_SRC"
 [ -f "$NPU_SQM_IFC_PATCH_SRC" ] || die "missing $NPU_SQM_IFC_PATCH_SRC"
+[ -f "$NPU_WED_TID0_PATCH_SRC" ] || die "missing $NPU_WED_TID0_PATCH_SRC"
+[ -f "$NPU_DBG_YIELD_PATCH_SRC" ] || die "missing $NPU_DBG_YIELD_PATCH_SRC"
+[ -f "$NPU_FT_DRAIN_PATCH_SRC" ] || die "missing $NPU_FT_DRAIN_PATCH_SRC"
+[ -f "$NPU_ECN_PATCH_SRC" ] || die "missing $NPU_ECN_PATCH_SRC"
+[ -f "$NPU_WIFI_WIN_PATCH_SRC" ] || die "missing $NPU_WIFI_WIN_PATCH_SRC"
 [ -f "$NPU_PPE_POLICY_DSA_SRC" ] || die "missing $NPU_PPE_POLICY_DSA_SRC"
 [ -f "$NPU_AUX_FW_GEN" ] || die "missing $NPU_AUX_FW_GEN"
 [ -f "$NPU_AUX_VERIFY_SRC" ] || die "missing $NPU_AUX_VERIFY_SRC"
@@ -525,6 +540,11 @@ cp -f "$NPU_SQM_PREBIND_PATCH_SRC" "$NPU_SQM_PREBIND_PATCH_DST"
 cp -f "$NPU_SQM_RETIRE_PATCH_SRC" "$NPU_SQM_RETIRE_PATCH_DST"
 cp -f "$NPU_SQM_POLICY_COMPAT_PATCH_SRC" "$NPU_SQM_POLICY_COMPAT_PATCH_DST"
 cp -f "$NPU_SQM_IFC_PATCH_SRC" "$NPU_SQM_IFC_PATCH_DST"
+cp -f "$NPU_WED_TID0_PATCH_SRC" "$NPU_WED_TID0_PATCH_DST"
+cp -f "$NPU_DBG_YIELD_PATCH_SRC" "$NPU_DBG_YIELD_PATCH_DST"
+cp -f "$NPU_FT_DRAIN_PATCH_SRC" "$NPU_FT_DRAIN_PATCH_DST"
+cp -f "$NPU_ECN_PATCH_SRC" "$NPU_ECN_PATCH_DST"
+cp -f "$NPU_WIFI_WIN_PATCH_SRC" "$NPU_WIFI_WIN_PATCH_DST"
 mkdir -p "$(dirname "$NPU_PPE_POLICY_DSA_DST")"
 cp -f "$NPU_PPE_POLICY_DSA_SRC" "$NPU_PPE_POLICY_DSA_DST"
 mkdir -p files/usr/share/airoha-npu-poc files/lib/firmware/airoha files/usr/libexec
@@ -554,7 +574,8 @@ mkdir -p "$NPU_MAIN_FW_PKG_DIR/files"
 install -m 0644 "$NPU_MAIN_FW_SRC/en7581_MT7916_npu_rv32.bin" "$NPU_MAIN_FW_PKG_DIR/files/en7581_MT7916_npu_rv32.bin"
 install -m 0644 "$NPU_MAIN_FW_SRC/en7581_MT7916_npu_data.bin" "$NPU_MAIN_FW_PKG_DIR/files/en7581_MT7916_npu_data.bin"
 sed -i 's/^PKG_RELEASE:=5$/PKG_RELEASE:=7/' "$NPU_MAIN_FW_PKG_DIR/Makefile"
-log "replaced main NPU firmware with ClankerNPU 98K-compatible build (PKG_RELEASE:=7)"
+sed -i 's/^PKG_RELEASE:=7$/PKG_RELEASE:=8/' "$NPU_MAIN_FW_PKG_DIR/Makefile"
+log "replaced main NPU firmware with ClankerNPU 98K-compatible build (PKG_RELEASE:=8)"
 
 # 4) Declarative PPe-first policy routing: UCI service, nftables first-packet classification,
 # and PPe one-way hardware FOE offload (zero NPU Core 6 policy logic).
@@ -715,6 +736,11 @@ cmp -s "$PPE_BIND_FINAL_PATCH_SRC" "$PPE_BIND_FINAL_PATCH_DST" || die "PPE final
 [ -f "$NPU_SQM_RETIRE_PATCH_DST" ] || die "NPU SQM retire patch missing"
 [ -f "$NPU_SQM_POLICY_COMPAT_PATCH_DST" ] || die "NPU SQM policy compat patch missing"
 [ -f "$NPU_SQM_IFC_PATCH_DST" ] || die "NPU SQM IFC auto observer patch missing"
+[ -f "$NPU_WED_TID0_PATCH_DST" ] || die "NPU WED TID0 DSCP patch missing"
+[ -f "$NPU_DBG_YIELD_PATCH_DST" ] || die "NPU debugfs yield patch missing"
+[ -f "$NPU_FT_DRAIN_PATCH_DST" ] || die "netfilter flowtable drain patch missing"
+[ -f "$NPU_ECN_PATCH_DST" ] || die "NPU preserve_ecn patch missing"
+[ -f "$NPU_WIFI_WIN_PATCH_DST" ] || die "NPU SQM Wi-Fi window ready patch missing"
 grep -q 'AIROHA_NPU_AUDIT_RX16_SIZE.*0xd0000' "$NPU_AUDIT_RX16_PATCH_DST" || die "NPU audit RX16 slice is not 0xd0000"
 grep -q 'if (rx_wlan)' "$NPU_PPE_WIFI_DPI_FIX_PATCH_DST" || die "Wi-Fi DPI skip-on-wlan guard missing"
 [ -f "$NPU_PPE_POLICY_DSA_DST" ] || die "NPU DSA tag parser header missing"
@@ -726,7 +752,7 @@ fi
 [ -x "$NPU_AUX_VERIFY_DST" ] || die "verify-npu-amp.sh is not executable"
 cmp -s "$NPU_MAIN_FW_SRC/en7581_MT7916_npu_rv32.bin" "$NPU_MAIN_FW_PKG_DIR/files/en7581_MT7916_npu_rv32.bin" || die "ClankerNPU rv32 binary mismatch in package working copy"
 cmp -s "$NPU_MAIN_FW_SRC/en7581_MT7916_npu_data.bin" "$NPU_MAIN_FW_PKG_DIR/files/en7581_MT7916_npu_data.bin" || die "ClankerNPU data binary mismatch in package working copy"
-grep -qx 'PKG_RELEASE:=7' "$NPU_MAIN_FW_PKG_DIR/Makefile" || die "airoha-en7581-mt7916-npu-firmware PKG_RELEASE was not bumped to 7"
+grep -qx 'PKG_RELEASE:=8' "$NPU_MAIN_FW_PKG_DIR/Makefile" || die "airoha-en7581-mt7916-npu-firmware PKG_RELEASE was not bumped to 8"
 npu_rv32_sha=$(sha256sum "$NPU_MAIN_FW_PKG_DIR/files/en7581_MT7916_npu_rv32.bin" | awk '{print $1}')
 npu_data_sha=$(sha256sum "$NPU_MAIN_FW_PKG_DIR/files/en7581_MT7916_npu_data.bin" | awk '{print $1}')
 [ "$npu_rv32_sha" != "c2ac0920cf8ba5cf9a3168335ab0557d04cf83afc5090b40afaff207c3140339" ] || die "refusing legacy vendor closed-source 98K rv32 NPU firmware"

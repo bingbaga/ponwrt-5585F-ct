@@ -1,0 +1,36 @@
+Subject: [PATCH] net: airoha: keep WED hardware offload on TID 0 to prevent WDMA blocking
+
+On AN7581 with MT7916D WED v1 TX offload (FE_PSE_PORT_GDM3), PPE stamps
+IB2.DSCP onto offloaded packets before forwarding through the shared
+1024-entry WDMA1 RX0 ring and 4096-token WED buffer pool. Non-zero DSCP
+values mapping to non-zero WMM TIDs can bypass TX A-MPDU aggregation,
+exhaust WED TX tokens, and stall WDMA1 RX0.
+
+Clear IB2.DSCP to 0 (BE / TID 0) when binding or updating DSCP on
+FE_PSE_PORT_GDM3 entries. Wired ports (GDM1/GDM2/GDM4) retain their
+original DSCP markings.
+
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -1486,7 +1486,8 @@ static int airoha_ppe_foe_entry_prepare(struct airoha_eth *eth,
+ 				 FIELD_PREP(AIROHA_FOE_QID, priority);
+ 
+ 			val |= FIELD_PREP(AIROHA_FOE_IB2_PSE_PORT, pse_port) |
+-			       FIELD_PREP(AIROHA_FOE_IB2_DSCP, dsfield) |
++			       FIELD_PREP(AIROHA_FOE_IB2_DSCP,
++					  pse_port == FE_PSE_PORT_GDM3 ? 0 : dsfield) |
+ 			       AIROHA_FOE_IB2_PSE_QOS;
+ 			/* For downlink traffic consume SRAM memory for hw
+ 			 * forwarding descriptors queue.
+@@ -2308,7 +2309,9 @@ static bool airoha_ppe_bind_qos(struct airoha_flow_table_entry *e,
+ 		ib2 = &entry->ipv4.ib2;
+ 		data = &entry->ipv4.data;
+ 	}
+-	u32p_replace_bits(ib2, dsfield, AIROHA_FOE_IB2_DSCP);
++	u32p_replace_bits(ib2,
++			  FIELD_GET(AIROHA_FOE_IB2_PSE_PORT, *ib2) == FE_PSE_PORT_GDM3 ? 0 : dsfield,
++			  AIROHA_FOE_IB2_DSCP);
+ 	/* Wireless destinations encode their own queue and station metadata. */
+ 	if (e->egress_dev)
+ 		u32p_replace_bits(data, rt_tos2priority(dsfield) % AIROHA_NUM_QOS_QUEUES,
