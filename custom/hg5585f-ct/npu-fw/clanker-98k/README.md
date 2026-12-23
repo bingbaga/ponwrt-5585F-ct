@@ -4,7 +4,7 @@ Prebuilt open-source main NPU firmware (`COMPAT_98K=1`) replacing the vendor
 98K binaries inside the HG5585F-CT build working copy via
 `custom/hg5585f-ct/apply-customizations.sh`.
 
-- Source repo: `/app/ClankerNPU`
+- Source repo: `https://github.com/bingbaga/hg5585f-npu-core.git` (mirror of `ClankerNPU`; builds are self-contained using the binaries in this directory and do not depend on a local NPU source checkout)
 - Branch: `feat/an7581-mt7916-98k-compat` (commit `cf35600`, clean `GITREV=cf35600`)
 - Build command: `make SOC=AN7581 WIFI=MT7916 clean all disasm`
 - Toolchain: `clang` 19.1.7 (`--target=riscv32-unknown-elf -mno-relax`) + `ld.lld`
