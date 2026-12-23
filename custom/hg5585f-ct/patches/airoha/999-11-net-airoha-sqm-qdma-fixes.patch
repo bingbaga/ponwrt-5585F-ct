@@ -1,0 +1,57 @@
+Subject: [PATCH] net: airoha: fix QDMA egress bucket KiB unit, HTB modify check, and scheduler mode index
+
+Combine three verified QDMA QoS bug fixes from exp/npu-sqm:
+1. Convert egress byte bucket sizes to KiB before computing __fls() exponent
+   (the hardware register unit is 1024 bytes).
+2. Check TC_HTB_CLASSID_ROOT in airoha_tc_htb_alloc_leaf_queue() instead of
+   airoha_tc_htb_modify_queue() so "tc class change" can reprogram channel rates.
+3. Index REG_CHAN_QOS_MODE with (channel & 7) so channels 8..31 do not overflow
+   the 32-bit register mask.
+
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -3663,8 +3663,8 @@ static int airoha_qdma_set_chan_tx_sched(struct net_device *netdev,
+ 	}
+ 
+ 	airoha_qdma_rmw(qdma, REG_CHAN_QOS_MODE(channel >> 3),
+-			CHAN_QOS_MODE_MASK(channel),
+-			__field_prep(CHAN_QOS_MODE_MASK(channel), mode));
++			CHAN_QOS_MODE_MASK(channel & 7),
++			__field_prep(CHAN_QOS_MODE_MASK(channel & 7), mode));
+ 
+ 	return 0;
+ }
+@@ -3745,6 +3745,8 @@ static int airoha_qdma_set_trtcm_token_bucket(struct airoha_qdma *qdma,
+ 		return err;
+ 
+ 	val = max_t(u32, bucket_size, MIN_TOKEN_SIZE);
++	if (!(config & TRTCM_PKT_MODE))
++		val >>= 10;
+ 	val = min_t(u32, __fls(val), MAX_TOKEN_SIZE_OFFSET);
+ 
+ 	return airoha_qdma_set_trtcm_param(qdma, channel, addr,
+@@ -3779,11 +3781,6 @@ static int airoha_tc_htb_modify_queue(struct net_device *dev,
+ 	u32 rate = div_u64(opt->rate, 1000) << 3; /* kbps */
+ 	int err;
+ 
+-	if (opt->parent_classid != TC_HTB_CLASSID_ROOT) {
+-		NL_SET_ERR_MSG_MOD(opt->extack, "invalid parent classid");
+-		return -EINVAL;
+-	}
+-
+ 	err = airoha_qdma_set_tx_rate_limit(dev, channel, rate, opt->quantum);
+ 	if (err)
+ 		NL_SET_ERR_MSG_MOD(opt->extack,
+@@ -3800,6 +3797,12 @@ static int airoha_tc_htb_alloc_leaf_queue(struct net_device *netdev,
+ 	struct airoha_gdm_dev *dev = netdev_priv(netdev);
+ 	struct airoha_qdma *qdma;
+ 
++	/* Only a flat hierarchy maps onto the QDMA channels. */
++	if (opt->parent_classid != TC_HTB_CLASSID_ROOT) {
++		NL_SET_ERR_MSG_MOD(opt->extack, "invalid parent classid");
++		return -EINVAL;
++	}
++
+ 	/* Here we need to check the requested QDMA channel is not already
+ 	 * in use by another net_device running on the same QDMA block.
+ 	 */

@@ -1,8 +1,8 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=airoha-npu-audit
-PKG_VERSION:=3
-PKG_RELEASE:=20
+PKG_VERSION:=4
+PKG_RELEASE:=3
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Enceka <enceka@yeah.net>
 PKG_FILE_DEPENDS:=$(TOPDIR)/custom/hg5585f-ct/npu-fw/audit/npu_audit_abi.h \
@@ -19,8 +19,9 @@ define Package/airoha-npu-audit
 endef
 
 define Package/airoha-npu-audit/description
- Native control and JSON snapshots for the ABI v3 traffic auditor on NPU
- cores 4 and 5, with external OAF classification, watchlists and risk scoring.
+ Native control and JSON snapshots for the ABI v4 traffic auditor and
+ hardware SQM engine on NPU cores 4 and 5, with kernel pre-bind sampling,
+ external OAF classification, watchlists and risk scoring.
  Core 6 is reserved for tunnel offload and is never controlled by this package.
  Requires a kernel with the Airoha auxiliary NPU and RX16 audit interfaces.
 endef
@@ -37,7 +38,7 @@ endef
 
 define Build/Compile
 	$(TARGET_CC) $(TARGET_CPPFLAGS) $(TARGET_CFLAGS) -std=c11 -Os -Wall -Wextra -Werror \
-		$(PKG_BUILD_DIR)/airoha-npu-audit.c $(PKG_BUILD_DIR)/oaf.c $(PKG_BUILD_DIR)/tap.c $(TARGET_LDFLAGS) -o $(PKG_BUILD_DIR)/airoha-npu-audit
+		$(PKG_BUILD_DIR)/airoha-npu-audit.c $(PKG_BUILD_DIR)/oaf.c $(TARGET_LDFLAGS) -o $(PKG_BUILD_DIR)/airoha-npu-audit
 endef
 
 define Package/airoha-npu-audit/install

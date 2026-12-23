@@ -21,7 +21,7 @@ def main():
         binary = root / 'cli'
         subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Os', '-Wall', '-Wextra', '-Werror',
                         f'-DDEBUGFS_ROOT="{root}"', f'-DAUDIT_LOCK="{root}/lock"',
-                        f'-I{abi}', str(package / 'src/airoha-npu-audit.c'), str(package / 'src/oaf.c'), str(package / 'src/tap.c'),
+                        f'-I{abi}', str(package / 'src/airoha-npu-audit.c'), str(package / 'src/oaf.c'),
                         '-o', str(binary)], check=True)
 
         def run(*args, success=True):
@@ -55,6 +55,19 @@ def main():
         data = json.loads(run('snapshot', '--json'))
         assert data['running'] and data['available']
         assert data['engine_mode'] == 'dual-core-4-5'
+        assert 'prebind' in data and 'sqm' in data and 'sw' not in data
+        # Exercise sqm-apply without clobbering the leading 16-byte meter_lock
+        with (aux / 'shm').open('r+b') as file:
+            file.seek(0xc6000)
+            file.write(struct.pack('<4I', 1, 2, 3, 4))
+        run('sqm-apply', '--enabled', '1', '--ul-kbps', '80000', '--dl-kbps', '400000',
+            '--policy-qos-mode', '1', '--wed-ch8-kbps', '60000')
+        sqm_shm = (aux / 'shm').read_bytes()
+        assert struct.unpack_from('<4I', sqm_shm, 0xc6000) == (1, 2, 3, 4)
+        sqm_body = struct.unpack_from('<7I', sqm_shm, 0xc6010)
+        assert sqm_body[0] == 2 and sqm_body[1] == 1 and sqm_body[2] == 80000 and sqm_body[3] == 400000
+        sqm_json = json.loads(run('status', '--json'))['sqm']
+        assert sqm_json['enabled'] == 1 and sqm_json['policy_qos_mode'] == 1 and sqm_json['wed_ch8_kbps'] == 60000
         assert data['events'][0]['seq'] == 2 and data['events'][1]['seq'] == 1
         assert data['events'][0]['src_ip'] == '2001:db8::1'
         assert data['events'][1]['src_ip'] == '192.168.5.120'
@@ -67,7 +80,6 @@ def main():
         assert data['alerts'][0]['type'] == 'PORT_SCAN'
         assert len(json.loads(run('snapshot', '--limit', '1'))['events']) == 1
         assert not json.loads(run('snapshot', '--limit', '0'))['events']
-        # ABI v4: per-host protocol/port activity (bytes are not published).
         with (aux / 'shm').open('r+b') as file:
             file.seek(0x43400)
             file.write(struct.pack('<8I', 1200, 0, 5800, 0, 6000, 0, 1000, 0))
@@ -75,11 +87,9 @@ def main():
             file.write(struct.pack('<IIHHI', 1000, 5000, 443, 6, 0))
             file.write(struct.pack('<IIHHI', 200, 800, 443, 17, 0))
         plain = json.loads(run('snapshot', '--json', '--limit', '0'))
-        host = plain['clients'][0]
-        assert 'tx_bytes' not in host and 'rx_bytes' not in host
-        assert host['ports'] == [{'proto': 'TCP', 'port': 443}, {'proto': 'UDP', 'port': 443}]
-        assert 'categories' in plain
-        assert 'aux' in plain
+        assert plain['clients'][0]['ports'] == [{'proto': 'TCP', 'port': 443}, {'proto': 'UDP', 'port': 443}]
+        assert 'categories' in plain and 'aux' in plain
+        assert 'aux' in json.loads(run('status', '--json'))
         assert 'RUNNING' in run('status')
         rules = root / 'rules'
         rules.write_text('# watchlist\nsuffix high *.AuDiT.Test\nexact 1 login.audit.test\n'
@@ -136,7 +146,6 @@ def test_oaf(root, shm, run):
         file.write(struct.pack('<I', 1))
         file.seek(0xC2090)
         file.write(struct.pack('<I', 1200))
-        file.seek(0xC2190)
         file.seek(0xC2390)
         file.write(struct.pack('<HHIII', 0, 0, 1, 1200, 0))
         file.seek(0xC2790)
@@ -144,8 +153,7 @@ def test_oaf(root, shm, run):
     data = json.loads(run('snapshot'))
     assert data['events'][0]['app_id'] == 0
     assert data['events'][1]['app_name'] == '示例' and data['events'][1]['cat_name'] == '游戏'
-    assert data['categories'][0]['bytes'] == 1200 and 'tx_bytes' not in data['categories'][0]
-    assert 'rx_bytes' not in data['categories'][0] and data['top_apps'][0]['name'] == '示例'
+    assert data['categories'][0]['bytes'] == 1200 and data['top_apps'][0]['name'] == '示例'
     assert data['sankey_edges'][0]['app_id'] == 7 and data['sankey_edges'][1]['app_idx'] == 65535
     original = shm.read_bytes()
     bad_bounds = bytearray(image)
@@ -175,25 +183,26 @@ class CliIntegrationTest(unittest.TestCase):
 
 
 class ServiceScriptTest(unittest.TestCase):
-    def test_service_manages_the_first_packet_tap(self):
+    def test_service_manages_sqm_without_userspace_tap(self):
         package = Path(__file__).resolve().parents[1]
         init = (package / 'files/airoha-npu-audit.init').read_text()
-        self.assertIn('"$CLI" tap', init)
-        self.assertIn('stop_tap', init)
-        # A reload restarts the session and must not leave a second tap behind.
-        start = init[init.index('start() {'):init.index('reload() {')]
-        self.assertLess(start.index('stop_tap || return 1'), start.index('"$CLI" start'))
-        self.assertLess(start.index('"$CLI" start'), start.index('start_tap'))
-        # A tap that exits is logged and started again while the service runs.
-        self.assertIn('tap exited, restarting', init)
-        self.assertIn('logger -t airoha-npu-audit-tap', init)
-        self.assertIn(') >/dev/null 2>&1 &', init)
-        self.assertIn('| logger -t airoha-npu-audit-tap', init)
+        self.assertNotIn('"$CLI" tap', init)
+        self.assertNotIn('start_tap', init)
+        self.assertIn('apply_sqm', init)
+        self.assertIn('reset_sqm', init)
+        self.assertIn('sqm-apply', init)
+        self.assertIn('/sys/kernel/debug/ppe/sqm_qos', init)
+        start = init[init.index('start() {'):init.index('stop() {')]
+        self.assertLess(start.index('"$CLI" start'), start.index('apply_sqm'))
+        stop = init[init.index('stop() {'):init.index('reload() {')]
+        self.assertLess(stop.index('reset_sqm'), stop.index('"$CLI" stop'))
 
-        # The snapshot exposes the software ring so the tap can be observed.
+        # The CLI exposes kernel pre-bind and SQM status without tap.
         cli = (package / 'src/airoha-npu-audit.c').read_text()
-        self.assertIn('run_tap(argc - 2, argv + 2)', cli)
-        self.assertIn('NPU_AUDIT_OFF_SW_META', cli)
+        self.assertNotIn('run_tap', cli)
+        self.assertIn('NPU_AUDIT_OFF_PREBIND_RING', cli)
+        self.assertIn('NPU_AUDIT_OFF_SQM_CFG', cli)
+        self.assertIn('NPU_AUDIT_OFF_SQM_STATS', cli)
 
 
 if __name__ == '__main__':

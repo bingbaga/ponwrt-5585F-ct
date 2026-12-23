@@ -82,7 +82,7 @@ class NdpiOafTest(unittest.TestCase):
                             "-Werror", "-D_GNU_SOURCE", f'-DDEBUGFS_ROOT="{root}"',
                             f'-DAUDIT_LOCK="{root}/lock"', f"-I{abi}",
                             str(PACKAGE / "src/airoha-npu-audit.c"),
-                            str(PACKAGE / "src/oaf.c"), str(PACKAGE / "src/tap.c"),
+                            str(PACKAGE / "src/oaf.c"),
                             "-o", str(binary)], check=True)
             for path, expected in ((base, (3, 2, 2)), (merged, (5, 8, 11))):
                 done = subprocess.run([str(binary), "compile-db", str(path), str(root / "oaf.db")],

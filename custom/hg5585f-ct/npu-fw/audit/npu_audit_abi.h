@@ -43,11 +43,25 @@ typedef unsigned short uint16_t;
 #define NPU_AUDIT_OFF_RULES		0x50000U
 #define NPU_AUDIT_OFF_RULE_HITS		0x54000U
 #define NPU_AUDIT_OFF_RISK		0x58000U
+#define NPU_AUDIT_OFF_CLIENT_V6		0x58400U
+#define NPU_AUDIT_ALERT_V6		0x80000000U
+#define NPU_AUDIT_OFF_SQM_V6		0x59000U
+#define NPU_SQM_V6_CAP			512U
 #define NPU_AUDIT_OFF_OAF_DB		0x60000U
 #define NPU_AUDIT_OFF_EVENT_CLASS	0xC0000U
 #define NPU_AUDIT_OFF_OAF_TELEM		0xC2000U
 #define NPU_AUDIT_OFF_OAF_APP_COUNTS	0xC3000U
+#define NPU_AUDIT_OFF_SQM_CFG		0xC6000U /* matches kernel 0x5e6000 */
+#define NPU_AUDIT_OFF_FOE_LOCK		0xC6100U
+#define NPU_AUDIT_OFF_SQM_STATS		0xC7000U
+#define NPU_AUDIT_OFF_PREBIND_RING	0xC8000U /* matches kernel 0x5e8000 */
 #define NPU_AUDIT_OFF_HTTP_TARGETS	0xD0000U
+#define NPU_AUDIT_OFF_SQM_FLOW_POL	0xE1000U /* matches kernel 0x601000 */
+#define NPU_AUDIT_OFF_SQM_FOE_MARK	0xF5000U
+#define NPU_AUDIT_OFF_POL_READY		0xFD100U /* matches kernel 0x61d100 */
+#define NPU_AUDIT_OFF_SQM_CLIENTS	0xFD200U /* 27 client IPv4 rules (448 B) */
+#define NPU_SQM_POL_READY		0x504f4c31U /* "POL1" */
+#define NPU_AUDIT_FOE_PREBIND		0xfffeU
 
 #define NPU_AUDIT_MAX_CLIENTS		64U
 #define NPU_AUDIT_ALERT_CAP		128U
@@ -108,9 +122,6 @@ struct npu_audit_client_port {
 /* SubjectAltName of a plaintext TLS 1.2 server certificate. */
 #define NPU_AUDIT_L7_TLS_CERT		8U
 /* ALPN negotiated by the client, in flags bits 16..20. */
-#define NPU_AUDIT_L7_FLAG_ALPN_SHIFT	16
-#define NPU_AUDIT_L7_FLAG_ALPN_MASK	0x001f0000U
-/* User-Ageny the client, in flags bits 16..20. */
 #define NPU_AUDIT_L7_FLAG_ALPN_SHIFT	16
 #define NPU_AUDIT_L7_FLAG_ALPN_MASK	0x001f0000U
 /* User-Agent family of an HTTP request, in flags bits 21..25. */
@@ -363,37 +374,204 @@ struct npu_audit_risk {
 #define NPU_OAF_HTTP_URL		4U
 #define NPU_OAF_HTTP_URL_SUFFIX		5U
 #define NPU_OAF_HTTP_URL_WILDCARD	6U
-/* Software first-packet channel (additive, ABI v3). The ARM tap publishes
- * raw slow-path frames here and Core 5 parses them with the RX16 engine, so
- * ClientHello / DNS / QUIC Initial packets that precede FOE binding are seen. */
-#define NPU_AUDIT_OFF_SW_META		0xDF000U
-#define NPU_AUDIT_OFF_SW_RAW		0xE0000U
-#define NPU_AUDIT_SW_RAW_CAP		48U
-#define NPU_AUDIT_SW_FRAME_MAX		2560U
-#define NPU_AUDIT_SW_MAGIC		0x53574131U /* "SWA1" */
-#define NPU_AUDIT_SW_QDMA_ID		2U
-/* Recent first-packet events, used by Core 5 to publish one event per
- * flow, protocol and name while the tap re-publishes a growing stream. */
-#define NPU_AUDIT_OFF_SW_EVENTS	(NPU_AUDIT_OFF_SW_META + 32U)
-#define NPU_AUDIT_SW_EVENT_CAP		64U
-#define NPU_AUDIT_SW_EVENT_WINDOW_MS	3000U
+/* ---------- ABI v4: Kernel Pre-bind First-Packet Ring (replaces userspace tap) ---------- */
+#define NPU_AUDIT_PREBIND_CAP		12U
+#define NPU_AUDIT_PREBIND_DATA_MAX	2568U
+#define NPU_AUDIT_PREBIND_QDMA_ID	2U
 
-struct npu_audit_sw_slot {
-	uint32_t len;		/* frame length, 0 while the slot is being filled */
-	uint32_t flags;
-	uint8_t frame[NPU_AUDIT_SW_FRAME_MAX];
-	uint8_t reserved[56];
+/* Offset 0xC8000 (64 bytes) - ARM64 -> NPU Core 5 pre-bind first-packet ring */
+struct npu_audit_prebind_hdr {
+	uint32_t write_idx;
+	uint32_t read_idx;
+	uint32_t capacity;
+	uint32_t dropped;
+	uint32_t fed_pkts;
+	uint32_t consumed_pkts;
+	uint32_t reserved[10];
 };
 
-struct npu_audit_sw_meta {
-	uint32_t magic;
-	uint32_t version;	/* NPU_AUDIT_ABI_VERSION */
-	uint32_t write_idx;	/* producer: ARM tap, monotonically increasing */
-	uint32_t read_idx;	/* consumer: Core 5 */
-	uint32_t injected;
-	uint32_t dropped;
-	uint32_t parsed;
-	uint32_t events;
+/* Offset 0xC8040 (12 * 2576 = 30912 bytes) */
+struct npu_audit_prebind_slot {
+	uint32_t seq;
+	uint16_t pkt_len;
+	uint8_t sport;
+	uint8_t flags;
+	uint8_t data[NPU_AUDIT_PREBIND_DATA_MAX];
+};
+
+/* ---------- ABI v4: Dual-Core NPU Hardware SQM (no FE IFC required) ---------- */
+#define NPU_SQM_CLASS_BT		0U
+#define NPU_SQM_CLASS_BULK		1U
+#define NPU_SQM_CLASS_Q4		2U
+#define NPU_SQM_CLASS_Q3		3U
+#define NPU_SQM_CLASS_Q2		4U
+#define NPU_SQM_CLASS_Q1		5U
+#define NPU_SQM_CLASS_Q0		6U
+#define NPU_SQM_CLASS_GAME		7U
+#define NPU_SQM_CLASS_COUNT		8U
+#define NPU_SQM_CLASS_INHERIT		0xffU
+
+#define NPU_SQM_FLOW_POL_CAP		2048U
+
+/* Dedicated QDMA ingress TRTCM meter IDs (64..71; 127 = bypass/none) */
+#define NPU_SQM_METER_DL_BULK		64U
+#define NPU_SQM_METER_DL_BT		65U
+#define NPU_SQM_METER_UL_BULK		66U
+#define NPU_SQM_METER_UL_BT		67U
+#define NPU_SQM_METER_DL_CEIL		68U
+#define NPU_SQM_METER_UL_CEIL		69U
+#define NPU_SQM_METER_DL_POLICY_Q3	70U
+#define NPU_SQM_METER_WED_CH8		71U
+#define NPU_SQM_CLIENT_METER_BASE	72U /* 72..125 (54 meters: 27 * ul/dl) */
+#define NPU_SQM_CLIENT_CAP		27U
+#define NPU_SQM_CLIENT_FLAG_EN		0x01U
+#define NPU_SQM_METER_NONE		0x7fU
+
+#define NPU_SQM_FLAG_DSCP_MARK		0x00000001U
+#define NPU_SQM_FLAG_RTT_PROBE		0x00000002U
+
+#define NPU_SQM_MODE_IDLE		0U
+#define NPU_SQM_MODE_GAME		1U
+#define NPU_SQM_MODE_CONGESTION		2U
+#define NPU_SQM_MODE_RTT		3U
+
+#define NPU_SQM_REASON_NONE		0U
+#define NPU_SQM_REASON_INIT		1U
+#define NPU_SQM_REASON_IDLE_RECOVER	2U
+#define NPU_SQM_REASON_GAME_ACTIVE	3U
+#define NPU_SQM_REASON_HIGH_LOAD	4U
+#define NPU_SQM_REASON_RTT_SPIKE	5U
+#define NPU_SQM_REASON_DISABLED		6U
+
+#define NPU_SQM_POL_VALID		0x01U
+#define NPU_SQM_POL_AUTO_DEMOTED	0x02U
+
+/* policy_qos_mode values for PPe-first policy route compatibility */
+#define NPU_SQM_POLICY_BYPASS		0U /* Default: do not rewrite policy/non-WAN FOE entries */
+#define NPU_SQM_POLICY_SHAPE_NO_CHAN	1U /* Shape QID/meter, never rewrite channel/egress */
+
+/* Offset 0xC6100 (32 bytes) - Lamport bakery lock for FOE word[10] */
+struct npu_audit_bakery_lock {
+	uint32_t choosing[4];
+	uint32_t ticket[4];
+};
+
+struct npu_sqm_v6_policy {
+	uint32_t src[4], dst[4];
+	uint16_t sport, dport;
+	uint8_t proto, cls;
+	uint16_t valid;
+	uint32_t ts_ms, seq;
+};
+
+/* Offset 0xC6000 (128 bytes) - starts with Peterson meter_lock at 0x5e6000 */
+struct npu_sqm_cfg {
+	struct npu_audit_sram_lock meter_lock;
+	uint32_t gen;
+	uint32_t enabled;
+	uint32_t ul_kbps;
+	uint32_t dl_kbps;
+	uint32_t bulk_pct_idle;
+	uint32_t bulk_pct_game;
+	uint32_t bt_pct_idle;
+	uint32_t bt_pct_game;
+	uint32_t bucket_kib;
+	uint32_t auto_demote_en;
+	uint32_t auto_demote_sec;
+	uint32_t game_hold_ms;
+	uint32_t wan_pse_port;
+	uint32_t wan_gdm_idx;
+	uint32_t flags;
+	uint32_t rtt_ms;
+	uint32_t rtt_base_ms;
+	uint32_t rtt_thresh_ms;
+	uint32_t rtt_ts_ms;
+	uint32_t wan_chan_override; /* 0=none, 1..32 => remap WAN FOE channel to (val-1) */
+	uint32_t wan_chan_orig;     /* original WAN FOE channel to restore on stop */
+	uint32_t wan_bank;
+	uint32_t wan_chan;
+	uint32_t lan_qdma0_chan;    /* 0=absent, 1..32=shaped channel plus one */
+	uint32_t wed_ch8_kbps;
+	uint32_t policy_qos_mode;   /* NPU_SQM_POLICY_BYPASS or NPU_SQM_POLICY_SHAPE_NO_CHAN */
+	uint32_t reserved[2];
+};
+
+struct npu_sqm_client_rule {
+	uint32_t ip;      /* host-order IPv4 */
+	uint32_t ul_kbps; /* 0 = unlimited */
+	uint32_t dl_kbps; /* 0 = unlimited */
+	uint32_t flags;   /* bit 0 = enabled */
+};
+
+struct npu_sqm_client_table {
+	uint32_t gen;         /* odd while updating, even when ready */
+	uint32_t count;       /* 0..NPU_SQM_CLIENT_CAP */
+	uint32_t active_mask; /* slots programmed by Core 4 */
+	uint32_t reserved;
+	struct npu_sqm_client_rule rules[NPU_SQM_CLIENT_CAP];
+};
+
+/* Offset 0xC7000 (256 bytes) */
+struct npu_sqm_stats {
+	uint32_t active;
+	uint32_t active_gen;
+	uint32_t game_active;
+	uint32_t game_flows;
+	uint32_t game_last_ms;
+	uint32_t mode_state;
+	uint32_t last_adjust_reason;
+	uint32_t last_adjust_ms;
+	uint32_t adjust_count;
+	uint32_t qdma0_bulk_kbps;
+	uint32_t qdma0_bt_kbps;
+	uint32_t qdma1_bulk_kbps;
+	uint32_t qdma1_bt_kbps;
+	uint32_t ul_bulk_kbps;
+	uint32_t ul_bt_kbps;
+	uint32_t wan_rx_kbps;
+	uint32_t wan_tx_kbps;
+	uint32_t lmgr_free_q0;
+	uint32_t lmgr_free_q1;
+	uint32_t pse_p7_oq;
+	uint32_t class_flows[NPU_SQM_CLASS_COUNT];
+	uint32_t class_rewrites[NPU_SQM_CLASS_COUNT];
+	uint32_t foe_rewrite_ok;
+	uint32_t foe_rewrite_fail;
+	uint32_t foe_rev_sync;
+	uint32_t foe_restored;
+	uint32_t auto_demoted;
+	uint32_t meter_prog_ok;
+	uint32_t meter_prog_fail;
+	uint32_t wed_qid_skipped;
+	uint32_t meter_pending;
+	uint32_t dl_bucket_kib;
+	uint32_t ul_bucket_kib;
+	uint32_t wifi_download_gen;
+	uint32_t policy_flows_shaped;
+	uint32_t policy_retires;
+	uint32_t sqm_sram_active;
+	uint32_t client_flows_limited;
+	uint32_t reserved[12];
+};
+
+/* Offset 0xE1000 (2048 * 40 = 81920 bytes) */
+struct npu_sqm_flow_pol {
+	uint32_t ip_lo;
+	uint32_t ip_hi;
+	uint16_t port_lo;
+	uint16_t port_hi;
+	uint8_t proto;
+	uint8_t ip_ver;
+	uint8_t sqm_class;
+	uint8_t flags;
+	uint32_t ts_ms;
+	uint32_t seq;
+	uint16_t app_idx;
+	uint16_t cat_idx;
+	uint32_t foe_hash_fwd;
+	uint32_t foe_hash_rev;
+	/* ARM writes only the committed seq it observed on conntrack/policy deletion. */
+	uint32_t retired_seq;
 };
 
 #define NPU_AUDIT_HTTP_TARGET_MAX	128U
@@ -487,10 +665,6 @@ _Static_assert(sizeof(struct npu_audit_l7_event) == 160, "l7 event size");
 _Static_assert(__builtin_offsetof(struct npu_audit_l7_event, host) == 64, "l7 host offset");
 _Static_assert(__builtin_offsetof(struct npu_audit_l7_event, payload_head) == 144, "l7 payload offset");
 _Static_assert(sizeof(struct npu_audit_client_set) == 208, "client set size");
-_Static_assert(sizeof(struct npu_audit_flow_rec_hdr) == 16, "flow rec hdr size");
-_Static_assert(sizeof(struct npu_audit_flow_rec) == 16, "flow rec size");
-_Static_assert(sizeof(struct npu_audit_client_traffic) == 32, "client traffic size");
-_Static_assert(sizeof(struct npu_audit_client_port) == 16, "client port size");
 _Static_assert(sizeof(struct npu_audit_core6_hdr) == 64, "core6 hdr size");
 _Static_assert(sizeof(struct npu_audit_rule) == 120, "rule size");
 _Static_assert(sizeof(struct npu_audit_rule_hit) == 112, "rule hit size");
@@ -501,20 +675,23 @@ _Static_assert(sizeof(struct npu_oaf_app) == 48, "oaf app size");
 _Static_assert(sizeof(struct npu_oaf_rule) == 28, "oaf rule size");
 _Static_assert(sizeof(struct npu_audit_event_class) == 8, "event class size");
 _Static_assert(sizeof(struct npu_audit_http_target) == 132, "http target size");
-_Static_assert(sizeof(struct npu_audit_sw_slot) == 2624, "sw slot size");
-_Static_assert(sizeof(struct npu_audit_sw_meta) == 32, "sw meta size");
-_Static_assert(NPU_AUDIT_OFF_HTTP_TARGETS + 128U * sizeof(struct npu_audit_http_target) <= NPU_AUDIT_OFF_SW_META, "sw meta overlap");
-_Static_assert(NPU_AUDIT_OFF_SW_META + sizeof(struct npu_audit_sw_meta) <= NPU_AUDIT_OFF_SW_EVENTS, "sw events overlap");
-_Static_assert(NPU_AUDIT_OFF_SW_EVENTS + NPU_AUDIT_SW_EVENT_CAP * 8U <= NPU_AUDIT_OFF_SW_RAW, "sw raw overlap");
-_Static_assert(NPU_AUDIT_OFF_SW_RAW + NPU_AUDIT_SW_RAW_CAP * sizeof(struct npu_audit_sw_slot) <= 0x100000U, "sw ring exceeds SHM");
+_Static_assert(sizeof(struct npu_audit_prebind_hdr) == 64, "prebind hdr size");
+_Static_assert(sizeof(struct npu_audit_prebind_slot) == 2576, "prebind slot size");
+_Static_assert(sizeof(struct npu_audit_bakery_lock) == 32, "bakery lock size");
+_Static_assert(sizeof(struct npu_sqm_v6_policy) == 48, "sqm v6 policy size");
+_Static_assert(sizeof(struct npu_sqm_cfg) == 128, "sqm cfg size");
+_Static_assert(sizeof(struct npu_sqm_client_rule) == 16, "sqm client rule size");
+_Static_assert(sizeof(struct npu_sqm_client_table) == 448, "sqm client table size");
+_Static_assert(sizeof(struct npu_sqm_stats) == 256, "sqm stats size");
+_Static_assert(sizeof(struct npu_sqm_flow_pol) == 40, "sqm flow pol size");
 _Static_assert(sizeof(struct npu_oaf_app_count) == 12, "oaf app count size");
 _Static_assert(sizeof(struct npu_oaf_top_app) == 16, "oaf top app size");
 _Static_assert(sizeof(struct npu_oaf_edge) == 16, "oaf edge size");
 _Static_assert(sizeof(struct npu_audit_oaf_telem) == 3988, "oaf telemetry size");
-_Static_assert(NPU_AUDIT_OFF_CLIENT_SETS + NPU_AUDIT_MAX_CLIENTS * sizeof(struct npu_audit_client_set) <= NPU_AUDIT_OFF_CLIENT_TRAFFIC, "client sets overlap");
-_Static_assert(NPU_AUDIT_OFF_CLIENT_TRAFFIC + NPU_AUDIT_MAX_CLIENTS * sizeof(struct npu_audit_client_traffic) <= NPU_AUDIT_OFF_CLIENT_PORTS, "client traffic overlap");
-_Static_assert(NPU_AUDIT_OFF_CLIENT_PORTS + NPU_AUDIT_MAX_CLIENTS * NPU_AUDIT_PORTS_PER_CLIENT * sizeof(struct npu_audit_client_port) <= NPU_AUDIT_OFF_CORE6_HDR, "client ports overlap");
-_Static_assert(NPU_AUDIT_OFF_OAF_TELEM + sizeof(struct npu_audit_oaf_telem) <= NPU_AUDIT_OFF_OAF_APP_COUNTS, "oaf telem overlap");
+_Static_assert(sizeof(struct npu_audit_flow_rec_hdr) == 16, "flow rec hdr size");
+_Static_assert(sizeof(struct npu_audit_flow_rec) == 16, "flow rec size");
+_Static_assert(sizeof(struct npu_audit_client_traffic) == 32, "client traffic size");
+_Static_assert(sizeof(struct npu_audit_client_port) == 16, "client port size");
 
 _Static_assert(NPU_AUDIT_OFF_HDR + sizeof(struct npu_audit_hdr) <= NPU_AUDIT_OFF_SRAM_LOCK, "hdr overlap");
 _Static_assert(NPU_AUDIT_OFF_SRAM_LOCK + sizeof(struct npu_audit_sram_lock) <= NPU_AUDIT_OFF_STATS, "lock overlap");
@@ -527,15 +704,28 @@ _Static_assert(NPU_AUDIT_OFF_FOE_PKT_CNT + NPU_AUDIT_FOE_MAX <= NPU_AUDIT_OFF_FO
 _Static_assert(NPU_AUDIT_OFF_FOE_SIG + NPU_AUDIT_FOE_MAX * sizeof(uint16_t) <= NPU_AUDIT_OFF_SEEN_SIG, "foe sig overlap");
 _Static_assert(NPU_AUDIT_OFF_SEEN_SIG + NPU_AUDIT_FOE_MAX * sizeof(uint16_t) <= NPU_AUDIT_OFF_CLIENT_SETS, "seen sig overlap");
 _Static_assert(NPU_AUDIT_OFF_CLIENT_SETS + NPU_AUDIT_MAX_CLIENTS * sizeof(struct npu_audit_client_set) <= NPU_AUDIT_OFF_CORE6_HDR, "sets overlap");
+_Static_assert(NPU_AUDIT_OFF_CLIENT_SETS + NPU_AUDIT_MAX_CLIENTS * sizeof(struct npu_audit_client_set) <= NPU_AUDIT_OFF_CLIENT_TRAFFIC, "client sets overlap");
+_Static_assert(NPU_AUDIT_OFF_CLIENT_TRAFFIC + NPU_AUDIT_MAX_CLIENTS * sizeof(struct npu_audit_client_traffic) <= NPU_AUDIT_OFF_CLIENT_PORTS, "client traffic overlap");
+_Static_assert(NPU_AUDIT_OFF_CLIENT_PORTS + NPU_AUDIT_MAX_CLIENTS * NPU_AUDIT_PORTS_PER_CLIENT * sizeof(struct npu_audit_client_port) <= NPU_AUDIT_OFF_CORE6_HDR, "client ports overlap");
 _Static_assert(NPU_AUDIT_OFF_CORE6_HDR + sizeof(struct npu_audit_core6_hdr) <= NPU_AUDIT_OFF_RULES, "core6 hdr overlap");
 _Static_assert(NPU_AUDIT_OFF_RULES + NPU_AUDIT_MAX_RULES * sizeof(struct npu_audit_rule) <= NPU_AUDIT_OFF_RULE_HITS, "rules overlap");
 _Static_assert(NPU_AUDIT_OFF_RULE_HITS + NPU_AUDIT_RULE_HIT_CAP * sizeof(struct npu_audit_rule_hit) <= NPU_AUDIT_OFF_RISK, "rule hits overlap");
-_Static_assert(NPU_AUDIT_OFF_RISK + sizeof(struct npu_audit_risk) <= NPU_AUDIT_OFF_OAF_DB, "risk overlap");
+_Static_assert(NPU_AUDIT_OFF_RISK + sizeof(struct npu_audit_risk) <= NPU_AUDIT_OFF_CLIENT_V6, "risk overlap");
+_Static_assert(NPU_AUDIT_OFF_CLIENT_V6 + NPU_AUDIT_MAX_CLIENTS * 16U <= NPU_AUDIT_OFF_SQM_V6, "client v6 overlap");
+_Static_assert(NPU_AUDIT_OFF_SQM_V6 + NPU_SQM_V6_CAP * sizeof(struct npu_sqm_v6_policy) <= NPU_AUDIT_OFF_OAF_DB, "sqm v6 overlap");
 _Static_assert(NPU_AUDIT_OFF_OAF_DB + NPU_AUDIT_OAF_DB_MAX <= NPU_AUDIT_OFF_EVENT_CLASS, "oaf db overlap");
 _Static_assert(NPU_AUDIT_OFF_EVENT_CLASS + NPU_AUDIT_L7_CAP * sizeof(struct npu_audit_event_class) <= NPU_AUDIT_OFF_OAF_TELEM, "event class overlap");
 _Static_assert(NPU_AUDIT_OFF_OAF_TELEM + sizeof(struct npu_audit_oaf_telem) <= NPU_AUDIT_OFF_OAF_APP_COUNTS, "oaf telemetry overlap");
-_Static_assert(NPU_AUDIT_OFF_OAF_APP_COUNTS + NPU_OAF_MAX_APPS * sizeof(struct npu_oaf_app_count) <= NPU_AUDIT_OFF_HTTP_TARGETS, "oaf app counts overlap");
-_Static_assert(NPU_AUDIT_OFF_HTTP_TARGETS + NPU_AUDIT_L7_CAP * sizeof(struct npu_audit_http_target) <= 0x100000U, "http targets outside shm");
+_Static_assert(NPU_AUDIT_OFF_OAF_APP_COUNTS + NPU_OAF_MAX_APPS * sizeof(struct npu_oaf_app_count) <= NPU_AUDIT_OFF_SQM_CFG, "oaf app counts overlap");
+_Static_assert(NPU_AUDIT_OFF_SQM_CFG + sizeof(struct npu_sqm_cfg) <= NPU_AUDIT_OFF_FOE_LOCK, "sqm cfg overlap");
+_Static_assert(NPU_AUDIT_OFF_FOE_LOCK + sizeof(struct npu_audit_bakery_lock) <= NPU_AUDIT_OFF_SQM_STATS, "foe lock overlap");
+_Static_assert(NPU_AUDIT_OFF_SQM_STATS + sizeof(struct npu_sqm_stats) <= NPU_AUDIT_OFF_PREBIND_RING, "sqm stats overlap");
+_Static_assert(NPU_AUDIT_OFF_PREBIND_RING + sizeof(struct npu_audit_prebind_hdr) + NPU_AUDIT_PREBIND_CAP * sizeof(struct npu_audit_prebind_slot) <= NPU_AUDIT_OFF_HTTP_TARGETS, "prebind ring overlap");
+_Static_assert(NPU_AUDIT_OFF_HTTP_TARGETS + NPU_AUDIT_L7_CAP * sizeof(struct npu_audit_http_target) <= NPU_AUDIT_OFF_SQM_FLOW_POL, "http targets overlap");
+_Static_assert(NPU_AUDIT_OFF_SQM_FLOW_POL + NPU_SQM_FLOW_POL_CAP * sizeof(struct npu_sqm_flow_pol) <= NPU_AUDIT_OFF_SQM_FOE_MARK, "sqm flow pol overlap");
+_Static_assert(NPU_AUDIT_OFF_SQM_FOE_MARK + NPU_AUDIT_FOE_MAX <= NPU_AUDIT_OFF_POL_READY, "sqm foe mark overlap");
+_Static_assert(NPU_AUDIT_OFF_POL_READY + 4U <= NPU_AUDIT_OFF_SQM_CLIENTS, "pol ready overlap");
+_Static_assert(NPU_AUDIT_OFF_SQM_CLIENTS + sizeof(struct npu_sqm_client_table) <= 0x100000U, "sqm clients outside shm");
 #endif
 
 #endif /* NPU_AUDIT_ABI_H */

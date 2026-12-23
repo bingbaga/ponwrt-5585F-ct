@@ -5,50 +5,11 @@ STOP=10
 
 CLI=/usr/sbin/airoha-npu-audit
 RULES=/var/run/airoha-npu-audit.rules
+SQM_CLIENTS=/var/run/airoha-npu-audit.sqm_clients
 SETTINGS=/var/run/airoha-npu-audit.settings
 OAF_DB=/etc/airoha-npu-audit/oaf.db
 OAF_CFG=/etc/airoha-npu-audit/custom_oaf.cfg
-TAP_PID=/var/run/airoha-npu-audit.tap.pid
-TAP_IFACES='br-lan eth0 lan1 lan2 lan3 lan4 phy0-ap0 phy1-ap0'
-
-stop_tap() {
-	local pid tries=0
-
-	[ -f "$TAP_PID" ] && kill "$(cat "$TAP_PID")" 2>/dev/null
-	rm -f "$TAP_PID"
-	# Core 5 resets the counters on start. Drain the previous producer
-	# before that reset, including a tap in the middle of publishing.
-	for pid in $(pgrep -f "^$CLI tap"); do kill "$pid" 2>/dev/null; done
-	while pgrep -f "^$CLI tap" >/dev/null; do
-		tries=$((tries + 1))
-		[ "$tries" -le 20 ] || return 1
-		sleep 0.1
-	done
-	return 0
-}
-
-start_tap() {
-	local iface args=""
-	for iface in $TAP_IFACES; do
-		args="$args --ifname $iface"
-	done
-	# The tap is restarted when it exits, and its exit statistics go to the
-	# system log: without them a failed packet filter left no trace and the
-	# first-packet channel stayed down until the next service start.
-	: > "$TAP_PID"
-	(
-		while [ -f "$TAP_PID" ]; do
-			# shellcheck disable=SC2086 # interfaces are separate arguments
-			"$CLI" tap $args 2>&1 | logger -t airoha-npu-audit-tap
-			[ -f "$TAP_PID" ] || break
-			logger -t airoha-npu-audit-tap "tap exited, restarting"
-			sleep 2
-		done
-	# Detached from the caller's pipes: a service start from an apk
-	# hook would otherwise wait for the loop forever.
-	) >/dev/null 2>&1 &
-	echo $! > "$TAP_PID"
-}
+SQM_QOS=/sys/kernel/debug/ppe/sqm_qos
 
 load_settings() {
 	config_load airoha_npu_audit
@@ -59,6 +20,164 @@ load_settings() {
 	config_get flow_flood global flow_flood_thresh 128
 	config_get samples global max_sample_pkts 8
 	settings="$dpi_mode $port_scan $fanout $flow_flood $samples"
+
+	config_get_bool sqm_enabled sqm_global enabled 0
+	config_get sqm_ul sqm_global ul_kbps 100000
+	config_get sqm_dl sqm_global dl_kbps 500000
+	config_get sqm_bulk_idle sqm_global bulk_pct_idle 95
+	config_get sqm_bulk_game sqm_global bulk_pct_game 60
+	config_get sqm_bt_idle sqm_global bt_pct_idle 70
+	config_get sqm_bt_game sqm_global bt_pct_game 25
+	config_get sqm_bucket sqm_global bucket_kib 128
+	config_get sqm_hold sqm_global game_hold_ms 3000
+	config_get_bool sqm_demote sqm_global auto_demote 0
+	config_get sqm_demote_sec sqm_global auto_demote_sec 3
+	config_get_bool sqm_wred sqm_global wred 1
+	config_get sqm_wed_ch8 sqm_global wed_ch8_kbps 0
+	config_get sqm_policy_mode sqm_global policy_qos_mode 0
+	config_get_bool sqm_rtt_probe sqm_global rtt_probe 0
+	config_get sqm_rtt_thresh sqm_global rtt_thresh_ms 15
+	config_get_bool sqm_dscp sqm_global dscp_mark 0
+	config_get sqm_wan_if sqm_global wan_if ''
+}
+
+resolve_phys_dev() {
+	local d="$1" phys=""
+	[ -n "$d" ] || return 0
+	case "$d" in
+		pppoe-*)
+			local ifname="${d#pppoe-}"
+			phys="$(ubus call "network.interface.${ifname}" status 2>/dev/null | jsonfilter -q -e '@.device' 2>/dev/null)"
+			[ -n "$phys" ] && d="$phys"
+			;;
+	esac
+	if [ ! -e "/sys/class/net/${d%%.*}/device" ] && [ ! -r "/sys/class/net/${d%%.*}/phys_port_name" ]; then
+		local low
+		for low in "/sys/class/net/$d"/lower_*; do
+			[ -e "$low" ] || continue
+			d="${low##*/lower_}"
+			break
+		done
+	fi
+	printf '%s' "${d%%.*}"
+}
+
+detect_wan_hw() {
+	local dev="$sqm_wan_if"
+	wan_bank=1
+	wan_chan=2
+	wan_pse=2
+	wan_gdm=1
+
+	if [ -z "$dev" ] && [ -r /proc/net/route ]; then
+		dev="$(awk '$2 == "00000000" && $1 != "lo" && $1 != "br-lan" { print $1; exit }' /proc/net/route 2>/dev/null)"
+	fi
+	dev="$(resolve_phys_dev "$dev")"
+	[ -n "$dev" ] && [ -r "$SQM_QOS" ] || return 0
+
+	local line gdm qdma ch
+	line="$(grep "^port ${dev} " "$SQM_QOS" | head -n 1)"
+	if [ -n "$line" ]; then
+		gdm="$(echo "$line" | sed -n 's/.*gdm=\([0-9]*\).*/\1/p')"
+		qdma="$(echo "$line" | sed -n 's/.*qdma=\([0-9]*\).*/\1/p')"
+		ch="$(echo "$line" | sed -n 's/.*chan=\([0-9]*\).*/\1/p')"
+		[ -n "$gdm" ] && wan_gdm="$gdm"
+		[ -n "$qdma" ] && wan_bank="$qdma"
+		[ -n "$ch" ] && wan_chan="$ch"
+		case "$wan_gdm" in
+			1) wan_pse=1 ;;
+			2) wan_pse=2 ;;
+			3) wan_pse=8 ;;
+			4) wan_pse=9 ;;
+		esac
+	fi
+}
+
+reset_sqm() {
+	"$CLI" sqm-apply --enabled 0 >/dev/null 2>&1 || true
+	"$CLI" sqm-clients-load /dev/null >/dev/null 2>&1 || true
+	# Wait for Core 4 to finish sqm_disable_all_meters() before kernel reset
+	# grabs meter_lock for the long 64..126 sweep (avoids 500us lock timeouts).
+	if "$CLI" status --json 2>/dev/null | grep -q '"running":true'; then
+		local i=0
+		if command -v usleep >/dev/null 2>&1; then
+			while [ "$i" -lt 20 ]; do
+				"$CLI" status --json 2>/dev/null | grep -q '"active":0' && break
+				i=$((i + 1))
+				usleep 50000
+			done
+		else
+			while [ "$i" -lt 2 ]; do
+				"$CLI" status --json 2>/dev/null | grep -q '"active":0' && break
+				i=$((i + 1))
+				sleep 1
+			done
+		fi
+	fi
+	if [ -w "$SQM_QOS" ]; then
+		echo reset > "$SQM_QOS" 2>/dev/null || true
+	fi
+}
+
+append_sqm_client() {
+	local section="$1" c_enabled ip ul dl
+	config_get_bool c_enabled "$section" enabled 0
+	[ "$c_enabled" = 1 ] || return 0
+	config_get ip "$section" ip
+	config_get ul "$section" ul_kbps 0
+	config_get dl "$section" dl_kbps 0
+	case "$ip" in ''|*[![:digit:].]*) client_error=1; return ;; esac
+	case "$ul" in ''|*[![:digit:]]*) client_error=1; return ;; esac
+	case "$dl" in ''|*[![:digit:]]*) client_error=1; return ;; esac
+	[ "$ul" -gt 0 ] || [ "$dl" -gt 0 ] || return 0
+	printf '%s %s %s\n' "$ip" "$ul" "$dl" >> "$clients_tmp" || client_error=1
+}
+
+generate_sqm_clients() {
+	local clients_tmp client_error=0
+	umask 077
+	clients_tmp=$(mktemp "${SQM_CLIENTS}.XXXXXX") || return 1
+	config_foreach append_sqm_client client_limit
+	if [ "$client_error" != 0 ]; then
+		rm -f "$clients_tmp"
+		return 1
+	fi
+	mv -f "$clients_tmp" "$SQM_CLIENTS"
+}
+
+apply_sqm() {
+	if [ "$sqm_enabled" != 1 ]; then
+		reset_sqm
+		return 0
+	fi
+	detect_wan_hw
+	if [ -w "$SQM_QOS" ]; then
+		echo "wred ${wan_bank} ${sqm_wred}" > "$SQM_QOS" 2>/dev/null || true
+		echo "chan ${wan_bank} ${wan_chan} ${sqm_ul} ${sqm_bucket} sp2wrr6" > "$SQM_QOS" 2>/dev/null || return 1
+	fi
+	generate_sqm_clients || return 1
+	"$CLI" sqm-clients-load "$SQM_CLIENTS" || return 1
+	"$CLI" sqm-apply \
+		--enabled 1 \
+		--ul-kbps "$sqm_ul" \
+		--dl-kbps "$sqm_dl" \
+		--bulk-pct-idle "$sqm_bulk_idle" \
+		--bulk-pct-game "$sqm_bulk_game" \
+		--bt-pct-idle "$sqm_bt_idle" \
+		--bt-pct-game "$sqm_bt_game" \
+		--bucket-kib "$sqm_bucket" \
+		--game-hold-ms "$sqm_hold" \
+		--wan-pse-port "$wan_pse" \
+		--wan-gdm-idx "$wan_gdm" \
+		--wan-bank "$wan_bank" \
+		--wan-chan "$wan_chan" \
+		--wed-ch8-kbps "$sqm_wed_ch8" \
+		--policy-qos-mode "$sqm_policy_mode" \
+		--auto-demote "$sqm_demote" \
+		--auto-demote-sec "$sqm_demote_sec" \
+		--rtt-probe "$sqm_rtt_probe" \
+		--rtt-thresh-ms "$sqm_rtt_thresh" \
+		--dscp-mark "$sqm_dscp" || return 1
 }
 
 append_rule() {
@@ -88,36 +207,32 @@ generate_rules() {
 
 start() {
 	load_settings
-	[ "$enabled" = 1 ] || return 0
+	[ "$enabled" = 1 ] || [ "$sqm_enabled" = 1 ] || return 0
 	generate_rules || return 1
-	stop_tap || return 1
-	# The NPU audit header can still be unset when this early service runs;
-	# retry a few times before giving up.
+	local start_dpi="$dpi_mode"
+	[ "$enabled" = 1 ] || start_dpi=0
 	tries=0
-	until "$CLI" start --dpi-mode "$dpi_mode" --port-scan "$port_scan" \
+	until "$CLI" start --dpi-mode "$start_dpi" --port-scan "$port_scan" \
 		--fanout "$fanout" --flow-flood "$flow_flood" \
 		--max-sample-pkts "$samples" --rules "$RULES" \
 		--oaf-db "$OAF_DB" --oaf-cfg "$OAF_CFG"; do
 		tries=$((tries + 1))
-		[ "$tries" -lt 10 ] || {
-			"$CLI" status --json | grep -q '"running":true' && start_tap
-			return 1
-		}
+		[ "$tries" -lt 10 ] || return 1
 		sleep 2
 	done
 	printf '%s\n' "$settings" > "$SETTINGS"
-	start_tap
+	apply_sqm
 }
 
 stop() {
-	stop_tap || return 1
+	reset_sqm
 	"$CLI" stop || return 1
 	rm -f "$SETTINGS"
 }
 
 reload() {
 	load_settings
-	if [ "$enabled" != 1 ]; then
+	if [ "$enabled" != 1 ] && [ "$sqm_enabled" != 1 ]; then
 		stop
 		return $?
 	fi
@@ -125,7 +240,8 @@ reload() {
 		"$CLI" status --json | grep -q '"running":true'; then
 		generate_rules || return 1
 		"$CLI" rules-load "$RULES" || return 1
-		"$CLI" oaf-load --oaf-db "$OAF_DB" --oaf-cfg "$OAF_CFG"
+		"$CLI" oaf-load --oaf-db "$OAF_DB" --oaf-cfg "$OAF_CFG" || return 1
+		apply_sqm
 	else
 		start
 	fi
