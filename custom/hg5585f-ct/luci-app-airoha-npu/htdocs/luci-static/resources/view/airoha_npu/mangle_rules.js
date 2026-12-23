@@ -517,6 +517,8 @@ return view.extend({
 			clockEl.textContent = formatClock(new Date(now));
 
 			/* Status badges */
+			var ifcRedirect = (st.ifc_redirect_enabled != null) ? Number(st.ifc_redirect_enabled) : Number(st.ifc_enabled || 0);
+			var ifcSqmMib = Number(st.ifc_sqm_mib_active || 0);
 			if (st.last_error) {
 				dotEl.className = 'npup-dot npup-dot-err';
 				mainBadgeEl.className = 'npup-badge npup-badge-err';
@@ -529,7 +531,7 @@ return view.extend({
 				dotEl.className = 'npup-dot npup-dot-err';
 				mainBadgeEl.className = 'npup-badge npup-badge-warn';
 				mainBadgeEl.textContent = _('PPe-first 不可用（Linux 回退）');
-			} else if (st.ifc_enabled) {
+			} else if (ifcRedirect) {
 				dotEl.className = 'npup-dot npup-dot-err';
 				mainBadgeEl.className = 'npup-badge npup-badge-err';
 				mainBadgeEl.textContent = _('FE IFC 必须关闭（冲突回退）');
@@ -543,8 +545,16 @@ return view.extend({
 				mainBadgeEl.textContent = _('PPe-first 待命（无活跃 mark）');
 			}
 
-			ifcBadgeEl.className = st.ifc_enabled ? 'npup-badge npup-badge-err' : 'npup-badge npup-badge-off';
-			ifcBadgeEl.textContent = st.ifc_enabled ? _('FE IFC 开启（冲突）') : _('FE IFC 关闭');
+			if (ifcRedirect) {
+				ifcBadgeEl.className = 'npup-badge npup-badge-err';
+				ifcBadgeEl.textContent = _('FE IFC 开启（冲突）');
+			} else if (ifcSqmMib) {
+				ifcBadgeEl.className = 'npup-badge npup-badge-ok';
+				ifcBadgeEl.textContent = _('FE IFC 只计数（SQM MIB）');
+			} else {
+				ifcBadgeEl.className = 'npup-badge npup-badge-off';
+				ifcBadgeEl.textContent = _('FE IFC 关闭');
+			}
 
 			metaBadgesEl.innerHTML = '';
 			metaBadgesEl.appendChild(E('span', { 'class': 'npup-badge npup-badge-off npup-mono' },
@@ -586,10 +596,10 @@ return view.extend({
 				kpiHealthVal.style.color = 'var(--npup-err)';
 				kpiHealthVal.textContent = _('应用错误');
 				kpiHealthSub.textContent = st.last_error;
-			} else if (st.ifc_enabled) {
+			} else if (ifcRedirect) {
 				kpiHealthVal.style.color = 'var(--npup-err)';
 				kpiHealthVal.textContent = _('FE IFC 冲突');
-				kpiHealthSub.textContent = _('FE IFC 必须关闭才能启用 PPe-first');
+				kpiHealthSub.textContent = _('FE IFC 重定向必须关闭才能启用 PPe-first');
 			} else if (deltaCommitErr > 0 || deltaCollisions > 0 || deltaFallback > 0) {
 				kpiHealthVal.style.color = 'var(--npup-warn)';
 				var warns = [];
@@ -873,7 +883,8 @@ return view.extend({
 				return _('仅回退：未选择策略路由');
 			if (!initialStatus.ppe_status_available)
 				return _('仅回退：PPe-first 状态不可用');
-			if (initialStatus.ifc_enabled)
+			var initIfcRedirect = (initialStatus.ifc_redirect_enabled != null) ? Number(initialStatus.ifc_redirect_enabled) : Number(initialStatus.ifc_enabled || 0);
+			if (initIfcRedirect)
 				return _('仅回退：FE IFC 必须关闭');
 			return _('PPe-first 候选：首包由 Linux 判断，成熟 IPv4 TCP/UDP 流自动绑定去程及 Wi-Fi / 跨 GDM 回程单向 PPe FOE；冲突或不受支持时回退 Linux');
 		};

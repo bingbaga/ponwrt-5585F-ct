@@ -14,7 +14,7 @@ ppe_value() {
 
 get_status() {
 	local enabled rule_count enabled_rule_count
-	local ppe_status_available ifc_enabled policy_generation policy_marks policy_active_marks
+	local ppe_status_available ifc_enabled ifc_redirect_enabled ifc_sqm_mib_active policy_generation policy_marks policy_active_marks
 	local policy_candidates policy_bound policy_pending policy_commit_errors
 	local policy_removed policy_collisions policy_stale policy_fallback policy_flushes
 	local policy_max_flows ppe_policy_active nft_active last_error
@@ -62,6 +62,10 @@ get_status() {
 
 	ifc_enabled=$(ppe_value ifc_enabled)
 	[ -n "$ifc_enabled" ] || ifc_enabled=0
+	ifc_redirect_enabled=$(ppe_value ifc_redirect_enabled)
+	[ -n "$ifc_redirect_enabled" ] || ifc_redirect_enabled="$ifc_enabled"
+	ifc_sqm_mib_active=$(ppe_value ifc_sqm_mib_active)
+	[ -n "$ifc_sqm_mib_active" ] || ifc_sqm_mib_active=0
 	policy_generation=$(ppe_value policy_generation)
 	policy_marks=$(ppe_value policy_marks)
 	policy_candidates=$(ppe_value policy_candidates)
@@ -77,13 +81,14 @@ get_status() {
 
 	ppe_policy_active=0
 	if [ "${enabled:-0}" = 1 ] && [ "$ppe_status_available" = 1 ] &&
-	   [ "${ifc_enabled:-1}" = 0 ] && [ "${policy_marks:-0}" -gt 0 ] 2>/dev/null; then
+	   [ "${ifc_redirect_enabled:-1}" = 0 ] && [ "${policy_marks:-0}" -gt 0 ] 2>/dev/null; then
 		ppe_policy_active=1
 	fi
 
-	printf '{"enabled":%s,"engine":"ppe","nft_active":%s,"last_error":"%s","ppe_status_available":%s,"ppe_policy_active":%s,"ifc_enabled":%s,"policy_generation":%s,"policy_marks":%s,"policy_active_marks":"%s","policy_candidates":%s,"policy_bound":%s,"policy_pending":%s,"policy_commit_errors":%s,"policy_removed":%s,"policy_collisions":%s,"policy_stale":%s,"policy_fallback":%s,"policy_flushes":%s,"policy_max_flows":%s,"rule_count":%s,"enabled_rule_count":%s}\n' \
+	printf '{"enabled":%s,"engine":"ppe","nft_active":%s,"last_error":"%s","ppe_status_available":%s,"ppe_policy_active":%s,"ifc_enabled":%s,"ifc_redirect_enabled":%s,"ifc_sqm_mib_active":%s,"policy_generation":%s,"policy_marks":%s,"policy_active_marks":"%s","policy_candidates":%s,"policy_bound":%s,"policy_pending":%s,"policy_commit_errors":%s,"policy_removed":%s,"policy_collisions":%s,"policy_stale":%s,"policy_fallback":%s,"policy_flushes":%s,"policy_max_flows":%s,"rule_count":%s,"enabled_rule_count":%s}\n' \
 		"${enabled:-0}" "${nft_active:-0}" "$last_error" \
 		"${ppe_status_available:-0}" "${ppe_policy_active:-0}" "${ifc_enabled:-0}" \
+		"${ifc_redirect_enabled:-0}" "${ifc_sqm_mib_active:-0}" \
 		"${policy_generation:-0}" "${policy_marks:-0}" "${policy_active_marks:-}" \
 		"${policy_candidates:-0}" "${policy_bound:-0}" "${policy_pending:-0}" \
 		"${policy_commit_errors:-0}" "${policy_removed:-0}" \

@@ -85,6 +85,9 @@ class LuCiPolicyContractTest(unittest.TestCase):
         self.assertIn("sortable = true", rules)
         self.assertIn("PPe-first", rules)
         self.assertIn("FE IFC 必须关闭", rules)
+        self.assertIn("ifc_redirect_enabled", rules)
+        self.assertIn("ifc_sqm_mib_active", rules)
+        self.assertIn("FE IFC 只计数（SQM MIB）", rules)
         self.assertIn("不可用", rules)
         self.assertIn("已绑定", rules)
         self.assertIn("冲突", rules)
@@ -132,6 +135,8 @@ class LuCiPolicyContractTest(unittest.TestCase):
             "ppe_status_available",
             "ppe_policy_active",
             "ifc_enabled",
+            "ifc_redirect_enabled",
+            "ifc_sqm_mib_active",
             "policy_marks",
             "policy_active_marks",
             "policy_candidates",
@@ -172,6 +177,56 @@ class LuCiPolicyContractTest(unittest.TestCase):
             self.assertEqual(payload["last_error"], "")
             self.assertNotIn("npu_enabled", payload)
             self.assertNotIn("ppe_direct_ok", payload)
+            self.assertEqual(payload["ifc_redirect_enabled"], 0)
+            self.assertEqual(payload["ifc_sqm_mib_active"], 0)
+
+    def test_status_rpc_allows_count_only_sqm_mib_without_false_conflict(self):
+        rpc = ROOT / "npu-policy/files/usr/libexec/rpcd/luci.npu_policy"
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR", "/data/tmp")) as tmp:
+            bin_dir = pathlib.Path(tmp) / "bin"
+            bin_dir.mkdir()
+            fake_uci = bin_dir / "uci"
+            fake_uci.write_text("#!/bin/sh\nif [ \"$3\" = \"npu_policy.settings.enabled\" ]; then echo 1; fi\n")
+            fake_uci.chmod(0o755)
+            status_file = pathlib.Path(tmp) / "policy_status"
+            status_file.write_text(
+                "policy_engine=ppe\nifc_enabled=1\nifc_redirect_enabled=0\n"
+                "ifc_sqm_mib_active=1\npolicy_marks=1\npolicy_max_flows=2048\n"
+            )
+            env = os.environ.copy()
+            env.update({
+                "PATH": f"{bin_dir}:{env.get('PATH', '')}",
+                "NPU_PPE_STATUS_FILE": str(status_file),
+                "NPU_PPE_MARKS_FILE": os.path.join(tmp, "missing_marks"),
+                "NPU_POLICY_STATE": tmp,
+            })
+            res = subprocess.run(
+                ["/bin/sh", str(rpc), "call", "getStatus"],
+                env=env,
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            payload = json.loads(res.stdout)
+            self.assertEqual(payload["ifc_enabled"], 1)
+            self.assertEqual(payload["ifc_redirect_enabled"], 0)
+            self.assertEqual(payload["ifc_sqm_mib_active"], 1)
+            self.assertEqual(payload["ppe_policy_active"], 1)
+
+            status_file.write_text(
+                "policy_engine=ppe\nifc_enabled=1\nifc_redirect_enabled=1\n"
+                "ifc_sqm_mib_active=0\npolicy_marks=1\npolicy_max_flows=2048\n"
+            )
+            res2 = subprocess.run(
+                ["/bin/sh", str(rpc), "call", "getStatus"],
+                env=env,
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(res2.returncode, 0, res2.stderr)
+            payload2 = json.loads(res2.stdout)
+            self.assertEqual(payload2["ifc_redirect_enabled"], 1)
+            self.assertEqual(payload2["ppe_policy_active"], 0)
 
     def test_package_preserves_lists_and_uses_procd_trigger(self):
         makefile = (ROOT / "npu-policy/Makefile").read_text()
@@ -187,9 +242,9 @@ class LuCiPolicyContractTest(unittest.TestCase):
         # The plugin is our own copy under custom/, no download or release arithmetic.
         makefile = (OVERLAY / "Makefile").read_text()
         self.assertIn("PKG_VERSION:=1.5.6", makefile)
-        self.assertIn("PKG_RELEASE:=14", makefile)
+        self.assertIn("PKG_RELEASE:=15", makefile)
         self.assertIn("grep -qx 'PKG_VERSION:=1.5.6'", script)
-        self.assertIn("grep -qx 'PKG_RELEASE:=14'", script)
+        self.assertIn("grep -qx 'PKG_RELEASE:=15'", script)
         self.assertNotIn("git clone --no-checkout", script)
         self.assertIn('"luci.npu_policy"', script)
         self.assertNotIn("NPU_POLICY_PATCH_SRC", script)
