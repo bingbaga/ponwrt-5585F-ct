@@ -9,7 +9,7 @@
 
 ## 1. 背景与总体目标
 
-在 AN7581 平台上，纯 PPE（Packet Processing Engine）硬件 FOE 表项仅面向固定偏移改写（MAC/NAT/VLAN/PPPoE/DS-Lite/6RD），无公开的 50~70 字节 VXLAN 封装模板表编程模型；但 AN7581 内置 8 核 RISC-V NPU（Xessor），在 HG5585F-CT 所跑的原厂 98K MT7916 RX-only 固件下有 **3 个核心（Core 4 / 5 / 6）完全空闲**，且 `QDMA0` 高 16 条收包环中有 **5 条（`RX16 ~ RX20`）未被 ARM64 中断接管**。
+在 AN7581 平台上，纯 PPE（Packet Processing Engine）硬件 FOE 表项仅面向固定偏移改写（MAC/NAT/VLAN/PPPoE/DS-Lite/6RD），无公开的 50~70 字节 VXLAN 封装模板表编程模型；但 AN7581 内置 8 核 RISC-V NPU（Xessor），在 HG5585F-CT 的 MT7916 RX-only 固件（现已切换为开源 `ClankerNPU`）下有 **4 个核心（Core 4 / 5 / 6 / 7）可释放给 AMP 热加载核池**，且 `QDMA0` 高 16 条收包环中有 **5 条（`RX16 ~ RX20`）未被 ARM64 中断接管**。
 
 本实施文档旨在规划一条**零侵入原厂 Wi-Fi 固件、可演进、可回滚、且与 `sqm-npu` 和 OAF 流量审计零冲突共存**的 NPU 数据面卸载落地方案：
 
@@ -34,7 +34,7 @@
 | **Core 1** | 原厂 98K 固件 | `0x84000000` | MT7916 5GHz RX 流水线前段（禁止改动） |
 | **Core 2** | 原厂 98K 固件 | `0x84000000` | MT7916 5GHz RX 双核快流水线后段 `npu_offload_5G_2`（禁止改动） |
 | **Core 3** | 原厂 98K 固件 | `0x84000000` | MT7916 2.4GHz RX 卸载 `core3_wifi_init_wrapper`（禁止改动） |
-| **Core 7** | 原厂 98K 固件 | `0x84000000` | 98K 公共辅助主循环 `core7_main`（禁止改动） |
+| **Core 7** | AMP Stub 空闲核池 | `0x84400000` | 已自 `892534bd92` 起从主固件释放进 AMP 热加载核池（`aux_cores_mask=0xf0`，16 KiB 对称栈 `0x84414000..0x84418000`） |
 | **Core 4** | **OAF 流量审计（合并核）** | AMP Stub `0x84400000` | 合并原 Core 4（200ms 周期 32K FOE 扫描 + MIB 刷新）与原 Core 6（OAF 分类与风险评分） |
 | **Core 5** | **OAF 流量审计（L7 DPI 核）** | AMP Stub `0x84400000` | 保持 Enceka `npu_audit.c` `run_core5` 不变，消费 `RX16` 执行 TLS/HTTP/DNS/QUIC SNI 解析 |
 | **Core 6** | **通用隧道卸载引擎（独占核）** | AMP Stub `0x84400000` | **独占**主路径数据面：VXLAN / GRE / GRETAP / IPIP 双向零拷贝拆封包，零抖动 |
@@ -95,15 +95,15 @@ Stage-0 实机验证中发现两条决定性的硬件与启动时序事实：
 
 ### 3.3 热加载 AMP Stub 工作原理（对齐 `Enceka/ponwrt` `999-01`）
 在内核 `airoha_npu_probe()` 中：
-1. 仅在 `npu->mt7916_rx_only && res.start == 0x84000000` 且保留内存足够时启用 `aux_mask = BIT(4) | BIT(5) | BIT(6)`；
+1. 仅在 `npu->mt7916_rx_only && res.start == 0x84000000` 且保留内存足够时启用 `aux_mask = BIT(4) | BIT(5) | BIT(6) | BIT(7)`（`aux_cores_mask=0xf0`）；
 2. 将一段极小（< 512 字节）、位置无关的 **AMP Stub 跳板机器码**写入 `0x84400000`，清零控制槽 `0x84401000`（每核独立 64 字节槽位，通过 uncached `0x44401000` 通信）；
-3. 启动集群前把 `REG_CR_BOOT_BASE(4/5/6)` 指向 `0x84400000`（Core `0/1/2/3/7` 仍指向 `0x84000000`）；
-4. Core 4/5/6 启动后进入 AMP Stub 空闲循环：
+3. 启动集群前把 `REG_CR_BOOT_BASE(4/5/6/7)` 指向 `0x84400000`（Core `0/1/2/3` 指向主固件 `0x84000000`）；
+4. Core 4/5/6/7 启动后进入 AMP Stub 空闲循环：
    - 轮询本核控制槽的 `cmd` 字段（经 `0x44401000 + slot_off`）；
-   - 收到 `CMD_RUN` 后：执行 `fence.i` + `fence` 刷新指令缓存，初始化本核专属栈指针 `sp`，跳转到控制槽指定的 `entry` 地址（例如 Core 6 跳至 `0x84700000`）；
+   - 收到 `CMD_RUN` 后：执行 `fence.i` + `fence` 刷新指令缓存，初始化本核专属 16 KiB 栈指针 `sp`（`0x84408000..0x84418000`），跳转到控制槽指定的 `entry` 地址（例如 Core 6 跳至 `0x84700000`）；
    - 业务固件主循环每次迭代顺手检查控制槽 `cmd == CMD_STOP`，收到停机指令则做收尾（排空在途 TX、停止取 RX），`ret` 返回 AMP Stub 等待下次热加载。
-5. 内核在 `/sys/kernel/debug/airoha_npu_amp/`（或沿用 Enceka debugfs 接口）暴露：
-   - `status`：实时打印 Core 4/5/6 的 `BOOT_BASE`、`PC`、`state`、`heartbeat`、`entry`；
+5. 内核在 `/sys/kernel/debug/airoha_npu_aux/` 暴露：
+   - `status`：实时打印 Core 4/5/6/7 的 `BOOT_BASE`、`PC`、`state`、`heartbeat`、`entry`；
    - `core6_payload`（或通用 `payload` 切片写入）：用户态直接写入新编译的 `.bin`；
    - `ctrl`：向单核下发 `stop <core>` / `run <core> <entry_addr>`。
 
@@ -169,5 +169,5 @@ Core 6 while (1):
 
 ## 6. 回滚与安全保障
 
-- **Stage-0 快速回滚**：保留配置刷回 `master` 成品（`output/hg5585f-ct-6143fbec53/`），或临时不加载自定义固件（若升级到 AMP Stub，则默认开机 Core 4/5/6 空闲待命，不写 `debugfs` 即 100% 等同原厂）。
+- **Stage-0 快速回滚**：保留配置刷回 `master` 成品（`output/hg5585f-ct-6143fbec53/`），或临时不加载自定义固件（AMP Stub 默认开机 Core 4/5/6/7 空闲待命，不写 `debugfs` 即不影响数据面）。
 - **分支同步约束**：所有开发提交严格走 `local -> GitHub -> CCS` 同一分支（当前 `exp/npu-custom-fw`），禁止在 CCS 直接改源码，刷机前必做 `/etc/backup.tar.gz` 备份与 `sysupgrade -T` 检验，仅允许保留配置参数 `sysupgrade -c -v`。

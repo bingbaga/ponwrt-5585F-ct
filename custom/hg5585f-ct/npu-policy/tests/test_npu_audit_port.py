@@ -224,6 +224,7 @@ class FirmwareAndCliContractTest(unittest.TestCase):
         self.assertIn("NPU_AUDIT_MAX_RULES", source)
         self.assertIn("(uint32_t)(now_ms - c6->last_decay_ms) >= 1000U", source)
         self.assertRegex(source, r"hart_id\s*==\s*6U[\s\S]{0,100}0xdead0006U")
+        self.assertRegex(source, r"hart_id\s*==\s*7U[\s\S]{0,100}0xdead0007U")
         self.assertNotRegex(source, r"hart_id\s*==\s*6U[\s\S]{0,100}run_core6")
         self.assertNotIn("static uint32_t run_core6(", source)
         self.assertIn("ASSERT(SIZEOF(.rodata) == 0", read(FIRMWARE_ROOT / "npu_audit.ld"))
@@ -238,7 +239,10 @@ class FirmwareAndCliContractTest(unittest.TestCase):
         self.assertIn("ld.lld", build)
         self.assertIn("llvm-objcopy", build)
         self.assertIn("riscv64", build)
-        self.assertIn("16384", build)
+        self.assertIn("8192", build)
+        tunnel_build = read(ROOT / "custom/hg5585f-ct/npu-fw/tunnel/build_tunnel_core6.sh")
+        self.assertIn("-fstack-usage", tunnel_build)
+        self.assertIn("8192", tunnel_build)
         self.assertIn(".rodata", build)
         self.assertIn(".data", build)
         self.assertIn(".bss", build)
@@ -396,6 +400,29 @@ class LuCIAndBuildContractTest(unittest.TestCase):
         build = read(AUDIT_ROOT / "apply-customizations.sh")
         self.assertIn("999-07-net-airoha-ppe-wifi-dpi-skip-mark.patch", build)
         self.assertIn("NPU_PPE_WIFI_DPI_FIX_PATCH_DST", build)
+
+    def test_amp_stub_releases_core7_and_guards_tunnel_payload(self) -> None:
+        patch = read(PATCH_ROOT / "998-90-net-airoha-npu-amp-idle-cores.patch")
+        self.assertIn("static unsigned int aux_cores_mask = 0xf0;", patch)
+        self.assertIn("BIT(4) | BIT(5) | BIT(6) | BIT(7)", patch)
+        self.assertIn("static bool airoha_npu_aux_tunnel_entry_busy(", patch)
+        self.assertEqual(patch.count("airoha_npu_aux_tunnel_entry_busy(npu, entry)"), 2)
+        match = re.search(r"npu_aux_stub\[\] = \{(.*?)\};", patch, re.S)
+        self.assertIsNotNone(match)
+        words = [int(w, 16) for w in re.findall(r"0x[0-9a-fA-F]{8}", match.group(1))]
+        self.assertEqual(len(words), 94)
+        # word[10]: c.li t1, 3 (allow harts 4..7); word[22]/word[83]: 16 KiB stack stride (<< 14)
+        self.assertEqual(words[10], 0x6463430D)
+        self.assertEqual(words[22], 0x911A00E2)
+        self.assertEqual(words[83], 0x02BAFFC4)
+        # Verify hart 4..7 slots and stacks stay non-overlapping inside reserved bounds
+        for hart in range(4, 8):
+            idx = hart - 4
+            slot = 0x44401000 + (idx << 6)
+            sp_top = 0x8440C000 + (idx << 14)
+            sp_bot = sp_top - 0x4000
+            self.assertTrue(0x44401000 <= slot and slot + 0x40 <= 0x44401100)
+            self.assertTrue(0x84408000 <= sp_bot and sp_top <= 0x84418000)
 
 
 if __name__ == "__main__":

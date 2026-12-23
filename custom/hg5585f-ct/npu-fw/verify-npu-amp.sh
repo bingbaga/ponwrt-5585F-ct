@@ -95,7 +95,8 @@ echo ""
 echo "=== 3. AMP Stub initial status ==="
 cat "$DBG/status"
 
-# Verify Cores 4, 5, 6, 7 all report AMP stub magic 0x41555831 ("AUX1") and idle state 0x00000001
+# Verify Cores 4, 5, 6, 7 all report AMP stub magic 0x41555831 ("AUX1").
+# Individual cores may be idle (state=0x00000001) or running (state=0x00000002).
 for h in 4 5 6 7; do
     line=$(grep "^core=$h enabled=1 " "$DBG/status" || true)
     if [ -z "$line" ]; then
@@ -108,14 +109,23 @@ for h in 4 5 6 7; do
     }
 done
 
-# Confirm stub heartbeats are advancing
-hb_a=$(awk '/^core=6 enabled=1 /{for(i=1;i<=NF;i++) if($i~/^heartbeat=/) {sub("heartbeat=","",$i); print $i}}' "$DBG/status")
-sleep 1
-hb_b=$(awk '/^core=6 enabled=1 /{for(i=1;i<=NF;i++) if($i~/^heartbeat=/) {sub("heartbeat=","",$i); print $i}}' "$DBG/status")
-printf "Core 6 AMP stub heartbeat: %s -> %s\n" "$hb_a" "$hb_b"
-if [ "$((hb_b - hb_a))" -le 0 ]; then
-    echo "FAIL: Core 6 AMP stub heartbeat is not advancing"
-    exit 1
+# Confirm stub heartbeats are advancing on every idle AMP core (at least Core 7 when unused).
+hb_checked=0
+for h in 4 5 6 7; do
+    line=$(grep "^core=$h enabled=1 " "$DBG/status" || true)
+    echo "$line" | grep -q "state=0x00000001" || continue
+    hb_a=$(awk -v c="^core=$h enabled=1 " '$0 ~ c {for(i=1;i<=NF;i++) if($i~/^heartbeat=/) {sub("heartbeat=","",$i); print $i}}' "$DBG/status")
+    sleep 1
+    hb_b=$(awk -v c="^core=$h enabled=1 " '$0 ~ c {for(i=1;i<=NF;i++) if($i~/^heartbeat=/) {sub("heartbeat=","",$i); print $i}}' "$DBG/status")
+    printf "Core %d AMP stub heartbeat: %s -> %s\n" "$h" "$hb_a" "$hb_b"
+    if [ "$((hb_b - hb_a))" -le 0 ]; then
+        echo "FAIL: Core $h AMP stub heartbeat is not advancing"
+        exit 1
+    fi
+    hb_checked=$((hb_checked + 1))
+done
+if [ "$hb_checked" -eq 0 ] && [ "${1:-}" != "--hotload" ]; then
+    echo "WARN: no idle AMP core found to verify stub heartbeat (all cores currently running workloads)"
 fi
 
 if [ "${1:-}" != "--hotload" ]; then

@@ -2920,6 +2920,8 @@ uint32_t _start(uint32_t hart_id, uint32_t arg, volatile struct airoha_npu_aux_s
 		return run_core5(arg, slot);
 	if (hart_id == 6U)
 		return 0xdead0006U;
+	if (hart_id == 7U)
+		return 0xdead0007U;
 	return 0xdead0004U;
 }
 #endif /* !NPU_AUDIT_HOST_TEST */

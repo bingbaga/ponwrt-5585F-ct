@@ -34,7 +34,7 @@ Core 4/5 workloads.
  
  #include "airoha_eth.h"
  
-@@ -77,6 +80,478 @@
+@@ -77,6 +80,490 @@
  #define WDT_EN_MASK			BIT(25)
  #define WDT_INTR_MASK			BIT(21)
  
@@ -173,6 +173,16 @@ Core 4/5 workloads.
 +	return false;
 +}
 +
++static bool airoha_npu_aux_tunnel_entry_busy(struct airoha_npu *npu, u32 entry)
++{
++	return airoha_npu_aux_has_tunnel(npu) &&
++	       entry >= npu->binary_phys + NPU_AUX_TUNNEL_PAYLOAD_OFFSET &&
++	       entry < npu->binary_phys + NPU_AUX_TUNNEL_PAYLOAD_OFFSET +
++		       NPU_AUX_TUNNEL_PAYLOAD_SIZE &&
++	       airoha_npu_aux_region_busy(npu, NPU_AUX_TUNNEL_PAYLOAD_OFFSET,
++					  NPU_AUX_TUNNEL_PAYLOAD_SIZE);
++}
++
 +static int airoha_npu_aux_status_show(struct seq_file *seq, void *unused)
 +{
 +	struct airoha_npu *npu = seq->private;
@@ -264,7 +274,8 @@ Core 4/5 workloads.
 +	mutex_lock(&npu->aux_lock);
 +	slot = airoha_npu_aux_slot(npu, hart);
 +	if (cmd == NPU_AUX_CMD_RUN &&
-+	    (readl(&slot->state) == NPU_AUX_STATE_RUN || readl(&slot->cmd))) {
++	    (readl(&slot->state) == NPU_AUX_STATE_RUN || readl(&slot->cmd) ||
++	     airoha_npu_aux_tunnel_entry_busy(npu, entry))) {
 +		err = -EBUSY;
 +	} else {
 +		if (cmd == NPU_AUX_CMD_RUN) {
@@ -433,7 +444,8 @@ Core 4/5 workloads.
 +
 +	mutex_lock(&npu->aux_lock);
 +	slot = airoha_npu_aux_slot(npu, hart);
-+	if (readl(&slot->state) == NPU_AUX_STATE_RUN || readl(&slot->cmd)) {
++	if (readl(&slot->state) == NPU_AUX_STATE_RUN || readl(&slot->cmd) ||
++	    airoha_npu_aux_tunnel_entry_busy(npu, entry)) {
 +		err = -EBUSY;
 +	} else {
 +		writel(entry, &slot->entry_addr);
@@ -513,7 +525,7 @@ Core 4/5 workloads.
  enum {
  	NPU_OP_SET = 1,
  	NPU_OP_SET_NO_WAIT,
-@@ -282,9 +757,10 @@
+@@ -282,9 +769,10 @@
  					NPU_EN7581_FIRMWARE_DATA_MAX_SIZE);
  }
  
@@ -525,7 +537,7 @@ Core 4/5 workloads.
  	const struct airoha_npu_soc_data *soc;
  	void __iomem *addr;
  	int ret;
-@@ -296,6 +772,9 @@
+@@ -296,6 +784,9 @@
  	addr = devm_ioremap_resource(dev, res);
  	if (IS_ERR(addr))
  		return PTR_ERR(addr);
@@ -535,7 +547,7 @@ Core 4/5 workloads.
  
  	/* Try to load firmware images using the firmware names provided via
  	 * dts if available.
-@@ -790,6 +1269,7 @@
+@@ -790,6 +1281,7 @@
  		return -ENOMEM;
  
  	npu->dev = dev;
@@ -543,7 +555,7 @@ Core 4/5 workloads.
  	npu->ops.ppe_init = airoha_npu_ppe_init;
  	npu->ops.ppe_deinit = airoha_npu_ppe_deinit;
  	npu->ops.ppe_init_stats = airoha_npu_ppe_stats_setup;
-@@ -864,7 +1344,7 @@
+@@ -864,7 +1356,7 @@
  			return -ENOMEM;
  	}
  
@@ -552,7 +564,7 @@ Core 4/5 workloads.
  	if (err)
  		return err;
  
-@@ -888,15 +1368,32 @@
+@@ -888,15 +1380,32 @@
  	regmap_write(npu->regmap, REG_CR_NPU_MIB(21), 1);
  	msleep(100);
  
@@ -586,7 +598,7 @@ Core 4/5 workloads.
  
  	if (npu->mt7916_rx_only) {
  		dev_info(dev,
-@@ -913,7 +1410,7 @@
+@@ -913,7 +1422,7 @@
  
  	platform_set_drvdata(pdev, npu);
  

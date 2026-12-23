@@ -35,3 +35,4 @@ Prebuilt open-source main NPU firmware (`COMPAT_98K=1`) replacing the vendor
   - `npu-policyctl`: `policy_candidates 333->673`, `policy_bound 2->118` (peak `179`), `policy_commit_errors=0`, `policy_fallback=0`.
   - NPU harts `0/1/2/3/7`: `trap=0`, `NC_TDMA_TX_FULL=0`; `dmesg` clean (no oops/panic/timeout/hang/reset/ser/error).
 - Remaining test item: 2.4 GHz (`phy0-ap0`) client association & RX offload check.
+- Note: Starting at `892534bd92` (`998-90` `aux_cores_mask=0xf0`), Core 7 is booted into the AMP stub pool (`0x84400000`) instead of `ClankerNPU`, so `ndbg` hart 7 counters remain idle/frozen while harts 0–3 serve Wi-Fi RX offload.

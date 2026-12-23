@@ -22,6 +22,7 @@ mkdir -p "$OUT_DIR"
     -fno-stack-protector \
     -fno-jump-tables \
     -mno-relax \
+    -fstack-usage \
     -Wall -Wextra -Werror \
     -c "$SCRIPT_DIR/tunnel_core6.c" \
     -o "$OUT_DIR/tunnel_core6.o"
@@ -36,6 +37,13 @@ mkdir -p "$OUT_DIR"
 "$OBJCOPY" -O binary "$OUT_DIR/tunnel_core6.elf" "$OUT_DIR/tunnel_core6.bin"
 "$OBJDUMP" -d "$OUT_DIR/tunnel_core6.elf" > "$OUT_DIR/tunnel_core6.dis"
 
+max_stack=$(awk '$2 ~ /^[0-9]+$/ { print $2 }' "$OUT_DIR/tunnel_core6.su" |
+    sort -nr | head -n 1)
+if [ -n "$max_stack" ] && [ "$max_stack" -gt 8192 ]; then
+    echo "error: tunnel_core6 stack frame $max_stack exceeds the 8 KiB single-frame guard (16 KiB AMP call-chain budget)" >&2
+    exit 1
+fi
+
 ENTRY_ADDR=$("$OBJDUMP" -f "$OUT_DIR/tunnel_core6.elf" | awk '/start address/{print $NF}')
-echo "Built $OUT_DIR/tunnel_core6.bin ($(wc -c < "$OUT_DIR/tunnel_core6.bin") bytes, entry=$ENTRY_ADDR)"
+echo "Built $OUT_DIR/tunnel_core6.bin ($(wc -c < "$OUT_DIR/tunnel_core6.bin") bytes, entry=$ENTRY_ADDR, max stack ${max_stack:-unknown} bytes)"
 sha256sum "$OUT_DIR/tunnel_core6.bin"

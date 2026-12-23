@@ -53,8 +53,8 @@ fi
 
 max_stack=$(awk '$2 ~ /^[0-9]+$/ { print $2 }' "$output_dir/npu_audit.su" |
 	sort -nr | head -n 1)
-if [ -n "$max_stack" ] && [ "$max_stack" -gt 16384 ]; then
-	echo "error: stack frame $max_stack exceeds the 16 KiB AMP limit" >&2
+if [ -n "$max_stack" ] && [ "$max_stack" -gt 8192 ]; then
+	echo "error: stack frame $max_stack exceeds the 8 KiB single-frame guard (16 KiB AMP call-chain budget)" >&2
 	exit 1
 fi
 
