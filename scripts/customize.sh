@@ -146,6 +146,21 @@ if [ -d "./feeds/pon_userspace" ] && [ -f "$TOP_DIR/patches/08-pon-userspace-hua
     ./scripts/feeds install -p pon_userspace -f || true
 fi
 
+# 5.1 适配 immortalwrt/packages 移除 lang/rust：将 pon_userspace 的 Rust 包迁移至核心 include/rust-package.mk
+if [ -d "./feeds/pon_userspace" ] && [ ! -f "./feeds/packages/lang/rust/rust-package.mk" ] && [ -f "./include/rust-package.mk" ]; then
+    echo "--> Migrating pon_userspace Rust Makefiles to core include/rust-package.mk..."
+    for mk in ./feeds/pon_userspace/airoha-pon-daemons/Makefile ./feeds/pon_userspace/airoha-ponctl/Makefile; do
+        [ -f "$mk" ] || continue
+        sed -i \
+            -e '/^PKG_BUILD_DEPENDS:=rust\/host$/d' \
+            -e 's|^include \$(TOPDIR)/feeds/packages/lang/rust/rust-package\.mk$|PKG_SKIP_DOWNLOAD:=1\ninclude $(INCLUDE_DIR)/rust-package.mk|' \
+            -e 's|\$(RUST_ARCH_DEPENDS)|$(RUST_PKG_DEPENDS)|g' \
+            "$mk"
+    done
+    ./scripts/feeds install -p pon_userspace -f || true
+    rm -f ./tmp/.packageinfo ./tmp/.config-package.in 2>/dev/null || true
+fi
+
 # 6.1 修复 LuCI Web 刷写系统在大配置保留压缩超过 5 秒时过早重连刷新页面问题
 if [ -d "./feeds/luci" ] && [ -f "$TOP_DIR/patches/04-luci-flash-wait-offline-before-reconnect.patch" ]; then
     if ! grep -q "waitOfflineThenReconnect" "./feeds/luci/modules/luci-mod-system/htdocs/luci-static/resources/view/system/flash.js" 2>/dev/null; then
