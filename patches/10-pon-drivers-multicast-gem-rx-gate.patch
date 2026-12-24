@@ -127,7 +127,7 @@ index fbab97e..580daf8 100644
  #include "airoha-xpon-omci.h"
  #include "airoha-xpon-private.h"
  
-+static int multicast_gem_rx = AIROHA_XPON_MCAST_GEM_ON;
++static int multicast_gem_rx = AIROHA_XPON_MCAST_GEM_AUTO;
 +module_param(multicast_gem_rx, int, 0644);
 +MODULE_PARM_DESC(
 +	multicast_gem_rx,

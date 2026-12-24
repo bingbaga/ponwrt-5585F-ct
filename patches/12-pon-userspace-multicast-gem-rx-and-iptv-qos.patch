@@ -6,7 +6,7 @@ index 7d4af05..d895a37 100644
  	option loid ''
  	option loid_password ''
  	option ge_ports '1'
-+	option multicast_gem_rx 'on'
++	option multicast_gem_rx 'auto'
 diff --git a/airoha-ponctl/files/pon.init b/airoha-ponctl/files/pon.init
 index 7d3b176..48a83a6 100755
 --- a/airoha-ponctl/files/pon.init
@@ -23,9 +23,9 @@ index 7d3b176..48a83a6 100755
 +	local effective mod_val iptv_en iptv_uplink
 +
 +	case "$setting" in
-+	''|default|on|1|yes|true) setting="on" ;;
++	''|default|auto|2) setting="auto" ;;
 +	off|0|no|false) setting="off" ;;
-+	auto|2) setting="auto" ;;
++	on|1|yes|true) setting="on" ;;
 +	*)
 +		logger -t pon "invalid multicast_gem_rx '$setting' for '$device': use on, auto or off"
 +		return 1
@@ -71,7 +71,7 @@ index 7d3b176..48a83a6 100755
  	config_get mode "$section" mode
  	config_get serial "$section" serial_number
  	config_get registration "$section" registration_id
-+	config_get mcast_gem "$section" multicast_gem_rx on
++	config_get mcast_gem "$section" multicast_gem_rx auto
  
  	[ -n "$device" ] || {
  		echo "xpon section '$section' has no device" >&2
@@ -409,11 +409,11 @@ index 70e497f..d899a2f 100644
  
 +		o = s.option(form.ListValue, 'multicast_gem_rx',
 +			_('Multicast GEM RX Gate'),
-+			_('Hardware RX gate for shared XG-PON multicast GEMs (e.g. IPTV GEM 4095). Default "on" keeps full compatibility with bridged IPTV STBs; "auto" blocks idle neighbor multicast flooding until local subscription.'));
-+		o.value('on', _('On (always receive, STB bridge compatible)'));
++			_('Hardware RX gate for shared XG-PON multicast GEMs (e.g. IPTV GEM 4095). Default "auto" blocks idle neighbor multicast flooding until local subscription; enabling luci-app-iptv automatically opens it for bridged STBs.'));
 +		o.value('auto', _('Auto (open on local multicast subscription)'));
++		o.value('on', _('On (always receive, STB bridge compatible)'));
 +		o.value('off', _('Off (block shared multicast GEMs)'));
-+		o.default = 'on';
++		o.default = 'auto';
 +
  		o = s.option(form.Value, 'registration_id', _('Registration-ID'));
  		o.password = true;
