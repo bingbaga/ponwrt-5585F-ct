@@ -307,13 +307,23 @@ static void apply_patches(const struct dtun_rule *r, volatile uint8_t *out,
 	}
 }
 
-static void emit_tx31(volatile struct dtun_shm *shm,
-		      volatile struct qdma_desc *tx_ring,
-		      uint32_t *tx_cpu, uint32_t buf_phys, uint32_t pkt_len,
-		      uint32_t msg0, uint32_t msg1)
+static int emit_tx31(volatile struct dtun_shm *shm,
+		     volatile struct qdma_desc *tx_ring,
+		     uint32_t *tx_cpu, uint32_t buf_phys, uint32_t pkt_len,
+		     uint32_t msg0, uint32_t msg1)
 {
 	uint32_t idx = *tx_cpu;
 	volatile struct qdma_desc *td = &tx_ring[idx];
+
+	if (!(td->ctrl & QDMA_DESC_DONE)) {
+		uint32_t wt0 = read_mcycle();
+		while (!(td->ctrl & QDMA_DESC_DONE)) {
+			if ((uint32_t)(read_mcycle() - wt0) > 8800000U) {
+				shm->tx_err++;
+				return -1;
+			}
+		}
+	}
 
 	td->addr = buf_phys;
 	td->msg0 = msg0;
@@ -329,6 +339,7 @@ static void emit_tx31(volatile struct dtun_shm *shm,
 	wr32(QDMA1_TX31_CPU, idx);
 	shm->tx_ok++;
 	shm->tx_ring_idx = idx;
+	return 0;
 }
 
 static void recycle_tx_done(volatile struct dtun_shm *shm,
@@ -372,11 +383,26 @@ void _start(volatile struct airoha_npu_aux_slot *slot)
 		shm->state = 3U;
 		return;
 	}
-	for (uint32_t i = 0; i < DTUN_RING_NDESC; i++) {
-		if (!is_valid_buf_base(shm->tx_pool[i])) {
-			shm->drops_bad_buf++;
-			shm->state = 3U;
-			return;
+	{
+		uint32_t seen[16];
+		for (uint32_t i = 0; i < 16U; i++)
+			seen[i] = 0U;
+		for (uint32_t i = 0; i < DTUN_RING_NDESC; i++) {
+			uint32_t p = shm->tx_pool[i];
+			if (!is_valid_buf_base(p)) {
+				shm->drops_bad_buf++;
+				shm->state = 3U;
+				return;
+			}
+			uint32_t slot_idx = (p - DTUN_RX17_BUF_PHYS) / DTUN_BUF_STRIDE;
+			uint32_t word = slot_idx >> 5;
+			uint32_t bit = 1U << (slot_idx & 31U);
+			if (seen[word] & bit) {
+				shm->drops_bad_buf++;
+				shm->state = 3U;
+				return;
+			}
+			seen[word] |= bit;
 		}
 	}
 
@@ -407,8 +433,24 @@ void _start(volatile struct airoha_npu_aux_slot *slot)
 			uint32_t buf_base = raw_addr & ~(DTUN_BUF_STRIDE - 1U);
 			uint32_t off = raw_addr - buf_base;
 
-			if (!is_valid_buf_base(buf_base) || pkt_len == 0U ||
-			    off + pkt_len > DTUN_BUF_STRIDE) {
+			if (!is_valid_buf_base(buf_base)) {
+				/* Never re-arm an unvalidated rd->addr back to DMA. */
+				shm->drops_bad_buf++;
+				if (is_valid_buf_base(shm->tx_pool[rx_cpu])) {
+					rd->addr = shm->tx_pool[rx_cpu] + DTUN_BUF_HEADROOM;
+					rd->ctrl = DTUN_BUF_LEN;
+					w_fence();
+					rx_cpu = (rx_cpu + 1U) & DTUN_RING_MASK;
+					wr32(QDMA0_RX17_CPU, rx_cpu);
+					shm->rx_ring_idx = rx_cpu;
+					continue;
+				}
+				shm->state = 3U;
+				if (slot)
+					slot->state = 3U;
+				return;
+			}
+			if (pkt_len == 0U || off + pkt_len > DTUN_BUF_STRIDE) {
 				shm->drops_bad_buf++;
 				goto refill_rx;
 			}

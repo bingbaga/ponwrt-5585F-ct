@@ -27,7 +27,7 @@ typedef uint32_t dtun_u32;
 
 #define DTUN_SHM_MAGIC          0x4454554EU /* "DTUN" */
 #define DTUN_SHM_ABI_VER        1U
-#define DTUN_POOL_MAGIC         0x504F4F4CU /* "POOL" */
+#define DTUN_POOL_MAGIC         0x44504F4CU /* "DPOL" (distinct from TUN3 "POOL") */
 
 /* Physical / NPU-uncached layout inside npu-binary@84000000 (shared budget) */
 #define DTUN_PAYLOAD_PHYS       0x84700000U

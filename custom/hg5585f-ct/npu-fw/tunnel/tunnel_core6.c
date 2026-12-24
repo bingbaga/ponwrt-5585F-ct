@@ -9,7 +9,6 @@
  *   - Up to 32 LPM decap hosts (inner dst host/subnet -> wired fport + DSA sp_tag + MAC)
  *   - Zero-downtime live table reload via seqlock cfg_seq
  *   - Slow-path fallback to CDM1 (fport=0) for local/ARP/broadcast/Wi-Fi/unknown flows
- *   - QDMA1 TX31 routed to dedicated IRQ1 + Core 6 self-drain -> 0 ARM64 IRQs
  *   - Strictly zero .rodata / .data / .bss (D-cache safe across infinite hot-reloads)
  */
 
@@ -23,15 +22,9 @@
 #define QDMA0_RX17_SG_CFG  (QDMA0_BASE + 0x0E34U)
 
 #define QDMA1_BASE         0x1FB56000U
-#define QDMA1_INT_EN0_B0   (QDMA1_BASE + 0x0028U)
-#define QDMA1_IRQ1_CLR     (QDMA1_BASE + 0x0064U)
-#define QDMA1_IRQ1_STAT    (QDMA1_BASE + 0x0068U)
 #define QDMA1_TX31_BASE    (QDMA1_BASE + 0x0DE0U)
-#define QDMA1_TX31_BLK     (QDMA1_BASE + 0x0DE4U)
 #define QDMA1_TX31_CPU     (QDMA1_BASE + 0x0DE8U)
-#define QDMA1_TX31_DMA     (QDMA1_BASE + 0x0DECU)
 
-#define QDMA1_IRQ1_MASKS   0x00000030U /* IRQ1_INT_MASK | IRQ1_FULL_INT_MASK */
 #define QDMA_DESC_DONE     0x80000000U
 #define CDM1_TX_MSG1       0x7F000000U /* fport=0 (CDM1), meter=0x7f */
 
@@ -177,17 +170,6 @@ static void copy_bytes_local(volatile uint8_t *dst, const uint8_t *src, uint32_t
 {
 	for (uint32_t i = 0; i < n; i++)
 		dst[i] = src[i];
-}
-
-static inline void drain_qdma1_irq1(void)
-{
-	uint32_t st = rd32(QDMA1_IRQ1_STAT);
-	uint32_t cnt = (st >> 16) & 0xFFFU;
-	if (cnt) {
-		if (cnt > 127U)
-			cnt = 127U;
-		*(volatile uint32_t *)QDMA1_IRQ1_CLR = cnt;
-	}
 }
 
 /* Decrement IPv4 TTL by 1 and incrementally update IPv4 checksum (RFC 1624) */
@@ -405,9 +387,6 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 	uint32_t rx_head = rd32(QDMA0_RX17_CPU) & rx_mask;
 	uint32_t rx_tail = (rx_head + 1U) & rx_mask;
 	uint32_t tx_idx = rd32(QDMA1_TX31_CPU) & tx_mask;
-	uint32_t orig_tx31_blk = 0U;
-	uint32_t orig_qdma1_ie0 = 0U;
-	int irq1_hijacked = 0;
 
 	shm->magic = TUN3_SHM_MAGIC;
 	shm->abi_ver = TUN3_SHM_ABI_VER;
@@ -440,17 +419,30 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 	/* Ensure 1024B SG split is disabled */
 	wr32(QDMA0_RX17_SG_CFG, 0U);
 
-	/* Load/init L1-cached zero-copy spare buffer table; validate every slot
-	 * so stale/corrupt DRAM can never steer QDMA0 RX17 DMA outside the
-	 * reserved tunnel buffer window (0x84848000..0x84947fff). */
+	/* Load/init L1-cached zero-copy spare buffer table; validate bounds,
+	 * alignment, and slot uniqueness so stale/corrupt DRAM can never steer
+	 * QDMA0 RX17 DMA outside the reserved tunnel buffer window or alias
+	 * two descriptors onto the same 2 KiB buffer. */
 	{
+		uint32_t seen[16];
 		int pool_ok = (shm->pool_magic == TUN3_POOL_MAGIC);
+		for (uint32_t i = 0; i < 16U; i++)
+			seen[i] = 0U;
 		for (uint32_t i = 0; pool_ok && i < TUN3_RING_NDESC; i++) {
 			uint32_t p = shm->tx_pool[i];
-			if (!is_valid_buf_base(p))
+			if (!is_valid_buf_base(p)) {
 				pool_ok = 0;
-			else
-				local_tx_pool[i] = p;
+			} else {
+				uint32_t slot_idx = (p - TUN3_RX17_BUF_PHYS) / TUN3_BUF_STRIDE;
+				uint32_t word = slot_idx >> 5;
+				uint32_t bit = 1U << (slot_idx & 31U);
+				if (seen[word] & bit) {
+					pool_ok = 0;
+				} else {
+					seen[word] |= bit;
+					local_tx_pool[i] = p;
+				}
+			}
 		}
 		if (!pool_ok) {
 			for (uint32_t i = 0; i < TUN3_RING_NDESC; i++) {
@@ -466,14 +458,6 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 	/* Load initial kernel table snapshot */
 	reload_tables(&lt, shm);
 
-	if (lt.ctrl_flags & TUN3_F_TX31_IRQ1) {
-		orig_tx31_blk = rd32(QDMA1_TX31_BLK);
-		orig_qdma1_ie0 = rd32(QDMA1_INT_EN0_B0);
-		wr32(QDMA1_INT_EN0_B0, orig_qdma1_ie0 & ~QDMA1_IRQ1_MASKS);
-		wr32(QDMA1_TX31_BLK, orig_tx31_blk | (1U << 4));
-		irq1_hijacked = 1;
-	}
-
 	shm->rx_ring_idx = rx_tail;
 	shm->tx_ring_idx = tx_idx;
 	shm->state = 2U;
@@ -485,11 +469,8 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 	uint32_t local_cfg_seq = shm->applied_cfg_seq;
 
 	while (slot->cmd != 2U) {
-		if ((++hb_local & 0x3FFU) == 0U) {
+		if ((++hb_local & 0x3FFU) == 0U)
 			shm->heartbeat = hb_local;
-			if (irq1_hijacked)
-				drain_qdma1_irq1();
-		}
 
 		/* Check zero-downtime live table update from kernel */
 		uint32_t cur_seq = shm->cfg_seq;
@@ -856,8 +837,6 @@ skip_desc:
 		if (b_tx)
 			*(volatile uint32_t *)QDMA1_TX31_CPU = tx_idx;
 		*(volatile uint32_t *)QDMA0_RX17_CPU = rx_head;
-		if (irq1_hijacked)
-			drain_qdma1_irq1();
 
 		uint32_t c_delta = (uint32_t)(read_mcycle() - c_start);
 
@@ -893,12 +872,6 @@ skip_desc:
 		}
 	}
 
-	if (irq1_hijacked) {
-		for (uint32_t i = 0; i < 16U; i++)
-			drain_qdma1_irq1();
-		wr32(QDMA1_TX31_BLK, orig_tx31_blk);
-		wr32(QDMA1_INT_EN0_B0, orig_qdma1_ie0);
-	}
 	for (uint32_t i = 0; i < TUN3_RING_NDESC; i++)
 		shm->tx_pool[i] = local_tx_pool[i];
 
