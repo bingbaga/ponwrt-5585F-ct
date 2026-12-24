@@ -1007,6 +1007,16 @@ function renderComposition(data) {
 	});
 }
 
+function isClientIp(ip) {
+	if (!ip) return false;
+	var v = String(ip).toLowerCase();
+	if (v === '::1' || v === '::' || v === '0.0.0.0' || v.indexOf('127.') === 0)
+		return false;
+	if (v.indexOf('fe80:') === 0 || v.indexOf('ff') === 0)
+		return false;
+	return true;
+}
+
 function renderDeviceMatrix(data) {
 	var target = find('na-device-matrix'),
 		devices = new Map();
@@ -1050,7 +1060,7 @@ function renderDeviceMatrix(data) {
 		add(edge.client_ip, edge, n(edge.hits));
 	});
 	(data.events || []).forEach(function (event) {
-		if (event.src_ip && !covered.has(event.src_ip)) add(event.src_ip, event, 1);
+		if (isClientIp(event.src_ip) && !covered.has(event.src_ip)) add(event.src_ip, event, 1);
 	});
 	var visible = Array.from(devices.values())
 		.sort(function (first, second) {
@@ -1558,7 +1568,7 @@ function renderFilters() {
 		}),
 	);
 	(state.data.events || []).forEach(function (event) {
-		if (event.src_ip) ips.add(event.src_ip);
+		if (isClientIp(event.src_ip)) ips.add(event.src_ip);
 	});
 	if (state.client) ips.add(state.client);
 	var clients = new Map(
@@ -2423,7 +2433,7 @@ function renderOverviewStrip(data) {
 		apps = new Set(),
 		categories = new Set();
 	events.forEach(function (item) {
-		if (item.src_ip) clients.add(item.src_ip);
+		if (isClientIp(item.src_ip)) clients.add(item.src_ip);
 		if (item.host) hosts.add(item.host);
 		if (item.app_name) apps.add(appKey(item));
 		if (item.cat_name) categories.add(categoryKey(item));

@@ -108,6 +108,24 @@ def main():
         (aux / 'shm').write_bytes(sample_mem)
         dedup_events = json.loads(run('snapshot', '--json', '--limit', '2'))['events']
         assert [ev['seq'] for ev in dedup_events] == [6, 3], dedup_events
+        # Loopback/unspecified/link-local/multicast sources (e.g. ::1 local DNS) must be excluded.
+        lb_mem = bytearray(memory)
+        struct.pack_into('<I', lb_mem, 0x100, 6)
+        struct.pack_into('<IIHHBBBBHBBI4I4IHHHH96s', lb_mem, 0x4000 + 2 * 160,
+                         3, 104, 2, 0xfffe, 27, 0xfe, 17, 3, 91, 6, 1, 0,
+                         0, 0, 0, 1, 0, 0, 0, 1, 43626, 53, 0, 11, b'cn.bing.com')
+        struct.pack_into('<IIHHBBBBHBBI4I4IHHHH96s', lb_mem, 0x4000 + 3 * 160,
+                         4, 105, 2, 0xfffe, 27, 0xfe, 17, 3, 80, 4, 1, 0,
+                         0x7f000001, 0, 0, 0, 0x7f000001, 0, 0, 0, 43627, 53, 0, 11, b'cn.bing.com')
+        struct.pack_into('<IIHHBBBBHBBI4I4IHHHH96s', lb_mem, 0x4000 + 4 * 160,
+                         5, 106, 2, 0xfffe, 27, 0xfe, 17, 3, 91, 6, 1, 0,
+                         0xfe800000, 0, 0, 1, 0xff020000, 0, 0, 1, 5353, 5353, 0, 0, b'')
+        struct.pack_into('<IIHHBBBBHBBI4I4IHHHH96s', lb_mem, 0x4000 + 5 * 160,
+                         6, 107, 2, 0xfffe, 27, 0xfe, 17, 3, 91, 6, 1, 0,
+                         0x20010db8, 0, 0, 2, 0x26064700, 0, 0, 1, 53000, 53, 0, 11, b'ok.example.')
+        (aux / 'shm').write_bytes(lb_mem)
+        lb_events = json.loads(run('snapshot', '--json', '--limit', '10'))['events']
+        assert [ev['seq'] for ev in lb_events] == [6, 2, 1], lb_events
         (aux / 'shm').write_bytes(memory)
         with (aux / 'shm').open('r+b') as file:
             file.seek(0x43400)

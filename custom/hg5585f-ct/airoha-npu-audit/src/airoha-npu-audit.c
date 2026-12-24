@@ -612,6 +612,24 @@ static uint32_t event_flow_canonical(const struct npu_audit_l7_event *ev, struct
 	return h;
 }
 
+static bool event_is_ignored_src(const struct npu_audit_l7_event *ev)
+{
+	if (ev->ip_ver == 4U) {
+		uint32_t ip = ev->src_ip[0];
+		return ip == 0U || (ip >> 24) == 127U;
+	}
+	if (ev->ip_ver == 6U) {
+		if (!ev->src_ip[0] && !ev->src_ip[1] && !ev->src_ip[2] &&
+		    (ev->src_ip[3] == 0U || ev->src_ip[3] == 1U))
+			return true;
+		if ((ev->src_ip[0] & 0xffc00000U) == 0xfe800000U)
+			return true;
+		if ((ev->src_ip[0] & 0xff000000U) == 0xff000000U)
+			return true;
+	}
+	return false;
+}
+
 static bool event_has_l7_identity(uint32_t l7_type)
 {
 	return l7_type != NPU_AUDIT_L7_NONE &&
@@ -923,7 +941,8 @@ static void print_json(const struct snapshot *snapshot, bool full, uint32_t limi
 		uint32_t expected = rings->l7_write_idx - index;
 		uint32_t slot = (expected - 1) % NPU_AUDIT_L7_CAP;
 		const struct npu_audit_l7_event *event = &events[slot];
-		if (!event->seq || event->seq != expected || !event_has_l7_identity(event->l7_type))
+		if (!event->seq || event->seq != expected || event_is_ignored_src(event) ||
+		    !event_has_l7_identity(event->l7_type))
 			continue;
 		struct event_flow_key key;
 		uint32_t hash = event_flow_canonical(event, &key);
@@ -933,7 +952,7 @@ static void print_json(const struct snapshot *snapshot, bool full, uint32_t limi
 		uint32_t expected = rings->l7_write_idx - index;
 		uint32_t slot = (expected - 1) % NPU_AUDIT_L7_CAP;
 		const struct npu_audit_l7_event *event = &events[slot];
-		if (!event->seq || event->seq != expected)
+		if (!event->seq || event->seq != expected || event_is_ignored_src(event))
 			continue;
 		if (event->l7_type == NPU_AUDIT_L7_SAMPLE && !event->host_len) {
 			struct event_flow_key key;

@@ -89,7 +89,7 @@ Replace the userspace AF_PACKET tap with a kernel pre-bind ring at SHM offset
  #include <linux/platform_device.h>
  #include <linux/rhashtable.h>
  #include <net/dst_metadata.h>
-@@ -138,6 +140,275 @@ static bool airoha_ppe_should_mark_dpi(struct airoha_ppe *ppe,
+@@ -138,6 +140,289 @@ static bool airoha_ppe_should_mark_dpi(struct airoha_ppe *ppe,
  	return false;
  }
  
@@ -132,6 +132,18 @@ Replace the userspace AF_PACKET tap with a kernel pre-bind ring at SHM offset
 +	       (b0 == 172U && b1 >= 16U && b1 <= 31U);
 +}
 +
++static bool airoha_is_ignored_v6(const struct in6_addr *addr)
++{
++	/* Skip ::, ::1, fe80::/10 link-local, and ff00::/8 multicast */
++	if (!addr->s6_addr32[0] && !addr->s6_addr32[1] &&
++	    !addr->s6_addr32[2] &&
++	    (addr->s6_addr32[3] == 0 || addr->s6_addr32[3] == htonl(1)))
++		return true;
++	if (addr->s6_addr[0] == 0xfe && (addr->s6_addr[1] & 0xc0) == 0x80)
++		return true;
++	return addr->s6_addr[0] == 0xff;
++}
++
 +static void airoha_ppe_prebind_feed(struct airoha_ppe *ppe, struct sk_buff *skb,
 +				    u32 net_off, bool local_in)
 +{
@@ -169,7 +181,7 @@ Replace the userspace AF_PACKET tap with a kernel pre-bind ring at SHM offset
 +		struct ipv6hdr _ip6, *ip6;
 +
 +		ip6 = skb_header_pointer(skb, net_off, sizeof(_ip6), &_ip6);
-+		if (!ip6 || (ip6->saddr.s6_addr[0] == 0xfe && (ip6->saddr.s6_addr[1] & 0xc0) == 0x80))
++		if (!ip6 || airoha_is_ignored_v6(&ip6->saddr))
 +			return;
 +		proto = ip6->nexthdr;
 +		l4_off = net_off + sizeof(*ip6);
@@ -293,6 +305,8 @@ Replace the userspace AF_PACKET tap with a kernel pre-bind ring at SHM offset
 +static unsigned int airoha_ppe_prebind_hook(void *priv, struct sk_buff *skb,
 +					    const struct nf_hook_state *state)
 +{
++	if (state->in && (state->in->flags & IFF_LOOPBACK))
++		return NF_ACCEPT;
 +	airoha_ppe_prebind_feed(priv, skb, 0U, state->hook == NF_INET_LOCAL_IN);
 +	return NF_ACCEPT;
 +}
