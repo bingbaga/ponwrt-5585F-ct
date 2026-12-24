@@ -122,6 +122,20 @@ if [ -d "./feeds/pon_drivers" ] && [ -f "$TOP_DIR/patches/05-pon-drivers-xgpon-r
     ./scripts/feeds install -p pon_drivers -f || true
 fi
 
+if [ -d "./feeds/pon_drivers" ] && [ -f "$TOP_DIR/patches/09-pon-drivers-xgpon-o5-ranging-ack-fix.patch" ]; then
+    if ! grep -q "tx_sync=%d" "./feeds/pon_drivers/airoha-xpon/src/airoha-xpon-ploam.c" 2>/dev/null; then
+        apply_feed_patch "feeds/pon_drivers" "$TOP_DIR/patches/09-pon-drivers-xgpon-o5-ranging-ack-fix.patch" "XG-PON O5 CUR_PIK_INDEX & TX_SYNC_READY ranging ACK fix to pon_drivers"
+    fi
+    ./scripts/feeds install -p pon_drivers -f || true
+fi
+
+if [ -d "./feeds/pon_drivers" ] && [ -f "$TOP_DIR/patches/10-pon-drivers-multicast-gem-rx-gate.patch" ]; then
+    if ! grep -q "multicast_gem_rx" "./feeds/pon_drivers/airoha-xpon/src/airoha-xpon-ploam.c" 2>/dev/null; then
+        apply_feed_patch "feeds/pon_drivers" "$TOP_DIR/patches/10-pon-drivers-multicast-gem-rx-gate.patch" "XG-PON hitless hardware multicast GEM RX gate (default on) to pon_drivers"
+    fi
+    ./scripts/feeds install -p pon_drivers -f || true
+fi
+
 if [ -d "./feeds/pon_userspace" ] && [ -f "$TOP_DIR/patches/02-pon-userspace-loid-padding-wire-view.patch" ]; then
     apply_feed_patch "feeds/pon_userspace" "$TOP_DIR/patches/02-pon-userspace-loid-padding-wire-view.patch" "LOID padding & wire byte preview patch to pon_userspace"
     ./scripts/feeds install -p pon_userspace -f || true
@@ -144,6 +158,35 @@ if [ -d "./feeds/pon_userspace" ] && [ -f "$TOP_DIR/patches/08-pon-userspace-hua
         apply_feed_patch "feeds/pon_userspace" "$TOP_DIR/patches/08-pon-userspace-huawei-omci-me.patch" "Huawei OLT OMCI vendor ME & ANI-G patch (upstream pon-userspace PR #17)"
     fi
     ./scripts/feeds install -p pon_userspace -f || true
+fi
+
+if [ -d "./feeds/pon_userspace" ] && [ -f "$TOP_DIR/patches/11-pon-userspace-huawei-omci-extended-create-and-pm-me.patch" ]; then
+    if ! grep -q "CLASS_VENDOR_350" "./feeds/pon_userspace/airoha-pon-daemons/src/src/omci/schema.rs" 2>/dev/null; then
+        apply_feed_patch "feeds/pon_userspace" "$TOP_DIR/patches/11-pon-userspace-huawei-omci-extended-create-and-pm-me.patch" "Huawei MA5800 OMCI extended CREATE, PM MEs & vendor MEs 350/373 to pon_userspace"
+    fi
+    ./scripts/feeds install -p pon_userspace -f || true
+fi
+
+if [ -d "./feeds/pon_userspace" ] && [ -f "$TOP_DIR/patches/12-pon-userspace-multicast-gem-rx-and-iptv-qos.patch" ]; then
+    if ! grep -q "multicast_gem_rx" "./feeds/pon_userspace/airoha-ponctl/files/pon.init" 2>/dev/null; then
+        apply_feed_patch "feeds/pon_userspace" "$TOP_DIR/patches/12-pon-userspace-multicast-gem-rx-and-iptv-qos.patch" "Multicast GEM RX UCI/LuCI & enhanced luci-app-iptv (802.1p QoS) to pon_userspace"
+    fi
+    ./scripts/feeds install -p pon_userspace -f || true
+fi
+
+# 5.1 适配 immortalwrt/packages 移除 lang/rust：将 pon_userspace 的 Rust 包迁移至核心 include/rust-package.mk
+if [ -d "./feeds/pon_userspace" ] && [ ! -f "./feeds/packages/lang/rust/rust-package.mk" ] && [ -f "./include/rust-package.mk" ]; then
+    echo "--> Migrating pon_userspace Rust Makefiles to core include/rust-package.mk..."
+    for mk in ./feeds/pon_userspace/airoha-pon-daemons/Makefile ./feeds/pon_userspace/airoha-ponctl/Makefile; do
+        [ -f "$mk" ] || continue
+        sed -i \
+            -e '/^PKG_BUILD_DEPENDS:=rust\/host$/d' \
+            -e 's|^include \$(TOPDIR)/feeds/packages/lang/rust/rust-package\.mk$|PKG_SKIP_DOWNLOAD:=1\ninclude $(INCLUDE_DIR)/rust-package.mk|' \
+            -e 's|\$(RUST_ARCH_DEPENDS)|$(RUST_PKG_DEPENDS)|g' \
+            "$mk"
+    done
+    ./scripts/feeds install -p pon_userspace -f || true
+    rm -f ./tmp/.packageinfo ./tmp/.config-package.in 2>/dev/null || true
 fi
 
 # 6.1 修复 LuCI Web 刷写系统在大配置保留压缩超过 5 秒时过早重连刷新页面问题
