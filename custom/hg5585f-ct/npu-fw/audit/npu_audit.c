@@ -459,7 +459,7 @@ static uint16_t parse_tls_client_hello_ex(const volatile uint8_t *p, uint32_t le
 	off += 2;
 	if (cs_len == 0 || (cs_len & 1) || off + cs_len + 1 > len)
 		return 0;
-	cipher_off = off - cs_len;
+	cipher_off = off;
 	cipher_len = cs_len < 64U ? cs_len : 64U;
 	if (info) info->valid = 1;
 	off += cs_len;
@@ -2146,7 +2146,10 @@ static uint32_t run_core5(uint32_t arg, volatile struct airoha_npu_aux_slot *slo
 		volatile struct npu_audit_prebind_hdr *phdr =
 			(volatile struct npu_audit_prebind_hdr *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_PREBIND_RING);
 		zero_mem32((volatile uint32_t *)phdr, sizeof(*phdr) / 4U);
-		phdr->capacity = NPU_AUDIT_PREBIND_CAP;
+		/* Keep pre-bind ring disarmed (capacity=0) to avoid P7 IQ=128 stalls
+		 * triggered during active pre-bind parsing; HW RX16 DPI, SQM, and
+		 * sram_lock remain enabled. */
+		phdr->capacity = 0U;
 		zero_mem32((volatile uint32_t *)(NPU_AUDIT_SHM_UNCACHED + NPU_AUDIT_OFF_PREBIND_RECENT),
 			   (NPU_AUDIT_PREBIND_EVENT_CAP * sizeof(struct npu_audit_prebind_recent)) / 4U);
 		mem_fence();
