@@ -136,6 +136,25 @@ def main():
         plain = json.loads(run('snapshot', '--json', '--limit', '0'))
         assert plain['clients'][0]['tx_bytes'] == 1200
         assert plain['clients'][0]['rx_bytes'] == 5800
+        assert plain['clients'][0]['acct_src'] == 'conntrack'
+        assert plain['clients'][0]['ct_tx_bytes'] == 1200
+        assert plain['clients'][0]['ct_rx_bytes'] == 5800
+        assert plain['client_mib'] == {'active': False, 'count': 0}
+        # Verify FE IFC count-only MIB overrides conntrack bytes and exposes standalone armed hosts.
+        (root / 'ppe/client_mib').write_text(
+            '# active=1 isolated=0 rule_end=0 row_base=82 p8_mask=0x42 mib_base=0 max_clients=12 count=2\n'
+            '0 192.168.5.120 90000000 70000 40000000 32000 82 83 0 1 0:0:0:0 0:0:0:0\n'
+            '1 192.168.99.181 5000000 4000 42000000 31000 84 85 2 3 0:0:0:0 0:0:0:0\n'
+        )
+        hw = json.loads(run('snapshot', '--json', '--limit', '0'))
+        assert hw['client_mib'] == {'active': True, 'count': 2}
+        assert hw['clients'][0]['acct_src'] == 'fe_ifc'
+        assert hw['clients'][0]['tx_bytes'] == 90000000 and hw['clients'][0]['rx_bytes'] == 40000000
+        assert hw['clients'][0]['tx_pkts'] == 70000 and hw['clients'][0]['rx_pkts'] == 32000
+        assert hw['clients'][0]['ct_tx_bytes'] == 1200 and hw['clients'][0]['ct_rx_bytes'] == 5800
+        assert hw['clients'][1]['ip'] == '192.168.99.181' and hw['clients'][1]['acct_src'] == 'fe_ifc'
+        assert hw['clients'][1]['rx_bytes'] == 42000000
+        (root / 'ppe/client_mib').unlink()
         assert plain['clients'][0]['tcp_bytes'] == 6000
         assert plain['clients'][0]['udp_bytes'] == 1000
         assert plain['clients'][0]['ports'] == [{'proto': 'TCP', 'port': 443}, {'proto': 'UDP', 'port': 443}]

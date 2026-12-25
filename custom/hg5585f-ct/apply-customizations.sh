@@ -55,6 +55,8 @@ NPU_ECN_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-20-net-airoha-preserve-tcp-ecn
 NPU_ECN_PATCH_DST=target/linux/airoha/patches-6.18/999-40-net-airoha-preserve-tcp-ecn.patch
 NPU_WIFI_WIN_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-21-net-airoha-sqm-wifi-window-ready.patch"
 NPU_WIFI_WIN_PATCH_DST=target/linux/airoha/patches-6.18/999-41-net-airoha-sqm-wifi-window-ready.patch
+NPU_CLIENT_IFC_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-22-net-airoha-client-ifc-mib.patch"
+NPU_CLIENT_IFC_PATCH_DST=target/linux/airoha/patches-6.18/999-42-net-airoha-client-ifc-mib.patch
 NPU_PPE_POLICY_DSA_SRC="$SCRIPT_DIR/npu-policy/airoha_policy_dsa.h"
 NPU_PPE_POLICY_DSA_DST=target/linux/airoha/files-6.18/drivers/net/ethernet/airoha/airoha_policy_dsa.h
 NPU_POLICY_PACKAGE_SRC="$SCRIPT_DIR/npu-policy"
@@ -503,6 +505,7 @@ log "patched worktree AN7581 PPE bind_rate to 5 pps in early and final initializ
 [ -f "$NPU_FT_DRAIN_PATCH_SRC" ] || die "missing $NPU_FT_DRAIN_PATCH_SRC"
 [ -f "$NPU_ECN_PATCH_SRC" ] || die "missing $NPU_ECN_PATCH_SRC"
 [ -f "$NPU_WIFI_WIN_PATCH_SRC" ] || die "missing $NPU_WIFI_WIN_PATCH_SRC"
+[ -f "$NPU_CLIENT_IFC_PATCH_SRC" ] || die "missing $NPU_CLIENT_IFC_PATCH_SRC"
 [ -f "$NPU_PPE_POLICY_DSA_SRC" ] || die "missing $NPU_PPE_POLICY_DSA_SRC"
 [ -f "$NPU_AUX_FW_GEN" ] || die "missing $NPU_AUX_FW_GEN"
 [ -f "$NPU_AUX_VERIFY_SRC" ] || die "missing $NPU_AUX_VERIFY_SRC"
@@ -545,6 +548,7 @@ cp -f "$NPU_DBG_YIELD_PATCH_SRC" "$NPU_DBG_YIELD_PATCH_DST"
 cp -f "$NPU_FT_DRAIN_PATCH_SRC" "$NPU_FT_DRAIN_PATCH_DST"
 cp -f "$NPU_ECN_PATCH_SRC" "$NPU_ECN_PATCH_DST"
 cp -f "$NPU_WIFI_WIN_PATCH_SRC" "$NPU_WIFI_WIN_PATCH_DST"
+cp -f "$NPU_CLIENT_IFC_PATCH_SRC" "$NPU_CLIENT_IFC_PATCH_DST"
 mkdir -p "$(dirname "$NPU_PPE_POLICY_DSA_DST")"
 cp -f "$NPU_PPE_POLICY_DSA_SRC" "$NPU_PPE_POLICY_DSA_DST"
 mkdir -p files/usr/share/airoha-npu-poc files/lib/firmware/airoha files/usr/libexec
@@ -722,7 +726,7 @@ grep -q 'LUCI_URL:=https://github.com/Enceka/luci-app-airoha-npu' package/luci-a
 grep -q '+npu-policy' package/luci-app-airoha-npu/Makefile || die 'npu-policy LuCI dependency missing'
 grep -q '+airoha-npu-audit' package/luci-app-airoha-npu/Makefile || die 'airoha-npu-audit LuCI dependency missing'
 grep -qx 'PKG_VERSION:=1.5.6' package/luci-app-airoha-npu/Makefile || die 'luci-app-airoha-npu PKG_VERSION update missing'
-grep -qx 'PKG_RELEASE:=18' package/luci-app-airoha-npu/Makefile || die 'luci-app-airoha-npu PKG_RELEASE bump missing'
+grep -qx 'PKG_RELEASE:=19' package/luci-app-airoha-npu/Makefile || die 'luci-app-airoha-npu PKG_RELEASE bump missing'
 [ -f package/luci-app-airoha-npu/htdocs/luci-static/resources/view/airoha_npu/qos.js ] || die 'NPU QoS/SQM LuCI view missing'
 grep -q '"path": "airoha_npu/qos"' package/luci-app-airoha-npu/root/usr/share/luci/menu.d/luci-app-airoha-npu.json || die 'NPU QoS/SQM LuCI menu missing'
 grep -q '"luci.npu_policy"' package/luci-app-airoha-npu/root/usr/share/rpcd/acl.d/luci-app-airoha-npu.json || die 'luci.npu_policy ACL entry missing'
@@ -765,6 +769,7 @@ cmp -s "$PPE_BIND_FINAL_PATCH_SRC" "$PPE_BIND_FINAL_PATCH_DST" || die "PPE final
 [ -f "$NPU_FT_DRAIN_PATCH_DST" ] || die "netfilter flowtable drain patch missing"
 [ -f "$NPU_ECN_PATCH_DST" ] || die "NPU preserve_ecn patch missing"
 [ -f "$NPU_WIFI_WIN_PATCH_DST" ] || die "NPU SQM Wi-Fi window ready patch missing"
+[ -f "$NPU_CLIENT_IFC_PATCH_DST" ] || die "NPU client FE IFC MIB patch missing"
 grep -q 'AIROHA_NPU_AUDIT_RX16_SIZE.*0xd0000' "$NPU_AUDIT_RX16_PATCH_DST" || die "NPU audit RX16 slice is not 0xd0000"
 grep -q 'if (rx_wlan)' "$NPU_PPE_WIFI_DPI_FIX_PATCH_DST" || die "Wi-Fi DPI skip-on-wlan guard missing"
 [ -f "$NPU_PPE_POLICY_DSA_DST" ] || die "NPU DSA tag parser header missing"

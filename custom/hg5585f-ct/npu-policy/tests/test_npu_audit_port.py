@@ -289,6 +289,7 @@ class FirmwareAndCliContractTest(unittest.TestCase):
             ("999-19-netfilter-drain-flow-rules-before-unbind.patch", "999-39-netfilter-drain-flow-rules-before-unbind.patch", "FLOW_BLOCK_UNBIND"),
             ("999-20-net-airoha-preserve-tcp-ecn.patch", "999-40-net-airoha-preserve-tcp-ecn.patch", "preserve_ecn"),
             ("999-21-net-airoha-sqm-wifi-window-ready.patch", "999-41-net-airoha-sqm-wifi-window-ready.patch", "airoha_ppe_wifi_download_ready"),
+            ("999-22-net-airoha-client-ifc-mib.patch", "999-42-net-airoha-client-ifc-mib.patch", "AIROHA_IFC_USER_CLIENT_MIB"),
         ]
         for src, dst, marker in checks:
             p = PATCH_ROOT / src

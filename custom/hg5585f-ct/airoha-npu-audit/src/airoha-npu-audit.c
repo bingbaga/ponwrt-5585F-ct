@@ -26,10 +26,17 @@
 #define AUX DEBUGFS_ROOT "/airoha_npu_aux/"
 #define DPI DEBUGFS_ROOT "/ppe/audit_dpi_mode"
 #define PPE_CONFIG DEBUGFS_ROOT "/ppe/config"
+#define CLIENT_MIB DEBUGFS_ROOT "/ppe/client_mib"
 #define ACCT DEBUGFS_ROOT "/airoha_npu_audit_acct/"
+#define NPU_CLIENT_MIB_MAX 32U
 #define SNAP_END (NPU_AUDIT_OFF_RISK + sizeof(struct npu_audit_risk))
 
 _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "SHM requires little endian");
+
+struct hw_client_mib {
+	uint32_t ip_hbo;
+	uint64_t ul_bytes, ul_pkts, dl_bytes, dl_pkts;
+};
 
 struct aux_core {
 	unsigned int state, cmd, fault_mcause, fault_mepc, fault_mtval;
@@ -52,6 +59,9 @@ struct snapshot {
 	struct npu_sqm_cfg sqm_cfg;
 	struct npu_sqm_stats sqm_stats;
 	struct npu_sqm_client_table sqm_clients;
+	bool hw_mib_active;
+	unsigned int hw_mib_count;
+	struct hw_client_mib hw_mibs[NPU_CLIENT_MIB_MAX];
 };
 
 static void pause_poll(void)
@@ -698,6 +708,43 @@ static int read_oaf_snapshot(int fd, struct snapshot *snapshot)
 	return 0;
 }
 
+static void read_client_mib(struct snapshot *snapshot)
+{
+	snapshot->hw_mib_active = false;
+	snapshot->hw_mib_count = 0;
+	FILE *file = fopen(CLIENT_MIB, "r");
+	if (!file)
+		return;
+	char line[256];
+	while (fgets(line, sizeof(line), file)) {
+		if (line[0] == '#') {
+			unsigned int active = 0;
+			const char *p = strstr(line, "active=");
+			if (p && sscanf(p, "active=%u", &active) == 1)
+				snapshot->hw_mib_active = active != 0;
+			continue;
+		}
+		unsigned int slot = 0;
+		char ip_str[32];
+		unsigned long long ul_b = 0, ul_p = 0, dl_b = 0, dl_p = 0;
+		if (sscanf(line, "%u %31s %llu %llu %llu %llu",
+			   &slot, ip_str, &ul_b, &ul_p, &dl_b, &dl_p) != 6)
+			continue;
+		struct in_addr in;
+		if (inet_pton(AF_INET, ip_str, &in) != 1)
+			continue;
+		if (snapshot->hw_mib_count >= NPU_CLIENT_MIB_MAX)
+			break;
+		struct hw_client_mib *m = &snapshot->hw_mibs[snapshot->hw_mib_count++];
+		m->ip_hbo = ntohl(in.s_addr);
+		m->ul_bytes = (uint64_t)ul_b;
+		m->ul_pkts = (uint64_t)ul_p;
+		m->dl_bytes = (uint64_t)dl_b;
+		m->dl_pkts = (uint64_t)dl_p;
+	}
+	fclose(file);
+}
+
 static int read_snapshot(struct snapshot *snapshot, bool full)
 {
 	int fd = open(AUX "shm", O_RDONLY | O_CLOEXEC);
@@ -734,9 +781,12 @@ static int read_snapshot(struct snapshot *snapshot, bool full)
 		return -1;
 	result = fscanf(file, "%d", &snapshot->dpi_mode) == 1 ? 0 : -1;
 	fclose(file);
-	if (result)
+	if (result) {
 		errno = EIO;
-	return result;
+		return result;
+	}
+	read_client_mib(snapshot);
+	return 0;
 }
 
 #define REGION(snapshot, type, offset) ((const struct type *)((snapshot)->data + (offset)))
@@ -902,14 +952,28 @@ static void print_json(const struct snapshot *snapshot, bool full, uint32_t limi
 	const struct npu_audit_client *clients = REGION(snapshot, npu_audit_client, NPU_AUDIT_OFF_CLIENTS);
 	printf(",\"clients\":[");
 	bool comma = false;
+	uint32_t seen_hw_mask = 0;
 	for (unsigned int index = 0; index < NPU_AUDIT_MAX_CLIENTS; index++) {
 		const struct npu_audit_client *client = &clients[index];
 		const struct npu_audit_client_traffic *traffic = &snapshot->traffic[index];
-		uint64_t tx_bytes = ((uint64_t)traffic->tx_hi << 32) | traffic->tx_lo;
-		uint64_t rx_bytes = ((uint64_t)traffic->rx_hi << 32) | traffic->rx_lo;
+		uint64_t ct_tx = ((uint64_t)traffic->tx_hi << 32) | traffic->tx_lo;
+		uint64_t ct_rx = ((uint64_t)traffic->rx_hi << 32) | traffic->rx_lo;
 		uint64_t tcp_bytes = ((uint64_t)traffic->tcp_hi << 32) | traffic->tcp_lo;
 		uint64_t udp_bytes = ((uint64_t)traffic->udp_hi << 32) | traffic->udp_lo;
-		bool has_traffic = tx_bytes || rx_bytes;
+		const struct hw_client_mib *hw = NULL;
+		for (unsigned int h = 0; h < snapshot->hw_mib_count; h++) {
+			if (snapshot->hw_mibs[h].ip_hbo == client->ip_hbo) {
+				hw = &snapshot->hw_mibs[h];
+				seen_hw_mask |= (1U << h);
+				break;
+			}
+		}
+		uint64_t tx_bytes = hw ? hw->ul_bytes : ct_tx;
+		uint64_t rx_bytes = hw ? hw->dl_bytes : ct_rx;
+		uint64_t tx_pkts = hw ? hw->ul_pkts : 0;
+		uint64_t rx_pkts = hw ? hw->dl_pkts : 0;
+		const char *acct_src = hw ? "fe_ifc" : "conntrack";
+		bool has_traffic = tx_bytes || rx_bytes || ct_tx || ct_rx;
 		bool has_ports = false;
 		if (snapshot->have_ports) {
 			for (uint32_t slot = 0; slot < NPU_AUDIT_PORTS_PER_CLIENT; slot++)
@@ -921,8 +985,12 @@ static void print_json(const struct snapshot *snapshot, bool full, uint32_t limi
 		json_v4(client->ip_hbo); putchar(',');
 		FIELD(client, active_flows); FIELD(client, new_flows_win); FIELD(client, uniq_dports); FIELD(client, uniq_dips);
 		FIELD(client, last_seen_ms); FIELD(client, alert_mask);
-		printf("\"tx_bytes\":%llu,\"rx_bytes\":%llu,\"tcp_bytes\":%llu,\"udp_bytes\":%llu,",
+		printf("\"tx_bytes\":%llu,\"rx_bytes\":%llu,\"tx_pkts\":%llu,\"rx_pkts\":%llu,"
+		       "\"ct_tx_bytes\":%llu,\"ct_rx_bytes\":%llu,\"acct_src\":\"%s\","
+		       "\"tcp_bytes\":%llu,\"udp_bytes\":%llu,",
 		       (unsigned long long)tx_bytes, (unsigned long long)rx_bytes,
+		       (unsigned long long)tx_pkts, (unsigned long long)rx_pkts,
+		       (unsigned long long)ct_tx, (unsigned long long)ct_rx, acct_src,
 		       (unsigned long long)tcp_bytes, (unsigned long long)udp_bytes);
 		printf("\"risk_score\":%u,\"port_scan_hits\":%u,\"high_fanout_hits\":%u,\"flow_flood_hits\":%u,\"watch_hits\":%u",
 		       risk->score[index], risk->port_scan[index], risk->high_fanout[index], risk->flow_flood[index], risk->watch_hits[index]);
@@ -953,7 +1021,23 @@ static void print_json(const struct snapshot *snapshot, bool full, uint32_t limi
 		}
 		putchar('}');
 	}
-	printf("],\"events\":["); comma = false;
+	for (unsigned int h = 0; h < snapshot->hw_mib_count; h++) {
+		if (seen_hw_mask & (1U << h))
+			continue;
+		const struct hw_client_mib *hw = &snapshot->hw_mibs[h];
+		printf("%s{\"ip\":", comma ? "," : ""); comma = true;
+		json_v4(hw->ip_hbo);
+		printf(",\"active_flows\":0,\"new_flows_win\":0,\"uniq_dports\":0,\"uniq_dips\":0,"
+		       "\"last_seen_ms\":0,\"alert_mask\":0,"
+		       "\"tx_bytes\":%llu,\"rx_bytes\":%llu,\"tx_pkts\":%llu,\"rx_pkts\":%llu,"
+		       "\"ct_tx_bytes\":0,\"ct_rx_bytes\":0,\"acct_src\":\"fe_ifc\","
+		       "\"tcp_bytes\":0,\"udp_bytes\":0,"
+		       "\"risk_score\":0,\"port_scan_hits\":0,\"high_fanout_hits\":0,\"flow_flood_hits\":0,\"watch_hits\":0}",
+		       (unsigned long long)hw->ul_bytes, (unsigned long long)hw->dl_bytes,
+		       (unsigned long long)hw->ul_pkts, (unsigned long long)hw->dl_pkts);
+	}
+	printf("],\"client_mib\":{\"active\":%s,\"count\":%u},\"events\":[",
+	       snapshot->hw_mib_active ? "true" : "false", snapshot->hw_mib_count); comma = false;
 	const struct npu_audit_l7_event *events = REGION(snapshot, npu_audit_l7_event, NPU_AUDIT_OFF_L7_EVENTS);
 	uint32_t count = rings->l7_write_idx < NPU_AUDIT_L7_CAP ? rings->l7_write_idx : NPU_AUDIT_L7_CAP;
 	uint16_t flow_ht[1024];

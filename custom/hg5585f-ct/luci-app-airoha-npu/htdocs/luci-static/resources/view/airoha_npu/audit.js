@@ -1832,6 +1832,7 @@ function hostModal(data, host) {
 		tcpB = n(host.tcp_bytes),
 		udpB = n(host.udp_bytes),
 		tot = tx + rx,
+		isHw = host.acct_src === 'fe_ifc',
 		udpPct = (tcpB + udpB) > 0 ? Math.round((udpB * 100) / (tcpB + udpB)) : 0,
 		ratio = rx > 0 ? (tx / rx).toFixed(2) + ':1' : (tx > 0 ? '∞' : '—'),
 		tcp = ports.filter(function (p) { return p.proto === 'TCP'; }).length,
@@ -1860,9 +1861,11 @@ function hostModal(data, host) {
 							return badge(item.proto + ' ' + item.port, item.proto === 'UDP' ? 'quic' : 'ok');
 						}))
 					: empty(_('No port recorded yet'))),
-			el('p', { class: 'na-meta' }, tot > 0
-				? _('Byte totals come from PPE hardware flow counters (200 ms walk via kmod-airoha-npu-audit-acct); short-lived or software-only flows may show minor variance.')
-				: _('Waiting for hardware flow accounting samples; ports and applications come from the first packets of each flow.')),
+			el('p', { class: 'na-meta' }, isHw
+				? _('Byte totals come from FE IFC hardware count-only MIB counters (0% CPU, covers PPE-bound and policy-routed IPv4 flows: ↑%s pkts / ↓%s pkts).').format(num(host.tx_pkts), num(host.rx_pkts))
+				: (tot > 0
+					? _('Byte totals come from pre-bind conntrack counters only (PPE-bound flows freeze after offload; arm /sys/kernel/debug/ppe/client_mib for exact FE IFC hardware totals).')
+					: _('Waiting for flow accounting samples; arm /sys/kernel/debug/ppe/client_mib for exact FE IFC hardware totals; ports and applications come from the first packets of each flow.'))),
 		]),
 	]);
 }
@@ -1896,7 +1899,10 @@ function renderTraffic(data) {
 				if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); hostModal(data, host); }
 			} }, [
 				el('td', {}, clientIdentity(data, host.ip)),
-				cell('↑ ' + bytes(tx) + ' / ↓ ' + bytes(rx)),
+				el('td', {}, [
+					'↑ ' + bytes(tx) + ' / ↓ ' + bytes(rx) + ' ',
+					badge(host.acct_src === 'fe_ifc' ? 'FE IFC' : 'CT', host.acct_src === 'fe_ifc' ? 'ok' : ''),
+				]),
 				cell(ratio + ' · ' + udpPct + '%'),
 				cell(host.active_flows),
 				cell(apps.length ? appName(apps[0]) + (apps.length > 1 ? ' +' + (apps.length - 1) : '') : '—'),

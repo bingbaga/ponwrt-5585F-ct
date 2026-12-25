@@ -1,0 +1,605 @@
+Subject: [PATCH] net: airoha: add default-off count-only per-IP FE IFC MIB accounting
+
+Add a default-off, bounded, count-only FE IFC MIB accounting interface at
+/sys/kernel/debug/ppe/client_mib for up to 12 monitored LAN IPv4 clients
+(24 disjoint TCAM rows 82..105, MIB groups 0..23; zero overlap with stock
+rule 40, policy rule 50, tunnel rules 51..79, and SQM rows 80..81 / MIB 30..31).
+
+Never sets forceCPU, forcePort, chnl, ratelimit, or DPI action bits.
+Reuses shared airoha_ifc_lock()/enable_user_locked()/disable_user_locked()
+under AIROHA_IFC_USER_CLIENT_MIB (BIT 2) and keeps ifc_redirect_enabled
+unaffected so npu-policyctl is never falsely blocked.
+
+Every installed row verifies that the slot is unoccupied (bit 31 clear),
+saves both TCAM banks and action bank before writing, verifies full TCAM
+and action readback after writing, and rolls back safely on mismatch or
+timeout. On teardown/clear/deinit, all saved rows are restored and read
+back verified.
+
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -158,11 +158,16 @@ enum airoha_ppe_audit_dpi_mode {
+ 
+ #define AIROHA_IFC_USER_TUNNEL			BIT(0)
+ #define AIROHA_IFC_USER_SQM_MIB			BIT(1)
++#define AIROHA_IFC_USER_CLIENT_MIB		BIT(2)
+ #define AIROHA_SQM_IFC_ROW_UL			80U
+ #define AIROHA_SQM_IFC_ROW_DL			81U
+ #define AIROHA_SQM_IFC_MIB_BASE			30U
++#define AIROHA_CLIENT_IFC_MAX_CLIENTS		12U
++#define AIROHA_CLIENT_IFC_ROW_BASE		82U
++#define AIROHA_CLIENT_IFC_MIB_BASE		0U
+ 
+ struct airoha_sqm_ifc;
++struct airoha_client_ifc;
+ 
+ enum airoha_gdm_index {
+ 	AIROHA_GDM1_IDX = 1,
+@@ -963,6 +968,7 @@ struct airoha_ppe {
+ 	bool prebind_hooks_registered;
+ 	bool preserve_ecn;
+ 	struct airoha_sqm_ifc *sqm_ifc;
++	struct airoha_client_ifc *client_ifc;
+ 
+ 	u32 sqm_chan_mask[AIROHA_MAX_NUM_QDMA];
+ 	u32 sqm_chan_rate[AIROHA_MAX_NUM_QDMA][32];
+@@ -1162,6 +1168,14 @@ int airoha_sqm_ifc_set_auto(struct airoha_ppe *ppe, bool en);
+ bool airoha_sqm_ifc_get_auto(struct airoha_ppe *ppe);
+ bool airoha_sqm_ifc_is_active(struct airoha_ppe *ppe);
+ void airoha_sqm_ifc_show(struct seq_file *m, struct airoha_ppe *ppe);
++int airoha_client_ifc_add(struct airoha_ppe *ppe, u32 ip_hbo);
++int airoha_client_ifc_del(struct airoha_ppe *ppe, u32 ip_hbo);
++void airoha_client_ifc_clear(struct airoha_ppe *ppe);
++int airoha_client_ifc_set_rule_end(struct airoha_ppe *ppe, bool en);
++int airoha_client_ifc_set_row_base(struct airoha_ppe *ppe, u32 row_base);
++int airoha_client_ifc_set_p8_mask(struct airoha_ppe *ppe, u32 mask);
++bool airoha_client_ifc_is_active(struct airoha_ppe *ppe);
++void airoha_client_ifc_show(struct seq_file *m, struct airoha_ppe *ppe);
+ 
+ #ifdef CONFIG_DEBUG_FS
+ int airoha_ppe_debugfs_init(struct airoha_ppe *ppe);
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -909,6 +909,406 @@ void airoha_sqm_ifc_show(struct seq_file *m, struct airoha_ppe *ppe)
+ 		   ifc ? ifc->last_kbps[0] : 0U, ifc ? ifc->last_kbps[1] : 0U);
+ }
+ 
++/* ---------- Default-off count-only per-IP FE IFC MIB accounting ---------- */
++struct airoha_client_ifc_slot {
++	bool used;
++	u32 ip_hbo;
++	u32 row_ul;
++	u32 row_dl;
++	u32 mib_ul;
++	u32 mib_dl;
++	u64 base_ul_bytes;
++	u64 base_ul_pkts;
++	u64 base_dl_bytes;
++	u64 base_dl_pkts;
++	struct airoha_sqm_ifc_row saved_ul;
++	struct airoha_sqm_ifc_row saved_dl;
++};
++
++struct airoha_client_ifc {
++	bool isolated;
++	bool rule_end;
++	u32 row_base;
++	u32 p8_mask;
++	u32 count;
++	struct airoha_client_ifc_slot slots[AIROHA_CLIENT_IFC_MAX_CLIENTS];
++};
++
++static bool airoha_client_ifc_ip_valid(u32 ip_hbo)
++{
++	u32 first = ip_hbo >> 24;
++
++	if (!first || first == 127U || first >= 224U)
++		return false;
++	return true;
++}
++
++static struct airoha_client_ifc *
++airoha_client_ifc_ensure_locked(struct airoha_ppe *ppe)
++{
++	struct airoha_client_ifc *c = ppe->client_ifc;
++
++	if (!c) {
++		c = kzalloc(sizeof(*c), GFP_KERNEL);
++		if (!c)
++			return NULL;
++		c->row_base = AIROHA_CLIENT_IFC_ROW_BASE;
++		c->p8_mask = 0x42U;
++		c->rule_end = false;
++		ppe->client_ifc = c;
++	}
++	return c;
++}
++
++static int airoha_client_ifc_read_mib(struct airoha_eth *eth, u32 mib_id,
++				      u64 *bytes_out, u64 *pkts_out, u32 raw[4])
++{
++	u32 w[4] = {};
++	int err;
++
++	err = airoha_sqm_ifc_page(eth, 3, mib_id, 0, false, w, 4);
++	if (err)
++		return err;
++	w[3] &= 0xffffffU;
++	if (raw)
++		memcpy(raw, w, sizeof(w));
++	if (bytes_out)
++		*bytes_out = ((u64)w[1] << 32) | w[0];
++	if (pkts_out)
++		*pkts_out = ((u64)w[3] << 32) | w[2];
++	return 0;
++}
++
++static int airoha_client_ifc_install_row(struct airoha_eth *eth, u32 row_id,
++					 u32 mib_id, u32 ip_hbo, bool is_dl,
++					 bool rule_end, u32 p8_mask,
++					 struct airoha_sqm_ifc_row *saved)
++{
++	struct airoha_sqm_ifc_row rule, check;
++	int err;
++
++	memset(&rule, 0, sizeof(rule));
++	memset(&check, 0, sizeof(check));
++	err = airoha_sqm_ifc_xfer(eth, row_id, saved, false, true);
++	if (err)
++		return err;
++	if (saved->action[2][0] & BIT(31))
++		return -EBUSY;
++
++	/* page 2 = DIPv4 (DL), page 3 = SIPv4 (UL), page 8 = IPv4-valid */
++	rule.tcam[0][is_dl ? 2 : 3][0] = ip_hbo;
++	rule.tcam[0][is_dl ? 2 : 3][1] = ~0U;
++	rule.tcam[0][8][0] = 0x42U;
++	rule.tcam[0][8][1] = p8_mask;
++	/* Count-only MIB; NEVER set forceCPU (BIT 28) or redirect/ratelimit bits. */
++	rule.action[2][0] = (rule_end ? 0xc8000000U : 0x88000000U) |
++			    ((mib_id & 0x1fU) << 16);
++
++	if (airoha_sqm_ifc_xfer(eth, row_id, &rule, true, false) ||
++	    airoha_sqm_ifc_xfer(eth, row_id, &check, false, false) ||
++	    memcmp(rule.tcam[0], check.tcam[0], sizeof(rule.tcam[0])) ||
++	    memcmp(rule.action, check.action, sizeof(rule.action))) {
++		airoha_sqm_ifc_xfer(eth, row_id, saved, true, true);
++		return -EIO;
++	}
++	return 0;
++}
++
++static int airoha_client_ifc_restore_row(struct airoha_eth *eth, u32 row_id,
++					 struct airoha_sqm_ifc_row *saved)
++{
++	struct airoha_sqm_ifc_row check;
++
++	memset(&check, 0, sizeof(check));
++	if (airoha_sqm_ifc_xfer(eth, row_id, saved, true, true) ||
++	    airoha_sqm_ifc_xfer(eth, row_id, &check, false, true) ||
++	    memcmp(saved->tcam, check.tcam, sizeof(saved->tcam)) ||
++	    memcmp(saved->action, check.action, sizeof(saved->action)))
++		return -EIO;
++	return 0;
++}
++
++static void airoha_client_ifc_remove_slot_locked(struct airoha_ppe *ppe,
++						 struct airoha_client_ifc *c,
++						 struct airoha_client_ifc_slot *s)
++{
++	struct airoha_eth *eth = ppe->eth;
++
++	if (!s->used)
++		return;
++	if (c->count == 1U)
++		airoha_ifc_disable_user_locked(eth, AIROHA_IFC_USER_CLIENT_MIB);
++	if (airoha_client_ifc_restore_row(eth, s->row_ul, &s->saved_ul)) {
++		c->isolated = true;
++		dev_err(eth->dev, "client IFC row %u restore failed; isolated\n",
++			s->row_ul);
++	}
++	if (airoha_client_ifc_restore_row(eth, s->row_dl, &s->saved_dl)) {
++		c->isolated = true;
++		dev_err(eth->dev, "client IFC row %u restore failed; isolated\n",
++			s->row_dl);
++	}
++	s->used = false;
++	s->ip_hbo = 0;
++	if (c->count)
++		c->count--;
++}
++
++int airoha_client_ifc_add(struct airoha_ppe *ppe, u32 ip_hbo)
++{
++	struct airoha_client_ifc *c;
++	struct airoha_client_ifc_slot *s;
++	struct airoha_eth *eth;
++	int i, free_idx = -1, err = 0;
++	u64 ul_b = 0, ul_p = 0, dl_b = 0, dl_p = 0;
++
++	if (!ppe || !airoha_client_ifc_ip_valid(ip_hbo))
++		return -EINVAL;
++	eth = ppe->eth;
++	mutex_lock(&flow_offload_mutex);
++	c = airoha_client_ifc_ensure_locked(ppe);
++	if (!c) {
++		mutex_unlock(&flow_offload_mutex);
++		return -ENOMEM;
++	}
++	if (c->isolated) {
++		mutex_unlock(&flow_offload_mutex);
++		return -EIO;
++	}
++	for (i = 0; i < (int)AIROHA_CLIENT_IFC_MAX_CLIENTS; i++) {
++		if (c->slots[i].used && c->slots[i].ip_hbo == ip_hbo) {
++			mutex_unlock(&flow_offload_mutex);
++			return 0;
++		}
++		if (!c->slots[i].used && free_idx < 0)
++			free_idx = i;
++	}
++	if (free_idx < 0) {
++		mutex_unlock(&flow_offload_mutex);
++		return -ENOSPC;
++	}
++	s = &c->slots[free_idx];
++	memset(s, 0, sizeof(*s));
++	s->row_ul = c->row_base + (u32)free_idx * 2U;
++	s->row_dl = s->row_ul + 1U;
++	s->mib_ul = AIROHA_CLIENT_IFC_MIB_BASE + (u32)free_idx * 2U;
++	s->mib_dl = s->mib_ul + 1U;
++
++	airoha_ifc_lock();
++	err = airoha_client_ifc_install_row(eth, s->row_ul, s->mib_ul, ip_hbo,
++					    false, c->rule_end, c->p8_mask,
++					    &s->saved_ul);
++	if (err) {
++		if (err == -EIO)
++			c->isolated = true;
++		goto out_unlock;
++	}
++	err = airoha_client_ifc_install_row(eth, s->row_dl, s->mib_dl, ip_hbo,
++					    true, c->rule_end, c->p8_mask,
++					    &s->saved_dl);
++	if (err) {
++		if (airoha_client_ifc_restore_row(eth, s->row_ul, &s->saved_ul) ||
++		    err == -EIO)
++			c->isolated = true;
++		goto out_unlock;
++	}
++	if (airoha_client_ifc_read_mib(eth, s->mib_ul, &ul_b, &ul_p, NULL) ||
++	    airoha_client_ifc_read_mib(eth, s->mib_dl, &dl_b, &dl_p, NULL)) {
++		if (airoha_client_ifc_restore_row(eth, s->row_ul, &s->saved_ul) ||
++		    airoha_client_ifc_restore_row(eth, s->row_dl, &s->saved_dl))
++			c->isolated = true;
++		err = -ETIMEDOUT;
++		goto out_unlock;
++	}
++	s->base_ul_bytes = ul_b;
++	s->base_ul_pkts = ul_p;
++	s->base_dl_bytes = dl_b;
++	s->base_dl_pkts = dl_p;
++	s->ip_hbo = ip_hbo;
++	s->used = true;
++	c->count++;
++	if (c->count == 1U)
++		airoha_ifc_enable_user_locked(eth, AIROHA_IFC_USER_CLIENT_MIB);
++out_unlock:
++	airoha_ifc_unlock();
++	mutex_unlock(&flow_offload_mutex);
++	return err;
++}
++
++int airoha_client_ifc_del(struct airoha_ppe *ppe, u32 ip_hbo)
++{
++	struct airoha_client_ifc *c;
++	int i, err = -ENOENT;
++
++	if (!ppe)
++		return -EINVAL;
++	mutex_lock(&flow_offload_mutex);
++	c = ppe->client_ifc;
++	if (!c) {
++		mutex_unlock(&flow_offload_mutex);
++		return -ENOENT;
++	}
++	airoha_ifc_lock();
++	for (i = 0; i < (int)AIROHA_CLIENT_IFC_MAX_CLIENTS; i++) {
++		if (c->slots[i].used && c->slots[i].ip_hbo == ip_hbo) {
++			airoha_client_ifc_remove_slot_locked(ppe, c, &c->slots[i]);
++			err = 0;
++			break;
++		}
++	}
++	airoha_ifc_unlock();
++	mutex_unlock(&flow_offload_mutex);
++	return err;
++}
++
++static void airoha_client_ifc_clear_locked(struct airoha_ppe *ppe)
++{
++	struct airoha_client_ifc *c = ppe->client_ifc;
++	int i;
++
++	if (!c)
++		return;
++	airoha_ifc_lock();
++	for (i = 0; i < (int)AIROHA_CLIENT_IFC_MAX_CLIENTS; i++) {
++		if (c->slots[i].used)
++			airoha_client_ifc_remove_slot_locked(ppe, c, &c->slots[i]);
++	}
++	airoha_ifc_unlock();
++}
++
++void airoha_client_ifc_clear(struct airoha_ppe *ppe)
++{
++	if (!ppe)
++		return;
++	mutex_lock(&flow_offload_mutex);
++	airoha_client_ifc_clear_locked(ppe);
++	mutex_unlock(&flow_offload_mutex);
++}
++
++int airoha_client_ifc_set_rule_end(struct airoha_ppe *ppe, bool en)
++{
++	struct airoha_client_ifc *c;
++	int err = 0;
++
++	if (!ppe)
++		return -EINVAL;
++	mutex_lock(&flow_offload_mutex);
++	c = airoha_client_ifc_ensure_locked(ppe);
++	if (!c)
++		err = -ENOMEM;
++	else if (c->count)
++		err = -EBUSY;
++	else
++		c->rule_end = en;
++	mutex_unlock(&flow_offload_mutex);
++	return err;
++}
++
++int airoha_client_ifc_set_row_base(struct airoha_ppe *ppe, u32 row_base)
++{
++	struct airoha_client_ifc *c;
++	int err = 0;
++
++	/* Safe ranges avoiding stock rule 40, policy 50, tunnel 51..79, SQM 80..81. */
++	if (!ppe || !(row_base <= 15U || (row_base >= 82U && row_base <= 231U)))
++		return -EINVAL;
++	mutex_lock(&flow_offload_mutex);
++	c = airoha_client_ifc_ensure_locked(ppe);
++	if (!c)
++		err = -ENOMEM;
++	else if (c->count)
++		err = -EBUSY;
++	else
++		c->row_base = row_base;
++	mutex_unlock(&flow_offload_mutex);
++	return err;
++}
++
++int airoha_client_ifc_set_p8_mask(struct airoha_ppe *ppe, u32 mask)
++{
++	struct airoha_client_ifc *c;
++	int err = 0;
++
++	if (!ppe || (mask != 0x42U && mask != 0xc2U))
++		return -EINVAL;
++	mutex_lock(&flow_offload_mutex);
++	c = airoha_client_ifc_ensure_locked(ppe);
++	if (!c)
++		err = -ENOMEM;
++	else if (c->count)
++		err = -EBUSY;
++	else
++		c->p8_mask = mask;
++	mutex_unlock(&flow_offload_mutex);
++	return err;
++}
++
++bool airoha_client_ifc_is_active(struct airoha_ppe *ppe)
++{
++	struct airoha_client_ifc *c = ppe ? READ_ONCE(ppe->client_ifc) : NULL;
++
++	return c && READ_ONCE(c->count) > 0U;
++}
++
++void airoha_client_ifc_show(struct seq_file *m, struct airoha_ppe *ppe)
++{
++	struct airoha_client_ifc *c;
++	struct airoha_eth *eth;
++	int i;
++
++	if (!ppe)
++		return;
++	eth = ppe->eth;
++	mutex_lock(&flow_offload_mutex);
++	c = ppe->client_ifc;
++	seq_printf(m,
++		   "# active=%u isolated=%u rule_end=%u row_base=%u p8_mask=0x%x mib_base=%u max_clients=%u count=%u ifc_cfg=0x%08x ifc_users=0x%x\n",
++		   (c && c->count) ? 1U : 0U, c ? c->isolated : 0U,
++		   c ? c->rule_end : 0U,
++		   c ? c->row_base : AIROHA_CLIENT_IFC_ROW_BASE,
++		   c ? c->p8_mask : 0x42U,
++		   AIROHA_CLIENT_IFC_MIB_BASE,
++		   AIROHA_CLIENT_IFC_MAX_CLIENTS,
++		   c ? c->count : 0U,
++		   airoha_fe_rr(eth, REG_FE_CSR_IFC_CFG),
++		   READ_ONCE(eth->ifc_users));
++	if (!c || !c->count) {
++		mutex_unlock(&flow_offload_mutex);
++		return;
++	}
++	airoha_ifc_lock();
++	for (i = 0; i < (int)AIROHA_CLIENT_IFC_MAX_CLIENTS; i++) {
++		struct airoha_client_ifc_slot *s = &c->slots[i];
++		u64 ul_b = 0, ul_p = 0, dl_b = 0, dl_p = 0;
++		u32 r_ul[4] = {}, r_dl[4] = {};
++		u8 b0, b1, b2, b3;
++
++		if (!s->used)
++			continue;
++		if (airoha_client_ifc_read_mib(eth, s->mib_ul, &ul_b, &ul_p, r_ul) ||
++		    airoha_client_ifc_read_mib(eth, s->mib_dl, &dl_b, &dl_p, r_dl)) {
++			seq_printf(m, "# slot=%d read_err=1\n", i);
++			continue;
++		}
++		b0 = (s->ip_hbo >> 24) & 0xffU;
++		b1 = (s->ip_hbo >> 16) & 0xffU;
++		b2 = (s->ip_hbo >> 8) & 0xffU;
++		b3 = s->ip_hbo & 0xffU;
++		seq_printf(m,
++			   "%d %u.%u.%u.%u %llu %llu %llu %llu %u %u %u %u %08x:%08x:%08x:%08x %08x:%08x:%08x:%08x\n",
++			   i, b0, b1, b2, b3,
++			   (unsigned long long)(ul_b - s->base_ul_bytes),
++			   (unsigned long long)(ul_p - s->base_ul_pkts),
++			   (unsigned long long)(dl_b - s->base_dl_bytes),
++			   (unsigned long long)(dl_p - s->base_dl_pkts),
++			   s->row_ul, s->row_dl, s->mib_ul, s->mib_dl,
++			   r_ul[0], r_ul[1], r_ul[2], r_ul[3],
++			   r_dl[0], r_dl[1], r_dl[2], r_dl[3]);
++	}
++	airoha_ifc_unlock();
++	mutex_unlock(&flow_offload_mutex);
++}
++
+ static const struct rhashtable_params airoha_flow_table_params = {
+ 	.head_offset = offsetof(struct airoha_flow_table_entry, node),
+ 	.key_offset = offsetof(struct airoha_flow_table_entry, cookie),
+@@ -5986,6 +6386,7 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
+ 		ppe->sqm_ifc->auto_en = false;
+ 		airoha_sqm_ifc_stop_locked(ppe->sqm_ifc);
+ 	}
++	airoha_client_ifc_clear_locked(ppe);
+ 	WRITE_ONCE(ppe->audit_dpi_mode, AIROHA_PPE_AUDIT_DPI_OFF);
+ 	WRITE_ONCE(ppe->sqm_sram_sync, false);
+ 	airoha_ppe_prebind_sync_hooks(ppe);
+@@ -6036,5 +6437,7 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
+ 		kfree(eth->ppe->sqm_ifc);
+ 		eth->ppe->sqm_ifc = NULL;
+ 	}
++	kfree(eth->ppe->client_ifc);
++	eth->ppe->client_ifc = NULL;
+ 	debugfs_remove(eth->ppe->debugfs_dir);
+ }
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <linux/sched.h>
++#include <linux/inet.h>
+ 
+ #include "airoha_regs.h"
+ #include "airoha_eth.h"
+@@ -457,6 +458,88 @@ static int airoha_ppe_debugfs_ifc_status_show(struct seq_file *m,
+ }
+ DEFINE_SHOW_ATTRIBUTE(airoha_ppe_debugfs_ifc_status);
+ 
++static int airoha_ppe_debugfs_client_mib_show(struct seq_file *m,
++					      void *private)
++{
++	airoha_client_ifc_show(m, m->private);
++	return 0;
++}
++
++static int airoha_ppe_debugfs_client_mib_open(struct inode *inode,
++					      struct file *file)
++{
++	return single_open(file, airoha_ppe_debugfs_client_mib_show,
++			   inode->i_private);
++}
++
++static ssize_t airoha_ppe_debugfs_client_mib_write(struct file *file,
++						   const char __user *ubuf,
++						   size_t count, loff_t *ppos)
++{
++	struct seq_file *m = file->private_data;
++	struct airoha_ppe *ppe = m->private;
++	char buf[64], *s;
++	u8 addr[4];
++	const char *end;
++	u32 val;
++	int err;
++
++	if (!count || count >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, ubuf, count))
++		return -EFAULT;
++	buf[count] = '\0';
++	s = strim(buf);
++	if (!strcmp(s, "clear")) {
++		airoha_client_ifc_clear(ppe);
++		return count;
++	}
++	if (!strncmp(s, "add ", 4)) {
++		if (!in4_pton(s + 4, -1, addr, -1, &end) || *end != '\0')
++			return -EINVAL;
++		val = ((u32)addr[0] << 24) | ((u32)addr[1] << 16) |
++		      ((u32)addr[2] << 8) | addr[3];
++		err = airoha_client_ifc_add(ppe, val);
++		return err ? err : count;
++	}
++	if (!strncmp(s, "del ", 4)) {
++		if (!in4_pton(s + 4, -1, addr, -1, &end) || *end != '\0')
++			return -EINVAL;
++		val = ((u32)addr[0] << 24) | ((u32)addr[1] << 16) |
++		      ((u32)addr[2] << 8) | addr[3];
++		err = airoha_client_ifc_del(ppe, val);
++		return err ? err : count;
++	}
++	if (!strncmp(s, "rule_end ", 9)) {
++		if (kstrtou32(s + 9, 10, &val) || val > 1U)
++			return -EINVAL;
++		err = airoha_client_ifc_set_rule_end(ppe, val != 0);
++		return err ? err : count;
++	}
++	if (!strncmp(s, "row_base ", 9)) {
++		if (kstrtou32(s + 9, 10, &val))
++			return -EINVAL;
++		err = airoha_client_ifc_set_row_base(ppe, val);
++		return err ? err : count;
++	}
++	if (!strncmp(s, "p8_mask ", 8)) {
++		if (kstrtou32(s + 8, 0, &val))
++			return -EINVAL;
++		err = airoha_client_ifc_set_p8_mask(ppe, val);
++		return err ? err : count;
++	}
++	return -EINVAL;
++}
++
++static const struct file_operations airoha_ppe_debugfs_client_mib_fops = {
++	.owner = THIS_MODULE,
++	.open = airoha_ppe_debugfs_client_mib_open,
++	.read = seq_read,
++	.llseek = seq_lseek,
++	.release = single_release,
++	.write = airoha_ppe_debugfs_client_mib_write,
++};
++
+ static int airoha_ppe_debugfs_audit_dpi_punt_limit_show(struct seq_file *m,
+ 						       void *private)
+ {
+@@ -658,7 +741,7 @@ static int airoha_ppe_policy_status_show(struct seq_file *m, void *private)
+ 	ifc_sqm_mib = airoha_sqm_ifc_is_active(ppe) ? 1U : 0U;
+ 	ifc_redirect_en = (ifc_enabled &&
+ 			   ((ifc_users & AIROHA_IFC_USER_TUNNEL) ||
+-			    !(ifc_users & AIROHA_IFC_USER_SQM_MIB))) ? 1U : 0U;
++			    !(ifc_users & (AIROHA_IFC_USER_SQM_MIB | AIROHA_IFC_USER_CLIENT_MIB)))) ? 1U : 0U;
+ 	rx17_dma = airoha_qdma_rr(&ppe->eth->qdma[0],
+ 				  REG_RX_DMA_IDX(AIROHA_NPU_TUNNEL_RX_RING));
+ 	seq_printf(m,
+@@ -727,6 +810,8 @@ int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
+ 			    &airoha_ppe_debugfs_ifc_auto_fops);
+ 	debugfs_create_file("ifc_status", 0400, ppe->debugfs_dir, ppe,
+ 			    &airoha_ppe_debugfs_ifc_status_fops);
++	debugfs_create_file("client_mib", 0600, ppe->debugfs_dir, ppe,
++			    &airoha_ppe_debugfs_client_mib_fops);
+ 	debugfs_create_bool("preserve_ecn", 0600, ppe->debugfs_dir,
+ 			    &ppe->preserve_ecn);
+ 	debugfs_create_file("entries", 0444, ppe->debugfs_dir, ppe,
