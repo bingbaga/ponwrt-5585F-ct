@@ -1834,7 +1834,7 @@ function hostModal(data, host) {
 		tot = tx + rx,
 		isHw = host.acct_src === 'fe_ifc',
 		udpPct = (tcpB + udpB) > 0 ? Math.round((udpB * 100) / (tcpB + udpB)) : 0,
-		ratio = rx > 0 ? (tx / rx).toFixed(2) + ':1' : (tx > 0 ? '∞' : '—'),
+		ratio = rx > 0 ? (tx / rx).toFixed(2) + ':1' : (isHw && tx > 0 ? _('UL only') : (tx > 0 ? '∞' : '—')),
 		tcp = ports.filter(function (p) { return p.proto === 'TCP'; }).length,
 		udp = ports.filter(function (p) { return p.proto === 'UDP'; }).length;
 	ui.showModal((dhcp(data, host.ip) ? dhcp(data, host.ip) + ' · ' : '') + host.ip + ' · ' + _('Host activity'), [
@@ -1862,7 +1862,7 @@ function hostModal(data, host) {
 						}))
 					: empty(_('No port recorded yet'))),
 			el('p', { class: 'na-meta' }, isHw
-				? _('Byte totals come from FE IFC hardware count-only MIB counters (0% CPU, covers PPE-bound and policy-routed IPv4 flows: ↑%s pkts / ↓%s pkts).').format(num(host.tx_pkts), num(host.rx_pkts))
+				? _('Byte totals come from FE IFC hardware count-only MIB counters (0% CPU, covers PPE-bound and policy-routed IPv4 flows: ↑%s pkts / ↓%s pkts). On NATed IPv4 WAN return, FE IFC sees the pre-DNAT destination IP (arm the router WAN IP to observe aggregate WAN DL).').format(num(host.tx_pkts), num(host.rx_pkts))
 				: (tot > 0
 					? _('Byte totals come from pre-bind conntrack counters only (PPE-bound flows freeze after offload; arm /sys/kernel/debug/ppe/client_mib for exact FE IFC hardware totals).')
 					: _('Waiting for flow accounting samples; arm /sys/kernel/debug/ppe/client_mib for exact FE IFC hardware totals; ports and applications come from the first packets of each flow.'))),
@@ -1893,7 +1893,8 @@ function renderTraffic(data) {
 				tcpB = n(host.tcp_bytes),
 				udpB = n(host.udp_bytes),
 				udpPct = (tcpB + udpB) > 0 ? Math.round((udpB * 100) / (tcpB + udpB)) : 0,
-				ratio = rx > 0 ? (tx / rx).toFixed(2) + ':1' : (tx > 0 ? '∞' : '—'),
+				isHw = host.acct_src === 'fe_ifc',
+				ratio = rx > 0 ? (tx / rx).toFixed(2) + ':1' : (isHw && tx > 0 ? _('UL only') : (tx > 0 ? '∞' : '—')),
 				apps = hostApps(data, host.ip);
 			return el('tr', { class: 'na-traffic-row', tabindex: 0, click: function () { hostModal(data, host); }, keydown: function (ev) {
 				if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); hostModal(data, host); }

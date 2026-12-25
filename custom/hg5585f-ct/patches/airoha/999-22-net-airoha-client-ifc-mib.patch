@@ -63,7 +63,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/air
 diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
-@@ -909,6 +909,467 @@ void airoha_sqm_ifc_show(struct seq_file *m, struct airoha_ppe *ppe)
+@@ -909,6 +909,470 @@ void airoha_sqm_ifc_show(struct seq_file *m, struct airoha_ppe *ppe)
  		   ifc ? ifc->last_kbps[0] : 0U, ifc ? ifc->last_kbps[1] : 0U);
  }
  
@@ -115,7 +115,8 @@ diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/air
 +			return NULL;
 +		c->row_base = AIROHA_CLIENT_IFC_ROW_BASE;
 +		c->p8_mask = 0x42U;
-+		c->rule_end = false;
++		/* Verified on AN7581 silicon: rule_end=1 (0xc8000000) is required for MIB hits. */
++		c->rule_end = true;
 +		ppe->client_ifc = c;
 +	}
 +	return c;
@@ -184,12 +185,14 @@ diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/air
 +		int p;
 +
 +		for (p = 0; p < 9; p++) {
-+			if (rule.tcam[0][p][0] != check.tcam[0][p][0] ||
-+			    rule.tcam[0][p][1] != check.tcam[0][p][1]) {
-+				dev_info(eth->dev,
-+					 "client IFC row %u tcam0 p%d exp=%08x/%08x got=%08x/%08x\n",
++			u32 m = rule.tcam[0][p][1];
++
++			if ((rule.tcam[0][p][0] & m) != (check.tcam[0][p][0] & m) ||
++			    m != check.tcam[0][p][1]) {
++				dev_warn(eth->dev,
++					 "client IFC row %u tcam0 p%d masked mismatch exp=%08x/%08x got=%08x/%08x\n",
 +					 row_id, p,
-+					 rule.tcam[0][p][0], rule.tcam[0][p][1],
++					 rule.tcam[0][p][0], m,
 +					 check.tcam[0][p][0], check.tcam[0][p][1]);
 +			}
 +		}
@@ -467,7 +470,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/air
 +	seq_printf(m,
 +		   "# active=%u isolated=%u rule_end=%u row_base=%u p8_mask=0x%x mib_base=%u max_clients=%u count=%u ifc_cfg=0x%08x ifc_users=0x%x\n",
 +		   (c && c->count) ? 1U : 0U, c ? c->isolated : 0U,
-+		   c ? c->rule_end : 0U,
++		   c ? c->rule_end : 1U,
 +		   c ? c->row_base : AIROHA_CLIENT_IFC_ROW_BASE,
 +		   c ? c->p8_mask : 0x42U,
 +		   AIROHA_CLIENT_IFC_MIB_BASE,
@@ -531,7 +534,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/air
  static const struct rhashtable_params airoha_flow_table_params = {
  	.head_offset = offsetof(struct airoha_flow_table_entry, node),
  	.key_offset = offsetof(struct airoha_flow_table_entry, cookie),
-@@ -5986,6 +6447,7 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
+@@ -5986,6 +6450,7 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
  		ppe->sqm_ifc->auto_en = false;
  		airoha_sqm_ifc_stop_locked(ppe->sqm_ifc);
  	}
@@ -539,7 +542,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/air
  	WRITE_ONCE(ppe->audit_dpi_mode, AIROHA_PPE_AUDIT_DPI_OFF);
  	WRITE_ONCE(ppe->sqm_sram_sync, false);
  	airoha_ppe_prebind_sync_hooks(ppe);
-@@ -6036,5 +6498,7 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
+@@ -6036,5 +6501,7 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
  		kfree(eth->ppe->sqm_ifc);
  		eth->ppe->sqm_ifc = NULL;
  	}
