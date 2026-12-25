@@ -59,6 +59,7 @@ class OafFeatureImportTest(unittest.TestCase):
                             "-Werror", "-D_GNU_SOURCE", f'-DDEBUGFS_ROOT="{root}"',
                             f'-DAUDIT_LOCK="{root}/lock"', f"-I{abi}",
                             str(PACKAGE / "src/airoha-npu-audit.c"), str(PACKAGE / "src/oaf.c"),
+                            str(PACKAGE / "src/tap.c"), str(PACKAGE / "src/tap_l7.c"),
                             "-o", str(binary)], check=True)
             done = compile_db(binary, cfg, db)
             self.assertEqual(done.returncode, 0, done.stderr)

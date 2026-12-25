@@ -7,6 +7,8 @@ CLI=/usr/sbin/airoha-npu-audit
 RULES=/var/run/airoha-npu-audit.rules
 SQM_CLIENTS=/var/run/airoha-npu-audit.sqm_clients
 SETTINGS=/var/run/airoha-npu-audit.settings
+TAP_PID=/var/run/airoha-npu-audit-tap.pid
+TAP_RING=/var/run/airoha-npu-audit-tap.ring
 OAF_DB=/etc/airoha-npu-audit/oaf.db
 OAF_CFG=/etc/airoha-npu-audit/custom_oaf.cfg
 SQM_QOS=/sys/kernel/debug/ppe/sqm_qos
@@ -250,6 +252,27 @@ generate_rules() {
 	mv -f "$rules_tmp" "$RULES"
 }
 
+stop_tap() {
+	if [ -r "$TAP_PID" ]; then
+		local pid
+		pid=$(cat "$TAP_PID" 2>/dev/null || true)
+		if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+			kill "$pid" 2>/dev/null || true
+			sleep 1
+			kill -9 "$pid" 2>/dev/null || true
+		fi
+		rm -f "$TAP_PID"
+	fi
+	rm -f "$TAP_RING"
+}
+
+start_tap() {
+	stop_tap
+	[ "$enabled" = 1 ] && [ "$dpi_mode" != 0 ] || return 0
+	"$CLI" tap --ring "$TAP_RING" >/dev/null 2>&1 &
+	echo $! > "$TAP_PID"
+}
+
 start() {
 	load_settings
 	[ "$enabled" = 1 ] || [ "$sqm_enabled" = 1 ] || return 0
@@ -266,10 +289,12 @@ start() {
 		sleep 2
 	done
 	printf '%s\n' "$settings" > "$SETTINGS"
+	start_tap
 	apply_sqm
 }
 
 stop() {
+	stop_tap
 	reset_sqm
 	"$CLI" stop || return 1
 	rm -f "$SETTINGS"
@@ -286,6 +311,13 @@ reload() {
 		generate_rules || return 1
 		"$CLI" rules-load "$RULES" || return 1
 		"$CLI" oaf-load --oaf-db "$OAF_DB" --oaf-cfg "$OAF_CFG" || return 1
+		if [ "$enabled" = 1 ] && [ "$dpi_mode" != 0 ]; then
+			if ! [ -r "$TAP_PID" ] || ! kill -0 "$(cat "$TAP_PID" 2>/dev/null)" 2>/dev/null; then
+				start_tap
+			fi
+		else
+			stop_tap
+		fi
 		apply_sqm
 	else
 		start

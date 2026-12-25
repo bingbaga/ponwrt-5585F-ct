@@ -21,7 +21,10 @@ def main():
         binary = root / 'cli'
         subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Os', '-Wall', '-Wextra', '-Werror',
                         f'-DDEBUGFS_ROOT="{root}"', f'-DAUDIT_LOCK="{root}/lock"',
-                        f'-I{abi}', str(package / 'src/airoha-npu-audit.c'), str(package / 'src/oaf.c'),
+                        f'-DTAP_RING_PATH="{root}/tap.ring"',
+                        f'-I{abi}', f'-I{package / "src"}',
+                        str(package / 'src/airoha-npu-audit.c'), str(package / 'src/oaf.c'),
+                        str(package / 'src/tap.c'), str(package / 'src/tap_l7.c'),
                         '-o', str(binary)], check=True)
 
         def run(*args, success=True):
@@ -55,7 +58,8 @@ def main():
         data = json.loads(run('snapshot', '--json'))
         assert data['running'] and data['available']
         assert data['engine_mode'] == 'dual-core-4-5'
-        assert 'prebind' in data and 'sqm' in data and 'sw' not in data
+        assert 'prebind' in data and 'sqm' in data and 'tap' in data and 'sw' not in data
+        assert data['tap']['active'] is False
         # Exercise sqm-apply without clobbering the leading 16-byte meter_lock
         with (aux / 'shm').open('r+b') as file:
             file.seek(0xc6000)
@@ -257,11 +261,12 @@ class CliIntegrationTest(unittest.TestCase):
 
 
 class ServiceScriptTest(unittest.TestCase):
-    def test_service_manages_sqm_without_userspace_tap(self):
+    def test_service_manages_sqm_with_userspace_tap(self):
         package = Path(__file__).resolve().parents[1]
         init = (package / 'files/airoha-npu-audit.init').read_text()
-        self.assertNotIn('"$CLI" tap', init)
-        self.assertNotIn('start_tap', init)
+        self.assertIn('"$CLI" tap --ring "$TAP_RING"', init)
+        self.assertIn('start_tap', init)
+        self.assertIn('stop_tap', init)
         self.assertIn('apply_sqm', init)
         self.assertIn('reset_sqm', init)
         self.assertIn('sqm-apply', init)
@@ -269,13 +274,16 @@ class ServiceScriptTest(unittest.TestCase):
         self.assertIn('wan_chan_shared=1', init)
         self.assertIn('echo "chan ${wan_bank} ${wan_chan} 0 ${sqm_bucket} sp2wrr6"', init)
         start = init[init.index('start() {'):init.index('stop() {')]
-        self.assertLess(start.index('"$CLI" start'), start.index('apply_sqm'))
+        self.assertLess(start.index('"$CLI" start'), start.index('start_tap'))
+        self.assertLess(start.index('start_tap'), start.index('apply_sqm'))
         stop = init[init.index('stop() {'):init.index('reload() {')]
+        self.assertLess(stop.index('stop_tap'), stop.index('"$CLI" stop'))
         self.assertLess(stop.index('reset_sqm'), stop.index('"$CLI" stop'))
 
-        # The CLI exposes kernel pre-bind and SQM status without tap.
+        # The CLI keeps kernel pre-bind disarmed (capacity=0) and runs userspace tap parsing.
         cli = (package / 'src/airoha-npu-audit.c').read_text()
-        self.assertNotIn('run_tap', cli)
+        self.assertIn('run_tap', cli)
+        self.assertIn('TAP_RING_PATH', cli)
         self.assertIn('NPU_AUDIT_OFF_PREBIND_RING', cli)
         self.assertIn('NPU_AUDIT_OFF_SQM_CFG', cli)
         self.assertIn('NPU_AUDIT_OFF_SQM_STATS', cli)

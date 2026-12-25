@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=airoha-npu-audit
 PKG_VERSION:=4
-PKG_RELEASE:=11
+PKG_RELEASE:=12
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Enceka <enceka@yeah.net>
 PKG_FILE_DEPENDS:=$(TOPDIR)/custom/hg5585f-ct/npu-fw/audit/npu_audit_abi.h \
@@ -38,7 +38,9 @@ endef
 
 define Build/Compile
 	$(TARGET_CC) $(TARGET_CPPFLAGS) $(TARGET_CFLAGS) -std=c11 -Os -Wall -Wextra -Werror \
-		$(PKG_BUILD_DIR)/airoha-npu-audit.c $(PKG_BUILD_DIR)/oaf.c $(TARGET_LDFLAGS) -o $(PKG_BUILD_DIR)/airoha-npu-audit
+		$(PKG_BUILD_DIR)/airoha-npu-audit.c $(PKG_BUILD_DIR)/oaf.c \
+		$(PKG_BUILD_DIR)/tap.c $(PKG_BUILD_DIR)/tap_l7.c \
+		$(TARGET_LDFLAGS) -o $(PKG_BUILD_DIR)/airoha-npu-audit
 endef
 
 define Package/airoha-npu-audit/install

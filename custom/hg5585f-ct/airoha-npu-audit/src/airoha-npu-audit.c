@@ -16,6 +16,8 @@
 #include <time.h>
 #include <unistd.h>
 #include "oaf.h"
+#include "tap.h"
+#include "tap_l7.h"
 
 #ifndef DEBUGFS_ROOT
 #define DEBUGFS_ROOT "/sys/kernel/debug"
@@ -62,6 +64,12 @@ struct snapshot {
 	bool hw_mib_active;
 	unsigned int hw_mib_count;
 	struct hw_client_mib hw_mibs[NPU_CLIENT_MIB_MAX];
+	bool have_tap;
+	struct tap_ring_hdr tap_hdr;
+	struct tap_ring_slot tap_slots[TAP_RING_CAP];
+	uint16_t tap_app[TAP_RING_CAP];
+	uint16_t tap_cat[TAP_RING_CAP];
+	uint8_t *oaf_blob;
 };
 
 static void pause_poll(void)
@@ -687,6 +695,16 @@ static int read_oaf_snapshot(int fd, struct snapshot *snapshot)
 		    ((db->cat_count && transfer(fd, snapshot->cats, db->cat_count * sizeof(snapshot->cats[0]), NPU_AUDIT_OFF_OAF_DB + db->cats_off, false)) ||
 		     (db->app_count && transfer(fd, snapshot->apps, db->app_count * sizeof(snapshot->apps[0]), NPU_AUDIT_OFF_OAF_DB + db->apps_off, false))))
 			return -1;
+		if (valid && snapshot->have_tap && db->total_bytes >= sizeof(*db) &&
+		    db->total_bytes <= NPU_AUDIT_OAF_DB_MAX) {
+			free(snapshot->oaf_blob);
+			snapshot->oaf_blob = malloc(db->total_bytes);
+			if (snapshot->oaf_blob &&
+			    transfer(fd, snapshot->oaf_blob, db->total_bytes, NPU_AUDIT_OFF_OAF_DB, false)) {
+				free(snapshot->oaf_blob);
+				snapshot->oaf_blob = NULL;
+			}
+		}
 		if (transfer(fd, &gen_after, sizeof(gen_after), gen_off, false)) return -1;
 		if (gen != gen_after) continue;
 		snapshot->loaded = valid;
@@ -745,8 +763,135 @@ static void read_client_mib(struct snapshot *snapshot)
 	fclose(file);
 }
 
+static void read_tap_ring(struct snapshot *snapshot, bool full)
+{
+	snapshot->have_tap = false;
+	memset(&snapshot->tap_hdr, 0, sizeof(snapshot->tap_hdr));
+	int fd = open(TAP_RING_PATH, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	struct tap_ring_hdr hdr;
+	if (pread(fd, &hdr, sizeof(hdr), 0) != (ssize_t)sizeof(hdr) ||
+	    hdr.magic != TAP_RING_MAGIC || hdr.capacity != TAP_RING_CAP) {
+		close(fd);
+		return;
+	}
+	snapshot->tap_hdr = hdr;
+	snapshot->have_tap = true;
+	if (full && hdr.write_idx) {
+		uint32_t count = hdr.write_idx < TAP_RING_CAP ? hdr.write_idx : TAP_RING_CAP;
+		for (uint32_t i = 0; i < count; i++) {
+			uint32_t expected = hdr.write_idx - i;
+			uint32_t idx = (expected - 1U) % TAP_RING_CAP;
+			off_t pos = (off_t)(sizeof(hdr) + idx * sizeof(struct tap_ring_slot));
+			struct tap_ring_slot *sl = &snapshot->tap_slots[idx];
+			if (pread(fd, sl, sizeof(*sl), pos) != (ssize_t)sizeof(*sl) ||
+			    sl->seq != expected)
+				sl->seq = 0;
+		}
+	}
+	close(fd);
+}
+
+static void tap_merge_oaf(struct snapshot *snapshot)
+{
+	if (!snapshot->have_tap)
+		return;
+	uint32_t count = snapshot->tap_hdr.write_idx < TAP_RING_CAP ?
+			 snapshot->tap_hdr.write_idx : TAP_RING_CAP;
+	struct npu_audit_oaf_telem *telem = &snapshot->telem;
+	for (uint32_t i = 0; i < count; i++) {
+		uint32_t expected = snapshot->tap_hdr.write_idx - i;
+		uint32_t idx = (expected - 1U) % TAP_RING_CAP;
+		const struct tap_ring_slot *sl = &snapshot->tap_slots[idx];
+		uint16_t app = NPU_OAF_UNCLASSIFIED, cat = NPU_OAF_UNCLASSIFIED;
+		snapshot->tap_app[idx] = NPU_OAF_UNCLASSIFIED;
+		snapshot->tap_cat[idx] = NPU_OAF_UNCLASSIFIED;
+		if (sl->seq != expected || event_is_ignored_src(&sl->ev))
+			continue;
+		if (snapshot->loaded && snapshot->oaf_blob) {
+			const struct npu_audit_http_target *req = NULL;
+			if (sl->ev.l7_type == NPU_AUDIT_L7_HTTP_HOST &&
+			    sl->target.len && sl->target.len <= sizeof(sl->target.text))
+				req = &sl->target;
+			app = tap_oaf_classify(&snapshot->db, snapshot->oaf_blob, &sl->ev, req);
+			if (app != NPU_OAF_UNCLASSIFIED && app < snapshot->db.app_count) {
+				cat = snapshot->apps[app].cat_idx;
+				if (cat >= snapshot->db.cat_count)
+					app = cat = NPU_OAF_UNCLASSIFIED;
+			} else {
+				app = NPU_OAF_UNCLASSIFIED;
+			}
+		}
+		snapshot->tap_app[idx] = app;
+		snapshot->tap_cat[idx] = cat;
+		if (!snapshot->loaded)
+			continue;
+		snapshot->have_telem = true;
+		if (app == NPU_OAF_UNCLASSIFIED) {
+			telem->unclassified_events++;
+			continue;
+		}
+		telem->classified_events++;
+		if (cat < NPU_OAF_MAX_CATS) {
+			uint32_t prev = telem->cat_bytes_lo[cat];
+			telem->cat_hits[cat]++;
+			telem->cat_bytes_lo[cat] += sl->ev.pkt_len;
+			if (telem->cat_bytes_lo[cat] < prev)
+				telem->cat_bytes_hi[cat]++;
+		}
+		uint32_t free_top = NPU_OAF_TOP_CAP, worst = 0;
+		bool matched = false;
+		for (uint32_t t = 0; t < NPU_OAF_TOP_CAP; t++) {
+			if (telem->top_apps[t].hits && telem->top_apps[t].app_idx == app) {
+				uint32_t prev = telem->top_apps[t].bytes_lo;
+				telem->top_apps[t].hits++;
+				telem->top_apps[t].bytes_lo += sl->ev.pkt_len;
+				if (telem->top_apps[t].bytes_lo < prev)
+					telem->top_apps[t].bytes_hi++;
+				matched = true;
+				break;
+			}
+			if (!telem->top_apps[t].hits && free_top == NPU_OAF_TOP_CAP)
+				free_top = t;
+			else if (telem->top_apps[t].hits &&
+				 telem->top_apps[t].hits < telem->top_apps[worst].hits)
+				worst = t;
+		}
+		if (!matched) {
+			uint32_t dst = free_top < NPU_OAF_TOP_CAP ? free_top : worst;
+			telem->top_apps[dst].app_idx = app;
+			telem->top_apps[dst].cat_idx = cat;
+			telem->top_apps[dst].hits = 1U;
+			telem->top_apps[dst].bytes_lo = sl->ev.pkt_len;
+			telem->top_apps[dst].bytes_hi = 0U;
+		}
+		if (sl->ev.ip_ver == 4U) {
+			bool edge_ok = false;
+			for (uint32_t e = 0; e < telem->edge_count && e < NPU_OAF_EDGE_CAP; e++) {
+				if (telem->sankey_edges[e].client_ip == sl->ev.src_ip[0] &&
+				    telem->sankey_edges[e].app_idx == app) {
+					telem->sankey_edges[e].hits++;
+					telem->sankey_edges[e].bytes_lo += sl->ev.pkt_len;
+					edge_ok = true;
+					break;
+				}
+			}
+			if (!edge_ok && telem->edge_count < NPU_OAF_EDGE_CAP) {
+				uint32_t e = telem->edge_count++;
+				telem->sankey_edges[e].client_ip = sl->ev.src_ip[0];
+				telem->sankey_edges[e].app_idx = app;
+				telem->sankey_edges[e].cat_idx = cat;
+				telem->sankey_edges[e].hits = 1U;
+				telem->sankey_edges[e].bytes_lo = sl->ev.pkt_len;
+			}
+		}
+	}
+}
+
 static int read_snapshot(struct snapshot *snapshot, bool full)
 {
+	read_tap_ring(snapshot, full);
 	int fd = open(AUX "shm", O_RDONLY | O_CLOEXEC);
 	if (fd < 0)
 		return -1;
@@ -786,6 +931,8 @@ static int read_snapshot(struct snapshot *snapshot, bool full)
 		return result;
 	}
 	read_client_mib(snapshot);
+	if (full)
+		tap_merge_oaf(snapshot);
 	return 0;
 }
 
@@ -902,7 +1049,12 @@ static void print_json(const struct snapshot *snapshot, bool full, uint32_t limi
 	FIELD(core6, last_decay_ms); printf("\"rule_hits_total\":%u},\"stats\":{", core6->rule_hits_total);
 	FIELD(stats, rx16_pkts); FIELD(stats, rx16_crsn_dpi); FIELD(stats, rx16_other); FIELD(stats, rx16_drops);
 	FIELD(stats, dpi_clears_ok); FIELD(stats, dpi_clears_sram); FIELD(stats, dpi_clears_dram); FIELD(stats, dpi_clear_busy);
-	FIELD(stats, l7_tls); FIELD(stats, l7_http); FIELD(stats, l7_dns); FIELD(stats, l7_quic); FIELD(stats, l7_other);
+	printf("\"l7_tls\":%" PRIu32 ",\"l7_http\":%" PRIu32 ",\"l7_dns\":%" PRIu32 ",\"l7_quic\":%" PRIu32 ",\"l7_other\":%" PRIu32 ",",
+	       stats->l7_tls + (snapshot->have_tap ? snapshot->tap_hdr.l7_tls : 0U),
+	       stats->l7_http + (snapshot->have_tap ? snapshot->tap_hdr.l7_http : 0U),
+	       stats->l7_dns + (snapshot->have_tap ? snapshot->tap_hdr.l7_dns : 0U),
+	       stats->l7_quic + (snapshot->have_tap ? snapshot->tap_hdr.l7_quic : 0U),
+	       stats->l7_other + (snapshot->have_tap ? snapshot->tap_hdr.l7_other : 0U));
 	FIELD(stats, rx16_q0_dma); FIELD(stats, rx16_q0_cpu); FIELD(stats, rx16_q1_dma); FIELD(stats, rx16_q1_cpu);
 	FIELD(stats, foe_bound_total); FIELD(stats, foe_v4_bound); FIELD(stats, foe_v6_bound); FIELD(stats, foe_dpi_marked);
 	FIELD(stats, active_clients); FIELD(stats, alerts_total); FIELD(stats, foe_tb_base);
@@ -924,6 +1076,13 @@ static void print_json(const struct snapshot *snapshot, bool full, uint32_t limi
 	printf(",\"prebind\":{\"capacity\":%u,\"fed\":%u,\"consumed\":%u,\"dropped\":%u,\"pending\":%u}",
 	       snapshot->prebind.capacity, snapshot->prebind.fed_pkts, snapshot->prebind.consumed_pkts,
 	       snapshot->prebind.dropped, (uint32_t)(snapshot->prebind.write_idx - snapshot->prebind.read_idx));
+	printf(",\"tap\":{\"active\":%s,\"seen\":%u,\"forwarded\":%u,\"budget_drops\":%u,\"write_idx\":%u,"
+	       "\"l7_tls\":%u,\"l7_http\":%u,\"l7_dns\":%u,\"l7_quic\":%u,\"l7_other\":%u}",
+	       snapshot->have_tap ? "true" : "false", snapshot->tap_hdr.seen,
+	       snapshot->tap_hdr.forwarded, snapshot->tap_hdr.budget_drops,
+	       snapshot->tap_hdr.write_idx, snapshot->tap_hdr.l7_tls,
+	       snapshot->tap_hdr.l7_http, snapshot->tap_hdr.l7_dns,
+	       snapshot->tap_hdr.l7_quic, snapshot->tap_hdr.l7_other);
 	printf(",\"sqm\":{\"enabled\":%u,\"active\":%u,\"gen\":%u,\"policy_qos_mode\":%u,\"ifc_auto\":%u,"
 	       "\"mode\":%u,\"reason\":%u,\"game_active\":%u,\"game_flows\":%u,"
 	       "\"ul_kbps\":%u,\"dl_kbps\":%u,\"dl_bulk_kbps\":%u,\"dl_bt_kbps\":%u,"
@@ -1040,6 +1199,8 @@ static void print_json(const struct snapshot *snapshot, bool full, uint32_t limi
 	       snapshot->hw_mib_active ? "true" : "false", snapshot->hw_mib_count); comma = false;
 	const struct npu_audit_l7_event *events = REGION(snapshot, npu_audit_l7_event, NPU_AUDIT_OFF_L7_EVENTS);
 	uint32_t count = rings->l7_write_idx < NPU_AUDIT_L7_CAP ? rings->l7_write_idx : NPU_AUDIT_L7_CAP;
+	uint32_t tap_count = (snapshot->have_tap && snapshot->tap_hdr.write_idx) ?
+			     (snapshot->tap_hdr.write_idx < TAP_RING_CAP ? snapshot->tap_hdr.write_idx : TAP_RING_CAP) : 0U;
 	uint16_t flow_ht[1024];
 	memset(flow_ht, 0xff, sizeof(flow_ht));
 	for (uint32_t index = 0; index < count; index++) {
@@ -1053,7 +1214,53 @@ static void print_json(const struct snapshot *snapshot, bool full, uint32_t limi
 		uint32_t hash = event_flow_canonical(event, &key);
 		flow_ht_probe(flow_ht, events, &key, hash, true, (uint16_t)slot);
 	}
-	for (uint32_t index = 0, emitted = 0; index < count && emitted < limit; index++) {
+	uint32_t emitted = 0;
+	for (uint32_t index = 0; index < tap_count && emitted < limit; index++) {
+		uint32_t expected = snapshot->tap_hdr.write_idx - index;
+		uint32_t slot = (expected - 1U) % TAP_RING_CAP;
+		const struct tap_ring_slot *ts = &snapshot->tap_slots[slot];
+		const struct npu_audit_l7_event *event = &ts->ev;
+		if (!ts->seq || ts->seq != expected || event_is_ignored_src(event))
+			continue;
+		emitted++;
+		printf("%s{", comma ? "," : ""); comma = true;
+		FIELD(event, seq); FIELD(event, ts_ms);
+		printf("\"qdma\":%u,\"foe_hash\":%u,\"crsn\":%u,\"sport\":%u,\"proto\":", event->qdma_id, event->foe_hash, event->crsn, event->sport);
+		char protocol[16];
+		snprintf(protocol, sizeof(protocol), "%u", event->proto_l4);
+		const char *proto = event->proto_l4 == 6 ? "TCP" : event->proto_l4 == 17 ? "UDP" :
+			event->proto_l4 == 1 ? "ICMP" : event->proto_l4 == 58 ? "ICMPv6" : protocol;
+		json_string(proto, strlen(proto)); printf(",\"l7\":");
+		const char *name = l7_name(event->l7_type);
+		json_string(name, strlen(name));
+		printf(",\"sni_decrypted\":%s,\"pkt_len\":%u,\"ip_ver\":%u,\"dpi_cleared\":%s,\"src_ip\":",
+		       event->flags & NPU_AUDIT_L7_FLAG_SNI_DECRYPTED ? "true" : "false", event->pkt_len, event->ip_ver, event->dpi_cleared ? "true" : "false");
+		json_ip(event->src_ip, event->ip_ver); printf(",\"dst_ip\":"); json_ip(event->dst_ip, event->ip_ver);
+		printf(",\"src_port\":%u,\"dst_port\":%u,\"host\":", event->src_port, event->dst_port);
+		json_string(event->host, event->host_len < sizeof(event->host) ? event->host_len : sizeof(event->host));
+		printf(",\"engine\":"); json_string(name, strlen(name));
+		uint32_t alpn = (event->flags & NPU_AUDIT_L7_FLAG_ALPN_MASK) >> NPU_AUDIT_L7_FLAG_ALPN_SHIFT;
+		uint32_t user_agent = (event->flags & NPU_AUDIT_L7_FLAG_UA_MASK) >> NPU_AUDIT_L7_FLAG_UA_SHIFT;
+		if (alpn) {
+			static const char *const names[] = { "", "http/1.1", "h2", "dot", "doq", "hq", "other" };
+			const char *value = alpn < 7 ? names[alpn] : names[6];
+			printf(",\"alpn\":"); json_string(value, strlen(value));
+		}
+		if (user_agent) {
+			static const char *const names[] = { "", "MicroMessenger", "WeChat", "Chrome", "Safari", "Firefox",
+					"Edge", "Quark", "UCBrowser", "QQBrowser", "MiuiBrowser", "HuaweiBrowser", "okhttp", "Dalvik",
+					"curl", "wget", "Python", "Go", "Java", "DownloadManager", "Facebook", "Instagram" };
+			const char *value = user_agent < sizeof(names) / sizeof(names[0]) ? names[user_agent] : names[0];
+			printf(",\"user_agent\":"); json_string(value, strlen(value));
+		}
+		if (event->l7_type == NPU_AUDIT_L7_TLS_SNI || event->l7_type == NPU_AUDIT_L7_TLS_NO_SNI)
+			printf(",\"tls_fp\":\"%04x\"", event->aux_u16);
+		uint32_t payload_len = (event->flags & NPU_AUDIT_L7_FLAG_PLEN_MASK) >> NPU_AUDIT_L7_FLAG_PLEN_SHIFT;
+		printf(",\"payload_head_len\":%u,", payload_len <= sizeof(event->payload_head) ? payload_len : 0);
+		print_identity(snapshot, snapshot->tap_app[slot]);
+		putchar('}');
+	}
+	for (uint32_t index = 0; index < count && emitted < limit; index++) {
 		uint32_t expected = rings->l7_write_idx - index;
 		uint32_t slot = (expected - 1) % NPU_AUDIT_L7_CAP;
 		const struct npu_audit_l7_event *event = &events[slot];
@@ -1063,6 +1270,22 @@ static void print_json(const struct snapshot *snapshot, bool full, uint32_t limi
 			struct event_flow_key key;
 			uint32_t hash = event_flow_canonical(event, &key);
 			if (flow_ht_probe(flow_ht, events, &key, hash, false, 0))
+				continue;
+			bool tap_dup = false;
+			for (uint32_t ti = 0; ti < tap_count; ti++) {
+				uint32_t texp = snapshot->tap_hdr.write_idx - ti;
+				uint32_t tsl = (texp - 1U) % TAP_RING_CAP;
+				if (snapshot->tap_slots[tsl].seq != texp ||
+				    !event_has_l7_identity(snapshot->tap_slots[tsl].ev.l7_type))
+					continue;
+				struct event_flow_key tkey;
+				if (event_flow_canonical(&snapshot->tap_slots[tsl].ev, &tkey) == hash &&
+				    !memcmp(&key, &tkey, sizeof(key))) {
+					tap_dup = true;
+					break;
+				}
+			}
+			if (tap_dup)
 				continue;
 		}
 		emitted++;
@@ -1182,6 +1405,7 @@ static int show_status(bool json, bool full, uint32_t limit)
 		}
 	}
 	int saved = errno;
+	free(snapshot->oaf_blob);
 	free(snapshot);
 	errno = saved;
 	return result;
@@ -1321,7 +1545,7 @@ static int load_sqm_clients(const char *path)
 static void usage(const char *program)
 {
 	fprintf(stderr, "Usage: %s start [--firmware PATH] [--dpi-mode 0|1|2] [--port-scan 1..255] [--fanout 1..255] [--flow-flood N] [--max-sample-pkts 1..63] [--rules FILE] [--oaf-db PATH] [--oaf-cfg PATH]\n"
-	        "       %s stop | rules-load FILE | sqm-clients-load FILE | status [--json] | snapshot [--json] [--limit 0..512]\n"
+	        "       %s stop | tap [--ifname NAME]... [--ring PATH] | rules-load FILE | sqm-clients-load FILE | status [--json] | snapshot [--json] [--limit 0..512]\n"
 	        "       %s sqm-apply [--enabled 0|1] [--ul-kbps N] [--dl-kbps N] [--bulk-pct-idle N] [--bulk-pct-game N] [--bt-pct-idle N] [--bt-pct-game N] [--bucket-kib N] [--game-hold-ms N] [--wan-pse-port N] [--wan-gdm-idx N] [--wan-chan-override N] [--wan-chan-orig N] [--wan-bank N] [--wan-chan N] [--wed-ch8-kbps N] [--policy-qos-mode 0|1] [--auto-demote 0|1] [--auto-demote-sec N] [--rtt-probe 0|1] [--rtt-thresh-ms N] [--dscp-mark 0|1] [--ifc-auto 0|1]\n"
 	        "       %s compile-db CFG DB | oaf-load [--db PATH] [--cfg PATH] | oaf-clear\n", program, program, program, program);
 }
@@ -1360,6 +1584,8 @@ int main(int argc, char **argv)
 		perror(argv[1]);
 		return 1;
 	}
+	if (!strcmp(argv[1], "tap"))
+		return run_tap(argc - 2, argv + 2);
 	bool start = !strcmp(argv[1], "start"), status = !strcmp(argv[1], "status");
 	bool snapshot = !strcmp(argv[1], "snapshot"), stop = !strcmp(argv[1], "stop");
 	bool rules = !strcmp(argv[1], "rules-load"), json = false;
