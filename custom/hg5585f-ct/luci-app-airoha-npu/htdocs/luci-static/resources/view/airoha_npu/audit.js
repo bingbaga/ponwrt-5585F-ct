@@ -1825,14 +1825,23 @@ function hostApps(data, ip) {
 
 function hostModal(data, host) {
 	var ports = hostPorts(host),
+		portStats = Array.isArray(host.port_stats) ? host.port_stats : [],
 		apps = hostApps(data, host.ip),
+		tx = n(host.tx_bytes),
+		rx = n(host.rx_bytes),
+		tcpB = n(host.tcp_bytes),
+		udpB = n(host.udp_bytes),
+		tot = tx + rx,
+		udpPct = (tcpB + udpB) > 0 ? Math.round((udpB * 100) / (tcpB + udpB)) : 0,
+		ratio = rx > 0 ? (tx / rx).toFixed(2) + ':1' : (tx > 0 ? '∞' : '—'),
 		tcp = ports.filter(function (p) { return p.proto === 'TCP'; }).length,
 		udp = ports.filter(function (p) { return p.proto === 'UDP'; }).length;
 	ui.showModal((dhcp(data, host.ip) ? dhcp(data, host.ip) + ' · ' : '') + host.ip + ' · ' + _('Host activity'), [
 		el('div', { class: 'na-root' }, [
 			el('div', { class: 'na-summary' }, [
+				el('div', {}, [el('div', { class: 'na-meta' }, _('Upload / Download')), el('strong', {}, '↑ ' + bytes(tx) + ' / ↓ ' + bytes(rx))]),
+				el('div', {}, [el('div', { class: 'na-meta' }, _('UL:DL / UDP%')), el('strong', {}, ratio + ' · ' + udpPct + '%')]),
 				el('div', {}, [el('div', { class: 'na-meta' }, _('Active flows')), el('strong', {}, num(host.active_flows))]),
-				el('div', {}, [el('div', { class: 'na-meta' }, _('New flows (5s)')), el('strong', {}, num(host.new_flows_win))]),
 				el('div', {}, [el('div', { class: 'na-meta' }, _('TCP / UDP ports')), el('strong', {}, tcp + ' / ' + udp)]),
 			]),
 			el('h3', { class: 'na-title' }, _('Applications')),
@@ -1842,12 +1851,18 @@ function hostModal(data, host) {
 					}))
 				: empty(_('No classified application yet')),
 			el('h3', { class: 'na-title' }, _('Ports in use')),
-			ports.length
-				? el('div', { class: 'na-pill-line' }, ports.map(function (item) {
-						return badge(item.proto + ' ' + item.port, item.proto === 'UDP' ? 'quic' : 'ok');
+			portStats.length
+				? el('div', { class: 'na-pill-line' }, portStats.map(function (item) {
+						return badge(item.proto + ' ' + item.port + ' · ↑' + bytes(item.tx_bytes) + ' ↓' + bytes(item.rx_bytes), item.proto === 'UDP' ? 'quic' : 'ok');
 					}))
-				: empty(_('No port recorded yet')),
-			el('p', { class: 'na-meta' }, _('Hardware-forwarded traffic is not counted in bytes; ports and applications come from the first packets of each flow.')),
+				: (ports.length
+					? el('div', { class: 'na-pill-line' }, ports.map(function (item) {
+							return badge(item.proto + ' ' + item.port, item.proto === 'UDP' ? 'quic' : 'ok');
+						}))
+					: empty(_('No port recorded yet'))),
+			el('p', { class: 'na-meta' }, tot > 0
+				? _('Byte totals come from PPE hardware flow counters (200 ms walk via kmod-airoha-npu-audit-acct); short-lived or software-only flows may show minor variance.')
+				: _('Waiting for hardware flow accounting samples; ports and applications come from the first packets of each flow.')),
 		]),
 	]);
 }
@@ -1857,27 +1872,33 @@ function renderTraffic(data) {
 	if (!node) return;
 	clear(node);
 	var hosts = (data.clients || []).filter(function (host) {
-		return n(host.active_flows) > 0 || (host.ports || []).length;
+		return n(host.tx_bytes) > 0 || n(host.rx_bytes) > 0 || n(host.active_flows) > 0 || (host.ports || []).length;
 	}).sort(function (a, b) {
-		return n(b.active_flows) - n(a.active_flows);
+		return (n(b.tx_bytes) + n(b.rx_bytes)) - (n(a.tx_bytes) + n(a.rx_bytes)) ||
+			n(b.active_flows) - n(a.active_flows);
 	});
 	if (!hosts.length) {
 		node.appendChild(empty(_('No active LAN host detected')));
 		return;
 	}
 	node.appendChild(table(
-		[_('LAN host'), _('Active flows'), _('TCP / UDP ports'), _('Applications'), _('Ports in use')],
+		[_('LAN host'), _('↑ UL / ↓ DL'), _('UL:DL / UDP%'), _('Active flows'), _('Applications'), _('Ports in use')],
 		hosts.map(function (host) {
 			var ports = hostPorts(host),
-				tcp = ports.filter(function (p) { return p.proto === 'TCP'; }).length,
-				udp = ports.filter(function (p) { return p.proto === 'UDP'; }).length,
+				tx = n(host.tx_bytes),
+				rx = n(host.rx_bytes),
+				tcpB = n(host.tcp_bytes),
+				udpB = n(host.udp_bytes),
+				udpPct = (tcpB + udpB) > 0 ? Math.round((udpB * 100) / (tcpB + udpB)) : 0,
+				ratio = rx > 0 ? (tx / rx).toFixed(2) + ':1' : (tx > 0 ? '∞' : '—'),
 				apps = hostApps(data, host.ip);
 			return el('tr', { class: 'na-traffic-row', tabindex: 0, click: function () { hostModal(data, host); }, keydown: function (ev) {
 				if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); hostModal(data, host); }
 			} }, [
 				el('td', {}, clientIdentity(data, host.ip)),
+				cell('↑ ' + bytes(tx) + ' / ↓ ' + bytes(rx)),
+				cell(ratio + ' · ' + udpPct + '%'),
 				cell(host.active_flows),
-				cell(tcp + ' / ' + udp),
 				cell(apps.length ? appName(apps[0]) + (apps.length > 1 ? ' +' + (apps.length - 1) : '') : '—'),
 				el('td', {}, el('div', { class: 'na-pill-line' }, ports.slice(0, 6).map(function (item) {
 					return badge(item.proto + ' ' + item.port, item.proto === 'UDP' ? 'quic' : 'ok');

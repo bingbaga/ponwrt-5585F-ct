@@ -904,17 +904,26 @@ static void print_json(const struct snapshot *snapshot, bool full, uint32_t limi
 	bool comma = false;
 	for (unsigned int index = 0; index < NPU_AUDIT_MAX_CLIENTS; index++) {
 		const struct npu_audit_client *client = &clients[index];
+		const struct npu_audit_client_traffic *traffic = &snapshot->traffic[index];
+		uint64_t tx_bytes = ((uint64_t)traffic->tx_hi << 32) | traffic->tx_lo;
+		uint64_t rx_bytes = ((uint64_t)traffic->rx_hi << 32) | traffic->rx_lo;
+		uint64_t tcp_bytes = ((uint64_t)traffic->tcp_hi << 32) | traffic->tcp_lo;
+		uint64_t udp_bytes = ((uint64_t)traffic->udp_hi << 32) | traffic->udp_lo;
+		bool has_traffic = tx_bytes || rx_bytes;
 		bool has_ports = false;
 		if (snapshot->have_ports) {
 			for (uint32_t slot = 0; slot < NPU_AUDIT_PORTS_PER_CLIENT; slot++)
 				has_ports |= snapshot->ports[index * NPU_AUDIT_PORTS_PER_CLIENT + slot].dport != 0;
 		}
-		if (!client->ip_hbo || (!client->active_flows && !has_ports))
+		if (!client->ip_hbo || (!client->active_flows && !has_ports && !has_traffic))
 			continue;
 		printf("%s{\"ip\":", comma ? "," : ""); comma = true;
 		json_v4(client->ip_hbo); putchar(',');
 		FIELD(client, active_flows); FIELD(client, new_flows_win); FIELD(client, uniq_dports); FIELD(client, uniq_dips);
 		FIELD(client, last_seen_ms); FIELD(client, alert_mask);
+		printf("\"tx_bytes\":%llu,\"rx_bytes\":%llu,\"tcp_bytes\":%llu,\"udp_bytes\":%llu,",
+		       (unsigned long long)tx_bytes, (unsigned long long)rx_bytes,
+		       (unsigned long long)tcp_bytes, (unsigned long long)udp_bytes);
 		printf("\"risk_score\":%u,\"port_scan_hits\":%u,\"high_fanout_hits\":%u,\"flow_flood_hits\":%u,\"watch_hits\":%u",
 		       risk->score[index], risk->port_scan[index], risk->high_fanout[index], risk->flow_flood[index], risk->watch_hits[index]);
 		if (snapshot->have_ports) {
@@ -926,6 +935,18 @@ static void print_json(const struct snapshot *snapshot, bool full, uint32_t limi
 					continue;
 				printf("%s{\"proto\":\"%s\",\"port\":%u}", port_comma ? "," : "",
 				       port->proto == 6 ? "TCP" : port->proto == 17 ? "UDP" : "OTHER", port->dport);
+				port_comma = true;
+			}
+			printf("],\"port_stats\":[");
+			port_comma = false;
+			for (uint32_t slot = 0; slot < NPU_AUDIT_PORTS_PER_CLIENT; slot++) {
+				const struct npu_audit_client_port *port = &snapshot->ports[index * NPU_AUDIT_PORTS_PER_CLIENT + slot];
+				if (!port->dport)
+					continue;
+				printf("%s{\"proto\":\"%s\",\"port\":%u,\"tx_bytes\":%u,\"rx_bytes\":%u}",
+				       port_comma ? "," : "",
+				       port->proto == 6 ? "TCP" : port->proto == 17 ? "UDP" : "OTHER",
+				       port->dport, port->tx_bytes, port->rx_bytes);
 				port_comma = true;
 			}
 			putchar(']');

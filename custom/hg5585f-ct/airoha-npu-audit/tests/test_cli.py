@@ -134,7 +134,15 @@ def main():
             file.write(struct.pack('<IIHHI', 1000, 5000, 443, 6, 0))
             file.write(struct.pack('<IIHHI', 200, 800, 443, 17, 0))
         plain = json.loads(run('snapshot', '--json', '--limit', '0'))
+        assert plain['clients'][0]['tx_bytes'] == 1200
+        assert plain['clients'][0]['rx_bytes'] == 5800
+        assert plain['clients'][0]['tcp_bytes'] == 6000
+        assert plain['clients'][0]['udp_bytes'] == 1000
         assert plain['clients'][0]['ports'] == [{'proto': 'TCP', 'port': 443}, {'proto': 'UDP', 'port': 443}]
+        assert plain['clients'][0]['port_stats'] == [
+            {'proto': 'TCP', 'port': 443, 'tx_bytes': 1000, 'rx_bytes': 5000},
+            {'proto': 'UDP', 'port': 443, 'tx_bytes': 200, 'rx_bytes': 800},
+        ]
         assert 'categories' in plain and 'aux' in plain
         assert 'aux' in json.loads(run('status', '--json'))
         assert 'RUNNING' in run('status')
