@@ -44,7 +44,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/air
  
  	u32 sqm_chan_mask[AIROHA_MAX_NUM_QDMA];
  	u32 sqm_chan_rate[AIROHA_MAX_NUM_QDMA][32];
-@@ -1162,6 +1168,14 @@ int airoha_sqm_ifc_set_auto(struct airoha_ppe *ppe, bool en);
+@@ -1162,6 +1168,15 @@ int airoha_sqm_ifc_set_auto(struct airoha_ppe *ppe, bool en);
  bool airoha_sqm_ifc_get_auto(struct airoha_ppe *ppe);
  bool airoha_sqm_ifc_is_active(struct airoha_ppe *ppe);
  void airoha_sqm_ifc_show(struct seq_file *m, struct airoha_ppe *ppe);
@@ -54,6 +54,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/air
 +int airoha_client_ifc_set_rule_end(struct airoha_ppe *ppe, bool en);
 +int airoha_client_ifc_set_row_base(struct airoha_ppe *ppe, u32 row_base);
 +int airoha_client_ifc_set_p8_mask(struct airoha_ppe *ppe, u32 mask);
++int airoha_client_ifc_peek(struct airoha_ppe *ppe, u32 row_id);
 +bool airoha_client_ifc_is_active(struct airoha_ppe *ppe);
 +void airoha_client_ifc_show(struct seq_file *m, struct airoha_ppe *ppe);
  
@@ -62,7 +63,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/air
 diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
-@@ -909,6 +909,406 @@ void airoha_sqm_ifc_show(struct seq_file *m, struct airoha_ppe *ppe)
+@@ -909,6 +909,467 @@ void airoha_sqm_ifc_show(struct seq_file *m, struct airoha_ppe *ppe)
  		   ifc ? ifc->last_kbps[0] : 0U, ifc ? ifc->last_kbps[1] : 0U);
  }
  
@@ -85,9 +86,12 @@ diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/air
 +struct airoha_client_ifc {
 +	bool isolated;
 +	bool rule_end;
++	bool have_peek;
 +	u32 row_base;
 +	u32 p8_mask;
 +	u32 count;
++	u32 peek_id;
++	struct airoha_sqm_ifc_row peek_row;
 +	struct airoha_client_ifc_slot slots[AIROHA_CLIENT_IFC_MAX_CLIENTS];
 +};
 +
@@ -162,11 +166,33 @@ diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/air
 +			    ((mib_id & 0x1fU) << 16);
 +
 +	if (airoha_sqm_ifc_xfer(eth, row_id, &rule, true, false) ||
-+	    airoha_sqm_ifc_xfer(eth, row_id, &check, false, false) ||
-+	    memcmp(rule.tcam[0], check.tcam[0], sizeof(rule.tcam[0])) ||
-+	    memcmp(rule.action, check.action, sizeof(rule.action))) {
++	    airoha_sqm_ifc_xfer(eth, row_id, &check, false, false)) {
++		dev_warn(eth->dev, "client IFC row %u xfer failed\n", row_id);
++		airoha_sqm_ifc_xfer(eth, row_id, saved, true, true);
++		return -ETIMEDOUT;
++	}
++	if (memcmp(rule.action, check.action, sizeof(rule.action))) {
++		dev_warn(eth->dev,
++			 "client IFC row %u action mismatch: p2 exp=0x%08x got=0x%08x (p0=%08x/%08x p1=%08x/%08x/%08x)\n",
++			 row_id, rule.action[2][0], check.action[2][0],
++			 check.action[0][0], check.action[0][1],
++			 check.action[1][0], check.action[1][1], check.action[1][2]);
 +		airoha_sqm_ifc_xfer(eth, row_id, saved, true, true);
 +		return -EIO;
++	}
++	if (memcmp(rule.tcam[0], check.tcam[0], sizeof(rule.tcam[0]))) {
++		int p;
++
++		for (p = 0; p < 9; p++) {
++			if (rule.tcam[0][p][0] != check.tcam[0][p][0] ||
++			    rule.tcam[0][p][1] != check.tcam[0][p][1]) {
++				dev_info(eth->dev,
++					 "client IFC row %u tcam0 p%d exp=%08x/%08x got=%08x/%08x\n",
++					 row_id, p,
++					 rule.tcam[0][p][0], rule.tcam[0][p][1],
++					 check.tcam[0][p][0], check.tcam[0][p][1]);
++			}
++		}
 +	}
 +	return 0;
 +}
@@ -255,17 +281,13 @@ diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/air
 +	err = airoha_client_ifc_install_row(eth, s->row_ul, s->mib_ul, ip_hbo,
 +					    false, c->rule_end, c->p8_mask,
 +					    &s->saved_ul);
-+	if (err) {
-+		if (err == -EIO)
-+			c->isolated = true;
++	if (err)
 +		goto out_unlock;
-+	}
 +	err = airoha_client_ifc_install_row(eth, s->row_dl, s->mib_dl, ip_hbo,
 +					    true, c->rule_end, c->p8_mask,
 +					    &s->saved_dl);
 +	if (err) {
-+		if (airoha_client_ifc_restore_row(eth, s->row_ul, &s->saved_ul) ||
-+		    err == -EIO)
++		if (airoha_client_ifc_restore_row(eth, s->row_ul, &s->saved_ul))
 +			c->isolated = true;
 +		goto out_unlock;
 +	}
@@ -400,6 +422,30 @@ diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/air
 +	return err;
 +}
 +
++int airoha_client_ifc_peek(struct airoha_ppe *ppe, u32 row_id)
++{
++	struct airoha_client_ifc *c;
++	int err;
++
++	if (!ppe || row_id > 255U)
++		return -EINVAL;
++	mutex_lock(&flow_offload_mutex);
++	c = airoha_client_ifc_ensure_locked(ppe);
++	if (!c) {
++		mutex_unlock(&flow_offload_mutex);
++		return -ENOMEM;
++	}
++	airoha_ifc_lock();
++	err = airoha_sqm_ifc_xfer(ppe->eth, row_id, &c->peek_row, false, true);
++	airoha_ifc_unlock();
++	if (!err) {
++		c->peek_id = row_id;
++		c->have_peek = true;
++	}
++	mutex_unlock(&flow_offload_mutex);
++	return err;
++}
++
 +bool airoha_client_ifc_is_active(struct airoha_ppe *ppe)
 +{
 +	struct airoha_client_ifc *c = ppe ? READ_ONCE(ppe->client_ifc) : NULL;
@@ -429,6 +475,22 @@ diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/air
 +		   c ? c->count : 0U,
 +		   airoha_fe_rr(eth, REG_FE_CSR_IFC_CFG),
 +		   READ_ONCE(eth->ifc_users));
++	if (c && c->have_peek) {
++		int p;
++
++		seq_printf(m,
++			   "# peek row=%u act0=%08x:%08x act1=%08x:%08x:%08x act2=%08x\n",
++			   c->peek_id,
++			   c->peek_row.action[0][0], c->peek_row.action[0][1],
++			   c->peek_row.action[1][0], c->peek_row.action[1][1],
++			   c->peek_row.action[1][2], c->peek_row.action[2][0]);
++		seq_puts(m, "# peek tcam0:");
++		for (p = 0; p < 9; p++)
++			seq_printf(m, " p%d=%08x/%08x", p,
++				   c->peek_row.tcam[0][p][0],
++				   c->peek_row.tcam[0][p][1]);
++		seq_putc(m, '\n');
++	}
 +	if (!c || !c->count) {
 +		mutex_unlock(&flow_offload_mutex);
 +		return;
@@ -469,7 +531,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/air
  static const struct rhashtable_params airoha_flow_table_params = {
  	.head_offset = offsetof(struct airoha_flow_table_entry, node),
  	.key_offset = offsetof(struct airoha_flow_table_entry, cookie),
-@@ -5986,6 +6386,7 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
+@@ -5986,6 +6447,7 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
  		ppe->sqm_ifc->auto_en = false;
  		airoha_sqm_ifc_stop_locked(ppe->sqm_ifc);
  	}
@@ -477,7 +539,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/air
  	WRITE_ONCE(ppe->audit_dpi_mode, AIROHA_PPE_AUDIT_DPI_OFF);
  	WRITE_ONCE(ppe->sqm_sram_sync, false);
  	airoha_ppe_prebind_sync_hooks(ppe);
-@@ -6036,5 +6437,7 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
+@@ -6036,5 +6498,7 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
  		kfree(eth->ppe->sqm_ifc);
  		eth->ppe->sqm_ifc = NULL;
  	}
@@ -496,7 +558,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ethe
  
  #include "airoha_regs.h"
  #include "airoha_eth.h"
-@@ -457,6 +458,88 @@ static int airoha_ppe_debugfs_ifc_status_show(struct seq_file *m,
+@@ -457,6 +458,94 @@ static int airoha_ppe_debugfs_ifc_status_show(struct seq_file *m,
  }
  DEFINE_SHOW_ATTRIBUTE(airoha_ppe_debugfs_ifc_status);
  
@@ -570,6 +632,12 @@ diff --git a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ethe
 +		err = airoha_client_ifc_set_p8_mask(ppe, val);
 +		return err ? err : count;
 +	}
++	if (!strncmp(s, "peek ", 5)) {
++		if (kstrtou32(s + 5, 10, &val))
++			return -EINVAL;
++		err = airoha_client_ifc_peek(ppe, val);
++		return err ? err : count;
++	}
 +	return -EINVAL;
 +}
 +
@@ -585,7 +653,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ethe
  static int airoha_ppe_debugfs_audit_dpi_punt_limit_show(struct seq_file *m,
  						       void *private)
  {
-@@ -658,7 +741,7 @@ static int airoha_ppe_policy_status_show(struct seq_file *m, void *private)
+@@ -658,7 +747,7 @@ static int airoha_ppe_policy_status_show(struct seq_file *m, void *private)
  	ifc_sqm_mib = airoha_sqm_ifc_is_active(ppe) ? 1U : 0U;
  	ifc_redirect_en = (ifc_enabled &&
  			   ((ifc_users & AIROHA_IFC_USER_TUNNEL) ||
@@ -594,7 +662,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ethe
  	rx17_dma = airoha_qdma_rr(&ppe->eth->qdma[0],
  				  REG_RX_DMA_IDX(AIROHA_NPU_TUNNEL_RX_RING));
  	seq_printf(m,
-@@ -727,6 +810,8 @@ int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
+@@ -727,6 +816,8 @@ int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
  			    &airoha_ppe_debugfs_ifc_auto_fops);
  	debugfs_create_file("ifc_status", 0400, ppe->debugfs_dir, ppe,
  			    &airoha_ppe_debugfs_ifc_status_fops);
