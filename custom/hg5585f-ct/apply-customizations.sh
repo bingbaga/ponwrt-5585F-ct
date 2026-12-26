@@ -679,6 +679,23 @@ assert_config 'CONFIG_PACKAGE_kmod-gre=y'
 assert_config 'CONFIG_PACKAGE_kmod-ipip=y'
 assert_config 'CONFIG_PACKAGE_kmod-pstore=y'
 assert_config 'CONFIG_PACKAGE_kmod-ramoops=y'
+# Workaround for upstream 0f33de9f90 on warm feeds: when feeds/packages/lang/rust
+# still exists, scripts/customize.sh skips migrating pon_userspace Makefiles, so
+# RUST_ARCH_DEPENDS (@!USE_RUST_TOOLCHAIN) would silently drop luci-app-pon and
+# airoha-pon* during defconfig. Keep lang/rust selected until it is removed.
+if [ -f feeds/packages/lang/rust/rust-package.mk ] &&
+   grep -qs 'feeds/packages/lang/rust/rust-package.mk' \
+       feeds/pon_userspace/airoha-pon-daemons/Makefile \
+       feeds/pon_userspace/airoha-ponctl/Makefile; then
+    disable_config 'CONFIG_RUST_TOOLCHAINOPTS'
+    disable_config 'CONFIG_RUST_TOOLCHAIN_PREBUILT'
+    disable_config 'CONFIG_USE_RUST_TOOLCHAIN'
+    log "disabled USE_RUST_TOOLCHAIN for warm lang/rust feed so luci-app-pon stays enabled"
+fi
+assert_config 'CONFIG_PACKAGE_luci-app-pon=y'
+assert_config 'CONFIG_PACKAGE_airoha-ponctl=y'
+assert_config 'CONFIG_PACKAGE_airoha-pond=y'
+assert_config 'CONFIG_PACKAGE_airoha-pon-debug=y'
 # Reserve 512 KiB right above npu-ba@95000000 (0x95000000..0x951fffff) for
 # pstore/ramoops so warm reboots preserve panic/oops/console logs.
 HG5585F_CT_DTS=target/linux/airoha/dts/an7581-fiberhome-hg5585f-ct.dts
