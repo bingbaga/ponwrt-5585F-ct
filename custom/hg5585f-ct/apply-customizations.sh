@@ -57,6 +57,8 @@ NPU_WIFI_WIN_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-21-net-airoha-sqm-wifi-wi
 NPU_WIFI_WIN_PATCH_DST=target/linux/airoha/patches-6.18/999-41-net-airoha-sqm-wifi-window-ready.patch
 NPU_CLIENT_IFC_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-22-net-airoha-client-ifc-mib.patch"
 NPU_CLIENT_IFC_PATCH_DST=target/linux/airoha/patches-6.18/999-42-net-airoha-client-ifc-mib.patch
+NPU_TUNNEL_Q1_PATCH_SRC="$SCRIPT_DIR/patches/airoha/999-23-net-airoha-npu-exclusive-tunnel-q1-rx17.patch"
+NPU_TUNNEL_Q1_PATCH_DST=target/linux/airoha/patches-6.18/999-43-net-airoha-npu-exclusive-tunnel-q1-rx17.patch
 NPU_PPE_POLICY_DSA_SRC="$SCRIPT_DIR/npu-policy/airoha_policy_dsa.h"
 NPU_PPE_POLICY_DSA_DST=target/linux/airoha/files-6.18/drivers/net/ethernet/airoha/airoha_policy_dsa.h
 NPU_POLICY_PACKAGE_SRC="$SCRIPT_DIR/npu-policy"
@@ -506,6 +508,7 @@ log "patched worktree AN7581 PPE bind_rate to 5 pps in early and final initializ
 [ -f "$NPU_ECN_PATCH_SRC" ] || die "missing $NPU_ECN_PATCH_SRC"
 [ -f "$NPU_WIFI_WIN_PATCH_SRC" ] || die "missing $NPU_WIFI_WIN_PATCH_SRC"
 [ -f "$NPU_CLIENT_IFC_PATCH_SRC" ] || die "missing $NPU_CLIENT_IFC_PATCH_SRC"
+[ -f "$NPU_TUNNEL_Q1_PATCH_SRC" ] || die "missing $NPU_TUNNEL_Q1_PATCH_SRC"
 [ -f "$NPU_PPE_POLICY_DSA_SRC" ] || die "missing $NPU_PPE_POLICY_DSA_SRC"
 [ -f "$NPU_AUX_FW_GEN" ] || die "missing $NPU_AUX_FW_GEN"
 [ -f "$NPU_AUX_VERIFY_SRC" ] || die "missing $NPU_AUX_VERIFY_SRC"
@@ -549,6 +552,7 @@ cp -f "$NPU_FT_DRAIN_PATCH_SRC" "$NPU_FT_DRAIN_PATCH_DST"
 cp -f "$NPU_ECN_PATCH_SRC" "$NPU_ECN_PATCH_DST"
 cp -f "$NPU_WIFI_WIN_PATCH_SRC" "$NPU_WIFI_WIN_PATCH_DST"
 cp -f "$NPU_CLIENT_IFC_PATCH_SRC" "$NPU_CLIENT_IFC_PATCH_DST"
+cp -f "$NPU_TUNNEL_Q1_PATCH_SRC" "$NPU_TUNNEL_Q1_PATCH_DST"
 mkdir -p "$(dirname "$NPU_PPE_POLICY_DSA_DST")"
 cp -f "$NPU_PPE_POLICY_DSA_SRC" "$NPU_PPE_POLICY_DSA_DST"
 mkdir -p files/usr/share/airoha-npu-poc files/lib/firmware/airoha files/usr/libexec

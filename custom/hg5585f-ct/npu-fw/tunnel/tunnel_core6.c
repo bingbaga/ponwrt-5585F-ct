@@ -22,6 +22,10 @@
 #define QDMA0_RX17_SG_CFG  (QDMA0_BASE + 0x0E34U)
 
 #define QDMA1_BASE         0x1FB56000U
+#define QDMA1_RX17_BASE    (QDMA1_BASE + 0x0E20U)
+#define QDMA1_RX17_SIZE    (QDMA1_BASE + 0x0E24U)
+#define QDMA1_RX17_CPU     (QDMA1_BASE + 0x0E28U)
+#define QDMA1_RX17_SG_CFG  (QDMA1_BASE + 0x0E34U)
 #define QDMA1_TX31_BASE    (QDMA1_BASE + 0x0DE0U)
 #define QDMA1_TX31_CPU     (QDMA1_BASE + 0x0DE8U)
 
@@ -98,9 +102,15 @@ static inline uint32_t npu_uncached(uint32_t phys)
 
 static inline int is_valid_buf_base(uint32_t p)
 {
-	return p >= TUN3_RX17_BUF_PHYS &&
-	       p < (TUN3_SPARE_BUF_PHYS + TUN3_RING_NDESC * TUN3_BUF_STRIDE) &&
-	       ((p & (TUN3_BUF_STRIDE - 1U)) == 0U);
+	if (p & (TUN3_BUF_STRIDE - 1U))
+		return 0;
+	if (p >= TUN3_RX17_BUF_PHYS &&
+	    p < (TUN3_SPARE_BUF_PHYS + TUN3_RING_NDESC * TUN3_BUF_STRIDE))
+		return 1;
+	if (p >= TUN3_Q1_RX17_BUF_PHYS &&
+	    p < (TUN3_Q1_RX17_BUF_PHYS + TUN3_Q1_RX17_NDESC * TUN3_BUF_STRIDE))
+		return 1;
+	return 0;
 }
 
 static inline void io_fence(void)
@@ -468,6 +478,16 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 	uint32_t tx_mask = TUN3_RING_MASK;
 	uint32_t rx_head = rd32(QDMA0_RX17_CPU) & rx_mask;
 	uint32_t rx_tail = (rx_head + 1U) & rx_mask;
+	uint32_t q1_base_phys = rd32(QDMA1_RX17_BASE);
+	uint32_t q1_ndesc = rd32(QDMA1_RX17_SIZE) & 0xFFFFU;
+	int has_q1 = (q1_base_phys == TUN3_Q1_RX17_DESC_PHYS &&
+		      q1_ndesc == TUN3_Q1_RX17_NDESC);
+	volatile struct qdma_desc *rx1_ring =
+		(volatile struct qdma_desc *)npu_uncached(TUN3_Q1_RX17_DESC_PHYS);
+	uint32_t rx1_mask = TUN3_Q1_RX17_MASK;
+	uint32_t rx1_head = has_q1 ? (rd32(QDMA1_RX17_CPU) & rx1_mask) : 0U;
+	uint32_t rx1_tail = (rx1_head + 1U) & rx1_mask;
+	uint32_t next_q = 0U;
 	uint32_t tx_idx = rd32(QDMA1_TX31_CPU) & tx_mask;
 
 	shm->magic = TUN3_SHM_MAGIC;
@@ -498,17 +518,19 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 		return 0xDEAD0002U;
 	}
 
-	/* Ensure 1024B SG split is disabled */
+	/* Ensure 1024B SG split is disabled on all owned RX17 rings */
 	wr32(QDMA0_RX17_SG_CFG, 0U);
+	if (has_q1)
+		wr32(QDMA1_RX17_SG_CFG, 0U);
 
 	/* Load/init L1-cached zero-copy spare buffer table; validate bounds,
 	 * alignment, and slot uniqueness so stale/corrupt DRAM can never steer
-	 * QDMA0 RX17 DMA outside the reserved tunnel buffer window or alias
+	 * QDMA RX17 DMA outside the reserved tunnel buffer windows or alias
 	 * two descriptors onto the same 2 KiB buffer. */
 	{
-		uint32_t seen[16];
+		uint32_t seen[20];
 		int pool_ok = (shm->pool_magic == TUN3_POOL_MAGIC);
-		for (uint32_t i = 0; i < 16U; i++)
+		for (uint32_t i = 0; i < 20U; i++)
 			seen[i] = 0U;
 		for (uint32_t i = 0; pool_ok && i < TUN3_RING_NDESC; i++) {
 			uint32_t p = shm->tx_pool[i];
@@ -561,10 +583,19 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 			local_cfg_seq = cur_seq;
 		}
 
-		volatile struct qdma_desc *rd0 = &rx_ring[rx_tail];
-		uint32_t ctrl = rd0->ctrl;
-		if (!(ctrl & QDMA_DESC_DONE))
+		int d0 = !!(rx_ring[rx_tail].ctrl & QDMA_DESC_DONE);
+		int d1 = has_q1 && !!(rx1_ring[rx1_tail].ctrl & QDMA_DESC_DONE);
+		if (!d0 && !d1)
 			continue;
+
+		int cur_q = (d0 && d1) ? (int)next_q : (d1 ? 1 : 0);
+		next_q = (uint32_t)(cur_q ^ 1);
+		volatile struct qdma_desc *cur_ring = cur_q ? rx1_ring : rx_ring;
+		uint32_t cur_mask = cur_q ? rx1_mask : rx_mask;
+		uint32_t cur_head = cur_q ? rx1_head : rx_head;
+		uint32_t cur_tail = cur_q ? rx1_tail : rx_tail;
+		uint32_t cur_cpu_reg = cur_q ? QDMA1_RX17_CPU : QDMA0_RX17_CPU;
+		uint32_t ctrl = cur_ring[cur_tail].ctrl;
 
 		uint32_t c_start = read_mcycle();
 		uint32_t burst = 0U;
@@ -575,7 +606,7 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 		int do_fallback = (lt.ctrl_flags & TUN3_F_CDM_FALLBACK) ? 1 : 0;
 
 		while (burst < 32U) {
-			volatile struct qdma_desc *rd = &rx_ring[rx_tail];
+			volatile struct qdma_desc *rd = &cur_ring[cur_tail];
 			if (burst != 0U) {
 				ctrl = rd->ctrl;
 				if (!(ctrl & QDMA_DESC_DONE))
@@ -957,8 +988,8 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 
 do_refill:
 			{
-				volatile struct qdma_desc *refill = &rx_ring[rx_head];
-				uint32_t next_rx = (rx_head + 1U) & rx_mask;
+				volatile struct qdma_desc *refill = &cur_ring[cur_head];
+				uint32_t next_rx = (cur_head + 1U) & cur_mask;
 				refill->addr = refill_base + TUN3_BUF_HEADROOM;
 				refill->data = next_rx;
 				w_fence();
@@ -966,8 +997,8 @@ do_refill:
 			}
 
 skip_desc:
-			rx_head = rx_tail;
-			rx_tail = (rx_tail + 1U) & rx_mask;
+			cur_head = cur_tail;
+			cur_tail = (cur_tail + 1U) & cur_mask;
 			burst++;
 		}
 
@@ -975,7 +1006,14 @@ skip_desc:
 		w_fence();
 		if (b_tx)
 			*(volatile uint32_t *)QDMA1_TX31_CPU = tx_idx;
-		*(volatile uint32_t *)QDMA0_RX17_CPU = rx_head;
+		*(volatile uint32_t *)cur_cpu_reg = cur_head;
+		if (cur_q) {
+			rx1_head = cur_head;
+			rx1_tail = cur_tail;
+		} else {
+			rx_head = cur_head;
+			rx_tail = cur_tail;
+		}
 
 		uint32_t c_delta = (uint32_t)(read_mcycle() - c_start);
 

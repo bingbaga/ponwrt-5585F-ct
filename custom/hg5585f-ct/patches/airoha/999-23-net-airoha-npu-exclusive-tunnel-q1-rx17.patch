@@ -1,0 +1,111 @@
+From: HG5585F-CT Maintainer <hg5585f-ct@local>
+Subject: [PATCH] net: airoha: reserve QDMA1 RX17 for WAN PPPoE tunnel decap and fix CDM1 PPPoE fallback
+
+When WAN is on pon0 (GDM2 / EPON / PPPoE), FE IFC forceCPU(nbq=17) steers
+matching tunnel packets to QDMA1 RX17 (0x1fb56e20), not QDMA0 RX17
+(0x1fb54e20). Reserve QDMA1 RX17 (64 descriptors @ 0x84948000, 128 KiB
+buffers @ 0x8494c000 with 64B headroom, strictly below audit's 0x84980000)
+so Core 6 can poll both QDMA0 RX17 (LAN) and QDMA1 RX17 (WAN/pon0).
+
+Also ensure CDM1 slow-path fallback dispatches PPPoE frames (including
+802.1Q-tagged PPPoE) back to the PON netdev instead of lan1/eth0 when both
+share the same MAC address.
+
+---
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -753,9 +753,24 @@
+ 				 int len)
+ {
+ 	const struct ethhdr *eh = (buf && len >= ETH_HLEN) ? buf : NULL;
+ 	struct airoha_gdm_dev *lan_fb = NULL, *any_fb = NULL;
++	bool is_pppoe = false;
+ 	int i, j;
+ 
++	if (eh) {
++		const u8 *b = buf;
++
++		if (eh->h_proto == htons(ETH_P_PPP_SES) ||
++		    eh->h_proto == htons(ETH_P_PPP_DISC))
++			is_pppoe = true;
++		else if ((eh->h_proto == htons(ETH_P_8021Q) ||
++			  eh->h_proto == htons(ETH_P_8021AD)) &&
++			 len >= ETH_HLEN + VLAN_HLEN &&
++			 b[ETH_HLEN + 2] == 0x88 &&
++			 (b[ETH_HLEN + 3] == 0x64 || b[ETH_HLEN + 3] == 0x63))
++			is_pppoe = true;
++	}
++
+ 	for (i = 0; i < ARRAY_SIZE(eth->ports); i++) {
+ 		struct airoha_gdm_port *port = eth->ports[i];
+ 
+@@ -771,6 +786,8 @@
+ 			if (!ndev || ndev->reg_state != NETREG_REGISTERED ||
+ 			    !(ndev->flags & IFF_UP) || netdev_uses_dsa(ndev))
+ 				continue;
++			if (is_pppoe && test_bit(AIROHA_DEV_F_PON, &gdev->flags))
++				return gdev;
+ 			if (eh && ether_addr_equal(ndev->dev_addr, eh->h_dest))
+ 				return gdev;
+ 			if (!lan_fb && airoha_is_lan_gdm_dev(gdev))
+@@ -1397,21 +1414,30 @@
+ 	int id = qdma - &eth->qdma[0];
+ 	int qid = AIROHA_NPU_TUNNEL_RX_RING;
+-	int ndesc = AIROHA_NPU_TUNNEL_NDESC;
++	int ndesc;
+ 	phys_addr_t npu_base, desc_phys, buf_phys;
+ 	struct airoha_qdma_desc __iomem *desc;
+ 	int thr, j;
+ 
+-	if (id != 0 || !npu_tunnel_rings ||
+-	    !airoha_qdma_get_npu_binary_phys(eth, &npu_base))
++	if (!npu_tunnel_rings || !airoha_qdma_get_npu_binary_phys(eth, &npu_base))
+ 		return false;
+ 
+-	desc_phys = npu_base + AIROHA_NPU_TUNNEL_RX17_DESC_OFF;
+-	buf_phys = npu_base + AIROHA_NPU_TUNNEL_RX17_BUF_OFF;
++	if (id == 0) {
++		desc_phys = npu_base + AIROHA_NPU_TUNNEL_RX17_DESC_OFF;
++		buf_phys = npu_base + AIROHA_NPU_TUNNEL_RX17_BUF_OFF;
++		ndesc = AIROHA_NPU_TUNNEL_NDESC;
++	} else if (id == 1) {
++		desc_phys = npu_base + AIROHA_NPU_TUNNEL_Q1_RX17_DESC_OFF;
++		buf_phys = npu_base + AIROHA_NPU_TUNNEL_Q1_RX17_BUF_OFF;
++		ndesc = AIROHA_NPU_TUNNEL_Q1_NDESC;
++	} else {
++		return false;
++	}
+ 
+ 	desc = ioremap(desc_phys, ndesc * sizeof(*desc));
+ 	if (!desc) {
+ 		dev_warn(eth->dev,
+-			 "failed to map NPU tunnel RX17 ring, falling back\n");
++			 "failed to map NPU tunnel QDMA%d RX17 ring, falling back\n",
++			 id);
+ 		return false;
+ 	}
+ 
+@@ -1458,7 +1484,7 @@
+ 
+ 	qdma->npu_tunnel_rx17_owned = true;
+ 	dev_info(eth->dev,
+-		 "QDMA0 RX17 reserved for NPU tunnel (desc=%pa buf=%pa ndesc=%d headroom=%d)\n",
+-		 &desc_phys, &buf_phys, ndesc, AIROHA_NPU_TUNNEL_BUF_HEADROOM);
++		 "QDMA%d RX17 reserved for NPU tunnel (desc=%pa buf=%pa ndesc=%d headroom=%d)\n",
++		 id, &desc_phys, &buf_phys, ndesc, AIROHA_NPU_TUNNEL_BUF_HEADROOM);
+ 	return true;
+ }
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -50,5 +50,8 @@
+ #define AIROHA_NPU_TUNNEL_RX17_BUF_OFF	0x848000
+ #define AIROHA_NPU_TUNNEL_SPARE_BUF_OFF	0x8c8000
+-#define AIROHA_NPU_TUNNEL_END_OFF	0x948000
++#define AIROHA_NPU_TUNNEL_Q1_NDESC		64
++#define AIROHA_NPU_TUNNEL_Q1_RX17_DESC_OFF	0x948000
++#define AIROHA_NPU_TUNNEL_Q1_RX17_BUF_OFF	0x94c000
++#define AIROHA_NPU_TUNNEL_END_OFF	0x96c000
+ #define AIROHA_NUM_NETDEV_TX_RINGS	(AIROHA_NUM_TX_RING + \
+ 					 AIROHA_NUM_QOS_CHANNELS)
