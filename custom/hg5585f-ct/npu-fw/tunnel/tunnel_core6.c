@@ -83,6 +83,24 @@ struct local_tunnel {
 	uint32_t outer_eth_w0;
 	uint32_t outer_eth_w1;
 	uint32_t outer_eth_w2;
+	uint32_t outer_l2_w2;   /* VLAN+PPPoE prepacked word[2] at slot+12 */
+	uint32_t outer_l2_w3;   /* VLAN+PPPoE prepacked word[3] at slot+16 */
+	uint32_t outer_l2_w4;   /* VLAN+PPPoE prepacked word[4] at slot+20 */
+	uint16_t outer_l2_len_pre;
+	uint16_t outer_sport_be;
+};
+
+struct local_decap_host {
+	uint32_t flags;
+	uint32_t dst_net;
+	uint32_t dst_mask;
+	uint32_t tx_msg0;
+	uint32_t tx_msg1;
+	uint32_t eth_w0;        /* bytes 2..5 (LE) */
+	uint32_t eth_w1;        /* bytes 6..9 (LE) */
+	uint16_t eth_h0;        /* bytes 0..1 (LE) */
+	uint16_t eth_h5;        /* bytes 10..11 (LE) */
+	uint8_t  eth_hdr[14];
 };
 
 struct local_tables {
@@ -92,7 +110,7 @@ struct local_tables {
 	uint32_t decap_host_count;
 	struct local_tunnel     tunnels[TUN3_MAX_TUNNELS];
 	struct tun3_encap_route encap_routes[TUN3_MAX_ENCAP_ROUTES];
-	struct tun3_decap_host  decap_hosts[TUN3_MAX_DECAP_HOSTS];
+	struct local_decap_host decap_hosts[TUN3_MAX_DECAP_HOSTS];
 };
 
 static inline uint32_t npu_uncached(uint32_t phys)
@@ -292,6 +310,77 @@ static inline uint32_t write_outer_l2(volatile uint8_t *out,
 	return off;
 }
 
+/* Fast aligned 32-bit VXLAN outer header writer for VLAN + PPPoE (oh=62, out=slot+2).
+ * 1x u16 + 15x u32 stores instead of 62 byte stores over uncached DRAM. */
+static inline void write_vxlan_hdr_vlan_pppoe(volatile uint8_t *out,
+					      const struct local_tunnel *t,
+					      uint32_t inner_len, uint32_t ip_id_raw)
+{
+	uint32_t ip_id = ip_id_raw & 0xFFFFU;
+	uint32_t ip_total = 36U + inner_len;
+	uint32_t udp_len = 16U + inner_len;
+	uint32_t pppoe_len = 2U + ip_total;
+	uint32_t sport = (t->flags & TUN3_T_FIXED_SPORT) ?
+			 t->vxlan_sport_host :
+			 (0xC000U | (t->vxlan_vni & 0x3FFFU));
+	uint32_t sum = t->outer_ip_csum_base + ip_total + ip_id;
+	sum = (sum & 0xFFFFU) + (sum >> 16);
+	uint32_t csum = (~(sum + (sum >> 16))) & 0xFFFFU;
+
+	volatile uint16_t *h0 = (volatile uint16_t *)out;
+	volatile uint32_t *w = (volatile uint32_t *)(out + 2U); /* slot_base + 4 */
+
+	*h0 = t->outer_eth_h0;
+	w[0] = t->outer_eth_w0;
+	w[1] = t->outer_eth_w1;
+	w[2] = t->outer_l2_w2;
+	w[3] = t->outer_l2_w3;
+	w[4] = t->outer_l2_w4;
+	w[5] = ((pppoe_len >> 8) & 0xFFU) | ((pppoe_len & 0xFFU) << 8) | 0x21000000U;
+	w[6] = 0x00000045U | ((ip_total & 0xFFU) << 24) | ((ip_total & 0xFF00U) << 8);
+	w[7] = ((ip_id >> 8) & 0xFFU) | ((ip_id & 0xFFU) << 8) | 0x00400000U;
+	w[8] = 0x00001140U | ((csum & 0xFFU) << 24) | ((csum & 0xFF00U) << 8);
+	w[9] = t->outer_src_be;
+	w[10] = t->outer_dst_be;
+	w[11] = ((sport >> 8) & 0xFFU) | ((sport & 0xFFU) << 8) | t->outer_dport_hi;
+	w[12] = ((udp_len >> 8) & 0xFFU) | ((udp_len & 0xFFU) << 8);
+	w[13] = 0x00000008U;
+	w[14] = t->outer_vni_be;
+}
+
+/* Decrement IPv4 TTL on 4-byte aligned word at (iph + 8): [ttl, proto, csum_hi, csum_lo]. */
+static inline int dec_ipv4_ttl_w(volatile uint32_t *w_ttl_csum)
+{
+	uint32_t v = *w_ttl_csum;
+	uint32_t ttl = v & 0xFFU;
+	if (ttl <= 1U)
+		return 0;
+	uint32_t csum = (((v >> 8) & 0xFF00U) | (v >> 24)) + 0x0100U;
+	csum = (csum & 0xFFFFU) + (csum >> 16);
+	if (csum == 0xFFFFU)
+		csum = 0U;
+	*w_ttl_csum = (v & 0x0000FF00U) | (ttl - 1U) |
+		      ((csum & 0xFF00U) << 8) | ((csum & 0x00FFU) << 24);
+	return 1;
+}
+
+/* Decrement IPv4 TTL for plain Eth+IPv4 (l3_off=14, iph+8 at pw[5] byte 2, csum at pw[6] lo16). */
+static inline int dec_ipv4_ttl_eth14(volatile uint32_t *pw)
+{
+	uint32_t w5 = pw[5];
+	uint32_t ttl = (w5 >> 16) & 0xFFU;
+	if (ttl <= 1U)
+		return 0;
+	uint32_t w6 = pw[6];
+	uint32_t csum = (((w6 & 0xFFU) << 8) | ((w6 >> 8) & 0xFFU)) + 0x0100U;
+	csum = (csum & 0xFFFFU) + (csum >> 16);
+	if (csum == 0xFFFFU)
+		csum = 0U;
+	pw[5] = (w5 & 0xFF00FFFFU) | ((ttl - 1U) << 16);
+	pw[6] = (w6 & 0xFFFF0000U) | ((csum >> 8) & 0xFFU) | ((csum & 0xFFU) << 8);
+	return 1;
+}
+
 /* Alignment-safe VXLAN outer header writer supporting VLAN / PPPoE / fixed sport */
 static inline void write_vxlan_hdr_l2(volatile uint8_t *out,
 				      const struct local_tunnel *t,
@@ -420,6 +509,20 @@ static void reload_tables(struct local_tables *lt, volatile struct tun3_shm *shm
 					   ((uint32_t)eth[8] << 16) | ((uint32_t)eth[9] << 24);
 			dt->outer_eth_w2 = (uint32_t)eth[10] | ((uint32_t)eth[11] << 8) |
 					   ((uint32_t)eth[12] << 16) | ((uint32_t)eth[13] << 24);
+			{
+				uint32_t vp = st->outer_vlan_proto ? st->outer_vlan_proto : 0x8100U;
+				uint32_t vid = st->outer_vlan_id & 0x0FFFU;
+				uint32_t sid = st->pppoe_sid;
+				dt->outer_l2_w2 = (uint32_t)eth[10] | ((uint32_t)eth[11] << 8) |
+						  ((vp & 0xFF00U) << 8) | ((vp & 0x00FFU) << 24);
+				dt->outer_l2_w3 = ((vid >> 8) & 0xFFU) | ((vid & 0xFFU) << 8) |
+						  0x64880000U;
+				dt->outer_l2_w4 = 0x00000011U | ((sid & 0xFF00U) << 8) |
+						  ((sid & 0x00FFU) << 24);
+				dt->outer_l2_len_pre = (uint16_t)outer_l2_len(dt);
+				dt->outer_sport_be = (uint16_t)(((st->vxlan_sport_host >> 8) & 0xFFU) |
+								((st->vxlan_sport_host & 0xFFU) << 8));
+			}
 		}
 
 		for (uint32_t i = 0; i < rc; i++) {
@@ -432,13 +535,22 @@ static void reload_tables(struct local_tables *lt, volatile struct tun3_shm *shm
 		}
 
 		for (uint32_t i = 0; i < dc; i++) {
+			uint8_t dh_eth[14];
 			lt->decap_hosts[i].flags = shm->decap_hosts[i].flags;
 			lt->decap_hosts[i].dst_net = shm->decap_hosts[i].dst_net;
 			lt->decap_hosts[i].dst_mask = shm->decap_hosts[i].dst_mask;
 			lt->decap_hosts[i].tx_msg0 = shm->decap_hosts[i].tx_msg0;
 			lt->decap_hosts[i].tx_msg1 = shm->decap_hosts[i].tx_msg1;
-			for (uint32_t k = 0; k < 14U; k++)
-				lt->decap_hosts[i].eth_hdr[k] = shm->decap_hosts[i].eth_hdr[k];
+			for (uint32_t k = 0; k < 14U; k++) {
+				dh_eth[k] = shm->decap_hosts[i].eth_hdr[k];
+				lt->decap_hosts[i].eth_hdr[k] = dh_eth[k];
+			}
+			lt->decap_hosts[i].eth_h0 = (uint16_t)dh_eth[0] | ((uint16_t)dh_eth[1] << 8);
+			lt->decap_hosts[i].eth_w0 = (uint32_t)dh_eth[2] | ((uint32_t)dh_eth[3] << 8) |
+						    ((uint32_t)dh_eth[4] << 16) | ((uint32_t)dh_eth[5] << 24);
+			lt->decap_hosts[i].eth_w1 = (uint32_t)dh_eth[6] | ((uint32_t)dh_eth[7] << 8) |
+						    ((uint32_t)dh_eth[8] << 16) | ((uint32_t)dh_eth[9] << 24);
+			lt->decap_hosts[i].eth_h5 = (uint16_t)dh_eth[10] | ((uint16_t)dh_eth[11] << 8);
 		}
 
 		io_fence();
@@ -448,12 +560,12 @@ static void reload_tables(struct local_tables *lt, volatile struct tun3_shm *shm
 	shm->applied_cfg_seq = seq1;
 }
 
-static inline const struct tun3_decap_host *
+static inline const struct local_decap_host *
 lookup_decap_host(const struct local_tables *lt, uint32_t dst_ip)
 {
 	uint32_t dc = lt->decap_host_count;
 	for (uint32_t i = 0; i < dc; i++) {
-		const struct tun3_decap_host *dh = &lt->decap_hosts[i];
+		const struct local_decap_host *dh = &lt->decap_hosts[i];
 		if ((dh->flags & TUN3_DH_VALID) &&
 		    (dst_ip & dh->dst_mask) == dh->dst_net)
 			return dh;
@@ -648,6 +760,11 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 	uint32_t max_burst_local = 0U;
 	uint32_t local_cfg_seq = shm->applied_cfg_seq;
 
+	uint32_t last_decap_dst = 0U;
+	const struct local_decap_host *last_dh = 0;
+	uint32_t last_encap_dst = 0U;
+	const struct tun3_encap_route *last_er = 0;
+
 	while (slot->cmd != 2U) {
 		if ((++hb_local & 0x3FFU) == 0U)
 			shm->heartbeat = hb_local;
@@ -657,6 +774,8 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 		if ((cur_seq & 1U) == 0U && cur_seq != local_cfg_seq) {
 			reload_tables(&lt, shm);
 			local_cfg_seq = cur_seq;
+			last_dh = 0;
+			last_er = 0;
 		}
 
 		int d0 = !!(rx_ring[rx_tail].ctrl & QDMA_DESC_DONE);
@@ -681,7 +800,7 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 		uint32_t b_tx_tun = 0xFFU, b_tx_tp = 0U, b_tx_tb = 0U;
 		int do_fallback = (lt.ctrl_flags & TUN3_F_CDM_FALLBACK) ? 1 : 0;
 
-		uint32_t burst_cap = cur_q ? 16U : 32U;
+		uint32_t burst_cap = 32U;
 
 		while (burst < burst_cap) {
 			volatile struct qdma_desc *rd = &cur_ring[cur_tail];
@@ -712,27 +831,136 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 				uint32_t l3_off = 0U;
 				uint16_t rx_pppoe_sid = 0U;
 				int has_rx_pppoe = 0;
+				int checked_vlan_pppoe_vx = 0;
 
-				if ((w3 & 0x00FFFFFFU) == 0x00450008U) {
-					l3_off = 14U;
-				} else {
-					uint16_t etype = get_be16(pkt + 12U);
-					uint32_t off = 14U;
-
-					if ((etype == 0x8100U || etype == 0x88A8U) && len >= off + 4U) {
-						etype = get_be16(pkt + off + 2U);
-						off += 4U;
-					}
-					if (etype == 0x8864U && len >= off + 8U &&
-					    pkt[off] == 0x11U && pkt[off + 1U] == 0x00U &&
-					    get_be16(pkt + off + 6U) == 0x0021U) {
-						rx_pppoe_sid = get_be16(pkt + off + 2U);
+				/* Fast path: VLAN + PPPoE + IPv4 + UDP + VXLAN (l3_off=26, strip=62).
+				 * Uses strictly 4-byte aligned reads/writes (~3x fewer DRAM ops). */
+				if (len >= 96U &&
+				    ((w3 & 0xFFFFU) == 0x0081U || (w3 & 0xFFFFU) == 0xA888U)) {
+					uint32_t w4 = pw[4];
+					uint32_t w6 = pw[6];
+					if (w4 == 0x00116488U && (w6 & 0x00FFFFFFU) == 0x00452100U) {
+						uint32_t w5 = pw[5];
+						uint32_t w8 = pw[8];
+						rx_pppoe_sid = (uint16_t)(((w5 & 0xFFU) << 8) | ((w5 >> 8) & 0xFFU));
 						has_rx_pppoe = 1;
-						off += 8U;
-						etype = 0x0800U;
+						l3_off = 26U;
+						if ((w8 >> 24) == 17U) {
+							uint32_t w13 = pw[13];
+							if ((w13 >> 16) & 0x08U) {
+								uint32_t w12 = pw[12];
+								uint32_t w14 = pw[14];
+								uint32_t w15 = pw[15];
+								uint16_t dport_be = (uint16_t)(w12 & 0xFFFFU);
+								uint32_t vni = (((w14 >> 16) & 0xFFU) << 16) |
+									       (((w14 >> 24) & 0xFFU) << 8) |
+									       (w15 & 0xFFU);
+								uint32_t tc = lt.tunnel_count;
+								uint32_t outer_src = 0U;
+								int outer_src_loaded = 0;
+
+								checked_vlan_pppoe_vx = 1;
+								for (uint32_t i = 0; i < tc; i++) {
+									const struct local_tunnel *t = &lt.tunnels[i];
+									if (!(t->flags & TUN3_T_DECAP_EN) ||
+									    t->proto != TUN3_PROTO_VXLAN ||
+									    t->vxlan_dport_be != dport_be ||
+									    t->vxlan_vni != vni)
+										continue;
+									if ((t->flags & TUN3_T_OUTER_PPPOE) &&
+									    rx_pppoe_sid != t->pppoe_sid)
+										continue;
+									if (t->flags & TUN3_T_MATCH_REMOTE_IP) {
+										if (!outer_src_loaded) {
+											uint32_t w9 = pw[9];
+											uint32_t w10 = pw[10];
+											outer_src = (((w9 >> 16) & 0xFFU) << 24) |
+												    (((w9 >> 24) & 0xFFU) << 16) |
+												    ((w10 & 0xFFU) << 8) |
+												    ((w10 >> 8) & 0xFFU);
+											outer_src_loaded = 1;
+										}
+										if (outer_src != t->outer_remote_ip)
+											continue;
+									}
+									/* Inner Eth @ offset 62 (w15 hi16), IPv4 @ offset 76 (pw[19]) */
+									uint32_t w18 = pw[18];
+									uint32_t w19 = pw[19];
+									uint32_t w20 = pw[20];
+									if (!((w15 >> 16) & 1U) &&
+									    (w18 >> 16) == 0x0008U &&
+									    (w19 & 0xFFU) == 0x45U &&
+									    ((w20 >> 16) & 0xFF3FU) == 0U) {
+										uint32_t w23 = pw[23];
+										uint32_t in_dst = bswap32(w23);
+										const struct local_decap_host *dh =
+											(last_dh && in_dst == last_decap_dst) ?
+											last_dh :
+											lookup_decap_host(&lt, in_dst);
+										if (dh) {
+											last_decap_dst = in_dst;
+											last_dh = dh;
+											if ((dh->flags & TUN3_DH_DEC_TTL) &&
+											    !dec_ipv4_ttl_w(&pw[21]))
+												break;
+											if (dh->flags & TUN3_DH_REWRITE_L2) {
+												pw[15] = (w15 & 0x0000FFFFU) | ((uint32_t)dh->eth_h0 << 16);
+												pw[16] = dh->eth_w0;
+												pw[17] = dh->eth_w1;
+												pw[18] = (w18 & 0xFFFF0000U) | dh->eth_h5;
+											}
+											tx_phys = pkt_phys + 62U;
+											tx_len = len - 62U;
+											tx_msg0 = dh->tx_msg0;
+											tx_msg1 = dh->tx_msg1;
+											b_dec_vx++;
+											if (b_rx_tun != i) {
+												if (b_rx_tp) {
+													shm->tunnels[b_rx_tun].rx_pkts += b_rx_tp;
+													add64(&shm->tunnels[b_rx_tun].rx_bytes_lo,
+													      &shm->tunnels[b_rx_tun].rx_bytes_hi, b_rx_tb);
+												}
+												b_rx_tun = i;
+												b_rx_tp = 0U;
+												b_rx_tb = 0U;
+											}
+											b_rx_tp++;
+											b_rx_tb += tx_len;
+											matched = 1;
+										}
+									}
+									break;
+								}
+								if (matched)
+									goto send_or_drop;
+								l3_off = 0U;
+							}
+						}
 					}
-					if (etype == 0x0800U && len >= off + 20U && pkt[off] == 0x45U)
-						l3_off = off;
+				}
+
+				if (l3_off == 0U && !checked_vlan_pppoe_vx) {
+					if ((w3 & 0x00FFFFFFU) == 0x00450008U) {
+						l3_off = 14U;
+					} else {
+						uint16_t etype = get_be16(pkt + 12U);
+						uint32_t off = 14U;
+
+						if ((etype == 0x8100U || etype == 0x88A8U) && len >= off + 4U) {
+							etype = get_be16(pkt + off + 2U);
+							off += 4U;
+						}
+						if (etype == 0x8864U && len >= off + 8U &&
+						    pkt[off] == 0x11U && pkt[off + 1U] == 0x00U &&
+						    get_be16(pkt + off + 6U) == 0x0021U) {
+							rx_pppoe_sid = get_be16(pkt + off + 2U);
+							has_rx_pppoe = 1;
+							off += 8U;
+							etype = 0x0800U;
+						}
+						if (etype == 0x0800U && len >= off + 20U && pkt[off] == 0x45U)
+							l3_off = off;
+					}
 				}
 
 				if (l3_off) {
@@ -774,7 +1002,7 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 							    in_eth[14] == 0x45U &&
 							    (get_be16(in_eth + 20U) & 0x3FFFU) == 0U) {
 								uint32_t in_dst = get_be32(in_eth + 30U);
-								const struct tun3_decap_host *dh = lookup_decap_host(&lt, in_dst);
+								const struct local_decap_host *dh = lookup_decap_host(&lt, in_dst);
 								if (dh) {
 									if (dh->flags & TUN3_DH_DEC_TTL) {
 										if (!dec_ipv4_ttl(in_eth + 14U))
@@ -842,7 +1070,7 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 									if (!(in_eth[0] & 1U) &&
 									    get_be16(in_eth + 12U) == 0x0800U &&
 									    in_eth[14] == 0x45U) {
-										const struct tun3_decap_host *dh = lookup_decap_host(&lt, get_be32(in_eth + 30U));
+										const struct local_decap_host *dh = lookup_decap_host(&lt, get_be32(in_eth + 30U));
 										if (dh) {
 											if ((dh->flags & TUN3_DH_DEC_TTL) && !dec_ipv4_ttl(in_eth + 14U))
 												break;
@@ -862,7 +1090,7 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 								} else if (want_proto == TUN3_PROTO_GRE && in_len >= 20U) {
 									volatile uint8_t *in_ip = pkt + strip;
 									if (in_ip[0] == 0x45U && (get_be16(in_ip + 6U) & 0x3FFFU) == 0U) {
-										const struct tun3_decap_host *dh = lookup_decap_host(&lt, get_be32(in_ip + 16U));
+										const struct local_decap_host *dh = lookup_decap_host(&lt, get_be32(in_ip + 16U));
 										if (dh) {
 											if ((dh->flags & TUN3_DH_DEC_TTL) && !dec_ipv4_ttl(in_ip))
 												break;
@@ -899,7 +1127,7 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 							    src_ip != t->outer_remote_ip)
 								continue;
 							if (in_ip[0] == 0x45U && (get_be16(in_ip + 6U) & 0x3FFFU) == 0U) {
-								const struct tun3_decap_host *dh = lookup_decap_host(&lt, get_be32(in_ip + 16U));
+								const struct local_decap_host *dh = lookup_decap_host(&lt, get_be32(in_ip + 16U));
 								if (dh) {
 									if ((dh->flags & TUN3_DH_DEC_TTL) && !dec_ipv4_ttl(in_ip))
 										break;
@@ -922,96 +1150,111 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 
 					/* 2. If not decapsulated, check ENCAP routes (only plain inner Eth+IPv4) */
 					if (!matched && l3_off == 14U && len <= 1500U && lt.encap_route_count) {
-						uint32_t dst_ip = get_be32(pkt + 30U);
-						uint32_t rc = lt.encap_route_count;
-						for (uint32_t i = 0; i < rc; i++) {
-							const struct tun3_encap_route *er = &lt.encap_routes[i];
-							if (!(er->flags & TUN3_ER_VALID) ||
-							    (dst_ip & er->dst_mask) != er->dst_net)
-								continue;
-							if (er->tunnel_idx >= tc)
-								break;
-							const struct local_tunnel *t = &lt.tunnels[er->tunnel_idx];
-							if ((t->flags & (TUN3_T_ENCAP_EN | TUN3_T_OUTER_READY)) !=
-							    (TUN3_T_ENCAP_EN | TUN3_T_OUTER_READY))
-								break;
-							uint32_t max_len = t->max_inner_len ? t->max_inner_len : 1500U;
-							if (len > max_len)
-								break;
-							uint32_t l2_oh = outer_l2_len(t);
-
-							if (t->proto == TUN3_PROTO_VXLAN) {
-								uint32_t oh = l2_oh + 36U;
-								if (oh > TUN3_BUF_HEADROOM)
+						uint32_t w7 = pw[7]; /* [28..29]=src_lo16, [30..31]=dst_hi16 */
+						uint32_t w8 = pw[8]; /* [32..33]=dst_lo16 */
+						uint32_t dst_ip = (((w7 >> 16) & 0xFFU) << 24) |
+								  (((w7 >> 24) & 0xFFU) << 16) |
+								  ((w8 & 0xFFU) << 8) |
+								  ((w8 >> 8) & 0xFFU);
+						const struct tun3_encap_route *er = 0;
+						if (last_er && dst_ip == last_encap_dst) {
+							er = last_er;
+						} else {
+							uint32_t rc = lt.encap_route_count;
+							for (uint32_t i = 0; i < rc; i++) {
+								const struct tun3_encap_route *cand = &lt.encap_routes[i];
+								if ((cand->flags & TUN3_ER_VALID) &&
+								    (dst_ip & cand->dst_mask) == cand->dst_net) {
+									er = cand;
+									last_encap_dst = dst_ip;
+									last_er = cand;
 									break;
-								if ((er->flags & TUN3_ER_DEC_TTL) && !dec_ipv4_ttl(pkt + 14U))
-									break;
-								if (er->flags & TUN3_ER_REWRITE_L2)
-									copy_bytes_local(pkt, er->inner_eth, 14U);
-								if (t->flags & (TUN3_T_OUTER_PPPOE | TUN3_T_OUTER_VLAN | TUN3_T_FIXED_SPORT))
-									write_vxlan_hdr_l2(pkt - oh, t, len, encap_id++);
-								else
-									write_vxlan_hdr_aligned(pkt - 50U, t, len, encap_id++);
-								tx_phys = pkt_phys - oh;
-								tx_len = len + oh;
-							} else if (t->proto == TUN3_PROTO_GRETAP) {
-								uint32_t gh = (t->flags & TUN3_T_HAS_GRE_KEY) ? 8U : 4U;
-								uint32_t oh = l2_oh + 20U + gh;
-								if (oh > TUN3_BUF_HEADROOM)
-									break;
-								if ((er->flags & TUN3_ER_DEC_TTL) && !dec_ipv4_ttl(pkt + 14U))
-									break;
-								if (er->flags & TUN3_ER_REWRITE_L2)
-									copy_bytes_local(pkt, er->inner_eth, 14U);
-								write_gre_ipip_hdr(pkt - oh, t, 20U + gh + len, 47U, encap_id++, 0x6558U);
-								tx_phys = pkt_phys - oh;
-								tx_len = len + oh;
-							} else if (t->proto == TUN3_PROTO_GRE) {
-								uint32_t gh = (t->flags & TUN3_T_HAS_GRE_KEY) ? 8U : 4U;
-								uint32_t oh = l2_oh + 20U + gh - 14U;
-								uint32_t l3_len = len - 14U;
-								if (oh > TUN3_BUF_HEADROOM)
-									break;
-								if (!dec_ipv4_ttl(pkt + 14U))
-									break;
-								write_gre_ipip_hdr(pkt - oh, t, 20U + gh + l3_len, 47U, encap_id++, 0x0800U);
-								tx_phys = pkt_phys - oh;
-								tx_len = l3_len + l2_oh + 20U + gh;
-							} else if (t->proto == TUN3_PROTO_IPIP) {
-								uint32_t oh = l2_oh + 20U - 14U;
-								uint32_t l3_len = len - 14U;
-								if (oh > TUN3_BUF_HEADROOM)
-									break;
-								if (!dec_ipv4_ttl(pkt + 14U))
-									break;
-								write_gre_ipip_hdr(pkt - oh, t, 20U + l3_len, 4U, encap_id++, 0U);
-								tx_phys = pkt_phys - oh;
-								tx_len = l3_len + l2_oh + 20U;
-							} else {
-								break;
-							}
-							tx_msg0 = t->outer_tx_msg0;
-							tx_msg1 = t->outer_tx_msg1;
-							b_enc++;
-							if (b_tx_tun != er->tunnel_idx) {
-								if (b_tx_tp) {
-									shm->tunnels[b_tx_tun].tx_pkts += b_tx_tp;
-									add64(&shm->tunnels[b_tx_tun].tx_bytes_lo,
-									      &shm->tunnels[b_tx_tun].tx_bytes_hi, b_tx_tb);
 								}
-								b_tx_tun = er->tunnel_idx;
-								b_tx_tp = 0U;
-								b_tx_tb = 0U;
 							}
-							b_tx_tp++;
-							b_tx_tb += len;
-							matched = 1;
-							break;
+						}
+						if (er && er->tunnel_idx < tc) {
+							const struct local_tunnel *t = &lt.tunnels[er->tunnel_idx];
+							uint32_t max_len = t->max_inner_len ? t->max_inner_len : 1500U;
+							if ((t->flags & (TUN3_T_ENCAP_EN | TUN3_T_OUTER_READY)) ==
+							    (TUN3_T_ENCAP_EN | TUN3_T_OUTER_READY) &&
+							    len <= max_len) {
+								uint32_t l2_oh = t->outer_l2_len_pre;
+
+								if (t->proto == TUN3_PROTO_VXLAN) {
+									uint32_t oh = l2_oh + 36U;
+									if (oh <= TUN3_BUF_HEADROOM) {
+										if (!(er->flags & TUN3_ER_DEC_TTL) || dec_ipv4_ttl_eth14(pw)) {
+											if (er->flags & TUN3_ER_REWRITE_L2)
+												copy_bytes_local(pkt, er->inner_eth, 14U);
+											if (oh == 62U &&
+											    (t->flags & (TUN3_T_OUTER_PPPOE | TUN3_T_OUTER_VLAN)) ==
+											    (TUN3_T_OUTER_PPPOE | TUN3_T_OUTER_VLAN))
+												write_vxlan_hdr_vlan_pppoe(pkt - 62U, t, len, encap_id++);
+											else if (t->flags & (TUN3_T_OUTER_PPPOE | TUN3_T_OUTER_VLAN | TUN3_T_FIXED_SPORT))
+												write_vxlan_hdr_l2(pkt - oh, t, len, encap_id++);
+											else
+												write_vxlan_hdr_aligned(pkt - 50U, t, len, encap_id++);
+											tx_phys = pkt_phys - oh;
+											tx_len = len + oh;
+											matched = 1;
+										}
+									}
+								} else if (t->proto == TUN3_PROTO_GRETAP) {
+									uint32_t gh = (t->flags & TUN3_T_HAS_GRE_KEY) ? 8U : 4U;
+									uint32_t oh = l2_oh + 20U + gh;
+									if (oh <= TUN3_BUF_HEADROOM &&
+									    (!(er->flags & TUN3_ER_DEC_TTL) || dec_ipv4_ttl_eth14(pw))) {
+										if (er->flags & TUN3_ER_REWRITE_L2)
+											copy_bytes_local(pkt, er->inner_eth, 14U);
+										write_gre_ipip_hdr(pkt - oh, t, 20U + gh + len, 47U, encap_id++, 0x6558U);
+										tx_phys = pkt_phys - oh;
+										tx_len = len + oh;
+										matched = 1;
+									}
+								} else if (t->proto == TUN3_PROTO_GRE) {
+									uint32_t gh = (t->flags & TUN3_T_HAS_GRE_KEY) ? 8U : 4U;
+									uint32_t oh = l2_oh + 20U + gh - 14U;
+									uint32_t l3_len = len - 14U;
+									if (oh <= TUN3_BUF_HEADROOM && dec_ipv4_ttl_eth14(pw)) {
+										write_gre_ipip_hdr(pkt - oh, t, 20U + gh + l3_len, 47U, encap_id++, 0x0800U);
+										tx_phys = pkt_phys - oh;
+										tx_len = l3_len + l2_oh + 20U + gh;
+										matched = 1;
+									}
+								} else if (t->proto == TUN3_PROTO_IPIP) {
+									uint32_t oh = l2_oh + 20U - 14U;
+									uint32_t l3_len = len - 14U;
+									if (oh <= TUN3_BUF_HEADROOM && dec_ipv4_ttl_eth14(pw)) {
+										write_gre_ipip_hdr(pkt - oh, t, 20U + l3_len, 4U, encap_id++, 0U);
+										tx_phys = pkt_phys - oh;
+										tx_len = l3_len + l2_oh + 20U;
+										matched = 1;
+									}
+								}
+								if (matched) {
+									tx_msg0 = t->outer_tx_msg0;
+									tx_msg1 = t->outer_tx_msg1;
+									b_enc++;
+									if (b_tx_tun != er->tunnel_idx) {
+										if (b_tx_tp) {
+											shm->tunnels[b_tx_tun].tx_pkts += b_tx_tp;
+											add64(&shm->tunnels[b_tx_tun].tx_bytes_lo,
+											      &shm->tunnels[b_tx_tun].tx_bytes_hi, b_tx_tb);
+										}
+										b_tx_tun = er->tunnel_idx;
+										b_tx_tp = 0U;
+										b_tx_tb = 0U;
+									}
+									b_tx_tp++;
+									b_tx_tb += len;
+								}
+							}
 						}
 					}
 				}
 			}
 
+send_or_drop:
 			/* 3. Slow-path fallback to CDM1 (fport=0) for unmatched/local/ARP/Wi-Fi packets */
 			if (!matched) {
 				if (do_fallback && len >= 14U && len <= 1600U) {
@@ -1056,7 +1299,6 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 				td->msg1 = tx_msg1;
 				td->msg2 = 0xFFFFU;
 				td->msg3 = 0U;
-				w_fence();
 				td->ctrl = tx_len & 0xFFFFU;
 
 				tx_idx = next_tx;
@@ -1070,7 +1312,6 @@ do_refill:
 				uint32_t next_rx = (cur_head + 1U) & cur_mask;
 				refill->addr = refill_base + TUN3_BUF_HEADROOM;
 				refill->data = next_rx;
-				w_fence();
 				refill->ctrl = TUN3_BUF_LEN;
 			}
 

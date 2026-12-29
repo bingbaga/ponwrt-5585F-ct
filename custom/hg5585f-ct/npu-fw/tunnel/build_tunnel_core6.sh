@@ -14,7 +14,7 @@ mkdir -p "$OUT_DIR"
     --target=riscv32 \
     -march=rv32imc_zicsr_zifencei \
     -mabi=ilp32 \
-    -Os \
+    -O2 \
     -ffreestanding \
     -fno-builtin \
     -fno-pic \
