@@ -108,9 +108,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
 +		 id, &desc_phys, &buf_phys, ndesc, AIROHA_NPU_TUNNEL_BUF_HEADROOM);
  	return true;
  }
-@@ -2293,12 +2327,24 @@
- 	/* setup irq binding */
- 	for (i = 0; i < ARRAY_SIZE(qdma->q_tx); i++) {
+@@ -2295,13 +2329,25 @@
  		if (!qdma->q_tx[i].ndesc)
  			continue;
  
@@ -123,7 +121,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
  			airoha_qdma_clear(qdma, REG_TX_RING_BLOCKING(i),
  					  TX_RING_IRQ_BLOCKING_CFG_MASK);
  	}
-+
+ 
 +	if (qdma->npu_tunnel_tx31_owned) {
 +		/* Dedicate QDMA1 IRQ1 exclusively to Core 6 TX31 with THR=256
 +		 * (1/4 of 1024-entry IRQ1 ring) to eliminate ~30k-38k/s wasted
@@ -134,6 +132,9 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
 +		airoha_qdma_rmw(qdma, REG_TX_IRQ_CFG(1), TX_IRQ_THR_MASK,
 +				FIELD_PREP(TX_IRQ_THR_MASK, 256));
 +	}
++
+ 	airoha_qdma_wr(qdma, REG_QDMA_GLOBAL_CFG,
+ 		       FIELD_PREP(GLOBAL_CFG_DMA_PREFERENCE_MASK, 3) |
 diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
 --- a/drivers/net/ethernet/airoha/airoha_eth.h
 +++ b/drivers/net/ethernet/airoha/airoha_eth.h
