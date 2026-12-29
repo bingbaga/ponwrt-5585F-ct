@@ -524,14 +524,34 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 		wr32(QDMA1_RX17_SG_CFG, 0U);
 
 	/* Load/init L1-cached zero-copy spare buffer table; validate bounds,
-	 * alignment, and slot uniqueness so stale/corrupt DRAM can never steer
-	 * QDMA RX17 DMA outside the reserved tunnel buffer windows or alias
-	 * two descriptors onto the same 2 KiB buffer. */
+	 * alignment, slot uniqueness, AND disjointness against every active
+	 * descriptor in QDMA0 RX17 and QDMA1 RX17 so two descriptors can never
+	 * alias the same 2 KiB buffer across Core 6 stop/start cycles. */
 	{
 		uint32_t seen[20];
 		int pool_ok = (shm->pool_magic == TUN3_POOL_MAGIC);
 		for (uint32_t i = 0; i < 20U; i++)
 			seen[i] = 0U;
+		for (uint32_t i = 0; i < rx_ndesc; i++) {
+			if (i == rx_head)
+				continue;
+			uint32_t p = rx_ring[i].addr & ~(TUN3_BUF_STRIDE - 1U);
+			if (is_valid_buf_base(p)) {
+				uint32_t slot_idx = (p - TUN3_RX17_BUF_PHYS) / TUN3_BUF_STRIDE;
+				seen[slot_idx >> 5] |= 1U << (slot_idx & 31U);
+			}
+		}
+		if (has_q1) {
+			for (uint32_t i = 0; i < TUN3_Q1_RX17_NDESC; i++) {
+				if (i == rx1_head)
+					continue;
+				uint32_t p = rx1_ring[i].addr & ~(TUN3_BUF_STRIDE - 1U);
+				if (is_valid_buf_base(p)) {
+					uint32_t slot_idx = (p - TUN3_RX17_BUF_PHYS) / TUN3_BUF_STRIDE;
+					seen[slot_idx >> 5] |= 1U << (slot_idx & 31U);
+				}
+			}
+		}
 		for (uint32_t i = 0; pool_ok && i < TUN3_RING_NDESC; i++) {
 			uint32_t p = shm->tx_pool[i];
 			if (!is_valid_buf_base(p)) {
@@ -549,10 +569,69 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 			}
 		}
 		if (!pool_ok) {
-			for (uint32_t i = 0; i < TUN3_RING_NDESC; i++) {
+			uint32_t filled = 0U;
+			for (uint32_t i = 0; i < 20U; i++)
+				seen[i] = 0U;
+			for (uint32_t i = 0; i < rx_ndesc; i++) {
+				if (i == rx_head)
+					continue;
+				uint32_t p = rx_ring[i].addr & ~(TUN3_BUF_STRIDE - 1U);
+				if (is_valid_buf_base(p)) {
+					uint32_t slot_idx = (p - TUN3_RX17_BUF_PHYS) / TUN3_BUF_STRIDE;
+					seen[slot_idx >> 5] |= 1U << (slot_idx & 31U);
+				}
+			}
+			if (has_q1) {
+				for (uint32_t i = 0; i < TUN3_Q1_RX17_NDESC; i++) {
+					if (i == rx1_head)
+						continue;
+					uint32_t p = rx1_ring[i].addr & ~(TUN3_BUF_STRIDE - 1U);
+					if (is_valid_buf_base(p)) {
+						uint32_t slot_idx = (p - TUN3_RX17_BUF_PHYS) / TUN3_BUF_STRIDE;
+						seen[slot_idx >> 5] |= 1U << (slot_idx & 31U);
+					}
+				}
+			}
+			/* Prefer SPARE, then RX17, then Q1 — strictly disjoint from active rings */
+			for (uint32_t i = 0; i < TUN3_RING_NDESC && filled < TUN3_RING_NDESC; i++) {
 				uint32_t p = TUN3_SPARE_BUF_PHYS + i * TUN3_BUF_STRIDE;
-				local_tx_pool[i] = p;
-				shm->tx_pool[i] = p;
+				uint32_t slot_idx = (p - TUN3_RX17_BUF_PHYS) / TUN3_BUF_STRIDE;
+				uint32_t word = slot_idx >> 5;
+				uint32_t bit = 1U << (slot_idx & 31U);
+				if (!(seen[word] & bit)) {
+					seen[word] |= bit;
+					local_tx_pool[filled] = p;
+					shm->tx_pool[filled] = p;
+					filled++;
+				}
+			}
+			for (uint32_t i = 0; i < TUN3_RING_NDESC && filled < TUN3_RING_NDESC; i++) {
+				uint32_t p = TUN3_RX17_BUF_PHYS + i * TUN3_BUF_STRIDE;
+				uint32_t slot_idx = (p - TUN3_RX17_BUF_PHYS) / TUN3_BUF_STRIDE;
+				uint32_t word = slot_idx >> 5;
+				uint32_t bit = 1U << (slot_idx & 31U);
+				if (!(seen[word] & bit)) {
+					seen[word] |= bit;
+					local_tx_pool[filled] = p;
+					shm->tx_pool[filled] = p;
+					filled++;
+				}
+			}
+			for (uint32_t i = 0; i < TUN3_Q1_RX17_NDESC && filled < TUN3_RING_NDESC; i++) {
+				uint32_t p = TUN3_Q1_RX17_BUF_PHYS + i * TUN3_BUF_STRIDE;
+				uint32_t slot_idx = (p - TUN3_RX17_BUF_PHYS) / TUN3_BUF_STRIDE;
+				uint32_t word = slot_idx >> 5;
+				uint32_t bit = 1U << (slot_idx & 31U);
+				if (!(seen[word] & bit)) {
+					seen[word] |= bit;
+					local_tx_pool[filled] = p;
+					shm->tx_pool[filled] = p;
+					filled++;
+				}
+			}
+			if (filled != TUN3_RING_NDESC) {
+				shm->state = 0xDEAD0003U;
+				return 0xDEAD0003U;
 			}
 			shm->pool_magic = TUN3_POOL_MAGIC;
 			io_fence();

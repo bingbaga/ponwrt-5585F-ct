@@ -40,16 +40,28 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
  	for (i = 0; i < ARRAY_SIZE(eth->ports); i++) {
  		struct airoha_gdm_port *port = eth->ports[i];
  
-@@ -771,6 +786,8 @@
+@@ -771,8 +786,18 @@
  			if (!ndev || ndev->reg_state != NETREG_REGISTERED ||
  			    !(ndev->flags & IFF_UP) || netdev_uses_dsa(ndev))
  				continue;
-+			if (is_pppoe && test_bit(AIROHA_DEV_F_PON, &gdev->flags))
-+				return gdev;
- 			if (eh && ether_addr_equal(ndev->dev_addr, eh->h_dest))
- 				return gdev;
+-			if (eh && ether_addr_equal(ndev->dev_addr, eh->h_dest))
+-				return gdev;
++			if (is_pppoe) {
++				if (test_bit(AIROHA_DEV_F_PON, &gdev->flags))
++					return gdev;
++				continue;
++			}
++			if (eh && ether_addr_equal(ndev->dev_addr, eh->h_dest)) {
++				if (airoha_is_lan_gdm_dev(gdev))
++					return gdev;
++				if (!any_fb)
++					any_fb = gdev;
++				continue;
++			}
  			if (!lan_fb && airoha_is_lan_gdm_dev(gdev))
-@@ -1397,21 +1414,30 @@
+ 				lan_fb = gdev;
+ 			if (!any_fb)
+@@ -1397,21 +1422,30 @@
  	int id = qdma - &eth->qdma[0];
  	int qid = AIROHA_NPU_TUNNEL_RX_RING;
 -	int ndesc = AIROHA_NPU_TUNNEL_NDESC;
@@ -86,7 +98,7 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
  		return false;
  	}
  
-@@ -1458,7 +1484,7 @@
+@@ -1458,7 +1492,7 @@
  
  	qdma->npu_tunnel_rx17_owned = true;
  	dev_info(eth->dev,
