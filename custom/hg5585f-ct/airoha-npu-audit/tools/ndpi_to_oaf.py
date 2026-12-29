@@ -30,7 +30,26 @@ ENTRY = re.compile(
     r'^\s*\{\s*"([^"]+)"\s*,\s*(?:"([^"]*)"\s*,\s*)?'
     r'NDPI_PROTOCOL_(\w+)\s*,\s*NDPI_PROTOCOL_CATEGORY_(\w+)'
 )
+CAT_ENTRY = re.compile(
+    r'^\s*\{\s*"([^"]+)"\s*,\s*NDPI_PROTOCOL_CATEGORY_(\w+)\s*,'
+)
+INLINE_COMMENT = re.compile(r"/\*.*?\*/")
 HOST = re.compile(r"^[a-z0-9*](?:[a-z0-9.*-]*[a-z0-9*])?$")
+
+# Safe, non-sensitive categories from nDPI category_match[] (explicitly excludes
+# ADULT_CONTENT, WEAPONS, VIOLENCE, DRUGS).
+SAFE_CATEGORY_MATCH = {
+    "ADVERTISEMENT": "CAT_ADVERTISEMENT",
+    "ARTIFICIAL_INTELLIGENCE": "CAT_AI",
+    "CDN_PROXY": "CAT_CDN_PROXY",
+    "STREAMING": "CAT_STREAMING",
+    "CHILDREN": "CAT_CHILDREN",
+    "CONNECTIVITY_CHECK": "CAT_CONNECTIVITY_CHECK",
+    "GAME": "CAT_GAME",
+    "CLOUD": "CAT_CLOUD",
+    "SEARCH_ENGINE": "CAT_SEARCH_ENGINE",
+    "CHAT": "CAT_CHAT",
+}
 
 # nDPI category -> class name. Unknown categories land in 网页资讯. The
 # category-only lists of nDPI (adult content, weapons, violence, drugs)
@@ -227,6 +246,21 @@ NAME_OF_PROTOCOL = {
     "MOZILLA": "Mozilla", "YANDEX": "Yandex",
     "YANDEX_METRIKA": "Yandex 统计", "NVIDIA": "NVIDIA",
     "PROTON": "Proton", "HUAWEI": "华为服务", "NAVER": "Naver",
+    "GITHUB_COPILOT": "GitHub Copilot",
+    "MS_ONE_DRIVE": "OneDrive",
+    "MS_OUTLOOK": "Outlook",
+    "MSTEAMS": "Microsoft Teams",
+    "AWS_CLOUDFRONT": "AWS CloudFront",
+    "CAT_ADVERTISEMENT": "广告与追踪（nDPI）",
+    "CAT_AI": "人工智能服务（nDPI）",
+    "CAT_CDN_PROXY": "CDN 与代理（nDPI）",
+    "CAT_STREAMING": "流媒体（nDPI）",
+    "CAT_CHILDREN": "儿童内容（nDPI）",
+    "CAT_CONNECTIVITY_CHECK": "连通性检测（nDPI）",
+    "CAT_GAME": "游戏站点（nDPI）",
+    "CAT_CLOUD": "云服务（nDPI）",
+    "CAT_SEARCH_ENGINE": "搜索引擎（nDPI）",
+    "CAT_CHAT": "社交通讯（nDPI）",
 }
 
 
@@ -249,19 +283,28 @@ def parse_base(text: str):
     return classes, apps
 
 
-def parse_match(text: str):
+def parse_match(text: str, include_safe_categories: bool = False):
     """Returns [(protocol, category, display name, host)] in file order."""
     entries = []
-    for line in text.splitlines():
+    for raw_line in text.splitlines():
+        line = INLINE_COMMENT.sub(" ", raw_line)
         match = ENTRY.match(line)
-        if not match:
+        if match:
+            host, display, protocol, category = match.groups()
+            entries.append((protocol, category, display or "", host.lower().strip(".")))
             continue
-        host, display, protocol, category = match.groups()
-        entries.append((protocol, category, display or "", host.lower().strip(".")))
+        if include_safe_categories:
+            cm = CAT_ENTRY.match(line)
+            if cm:
+                host, category = cm.groups()
+                proto = SAFE_CATEGORY_MATCH.get(category)
+                if proto:
+                    entries.append((proto, category, "", host.lower().strip(".")))
     return entries
 
 
-def convert(base: str, match: str):
+def convert(base: str, match: str, extra_matches: list[str] | None = None,
+            include_safe_categories: bool = False):
     """Returns (merged text, stats)."""
     base_classes, apps = parse_base(base)
     classes = list(base_classes)
@@ -274,8 +317,13 @@ def convert(base: str, match: str):
     rules = 0
     # class name -> protocol -> [application id, name, [hosts]]
     grouped = {}
-    stats = {"hosts": 0, "skipped_host": 0}
-    for protocol, category, display, host in parse_match(match):
+    seen_hosts: dict[int, set[str]] = {}
+    stats = {"hosts": 0, "skipped_host": 0, "dedup_host": 0}
+    sources = [match] + list(extra_matches or [])
+    all_entries = []
+    for src in sources:
+        all_entries.extend(parse_match(src, include_safe_categories=include_safe_categories))
+    for protocol, category, display, host in all_entries:
         if not HOST.match(host) or len(host) > 80 or set(host) == {"*"}:
             stats["skipped_host"] += 1
             continue
@@ -294,6 +342,11 @@ def convert(base: str, match: str):
             next_id += 1
             name = NAME_OF_PROTOCOL.get(protocol) or display or protocol.title()
             name = name.encode("utf-8")[:39].decode("utf-8", "ignore")
+        hs = seen_hosts.setdefault(app_id, set())
+        if host in hs:
+            stats["dedup_host"] += 1
+            continue
+        hs.add(host)
         grouped.setdefault(class_name, {}).setdefault(protocol, [app_id, name, []])[2].append(host)
         stats["hosts"] += 1
 
@@ -339,13 +392,21 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--match", required=True, type=Path,
                         help="ndpi_content_match.c.inc from nDPI")
+    parser.add_argument("--extra-match", action="append", default=[], type=Path,
+                        help="additional nDPI ndpi_domains_*.c.inc files (repeatable)")
+    parser.add_argument("--include-safe-categories", action="store_true",
+                        help="also import safe non-sensitive entries from category_match[]")
     parser.add_argument("--base", required=True, type=Path, help="base OAF rule library")
     parser.add_argument("--out", required=True, type=Path, help="merged rule library")
     args = parser.parse_args()
+    extras = [p.read_text(encoding="utf-8") for p in args.extra_match]
     text, stats = convert(args.base.read_text(encoding="utf-8"),
-                          args.match.read_text(encoding="utf-8"))
+                          args.match.read_text(encoding="utf-8"),
+                          extra_matches=extras,
+                          include_safe_categories=args.include_safe_categories)
     args.out.write_text(text, encoding="utf-8")
-    print(f"{stats['hosts']} hosts from nDPI: {stats['rules']} rules in {stats['new_apps']} new "
+    print(f"{stats['hosts']} hosts from nDPI ({stats['dedup_host']} duplicates skipped): "
+          f"{stats['rules']} rules in {stats['new_apps']} new "
           f"applications, {stats['skipped_host']} unusable hosts, "
           f"new classes {', '.join(stats['new_classes']) or 'none'}; "
           f"{stats['base_rules']} + {stats['rules']} rules, "
