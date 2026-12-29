@@ -185,7 +185,7 @@ new file mode 100644
 index 0000000..c6a0e1e
 --- /dev/null
 +++ b/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
-@@ -0,0 +1,1797 @@
+@@ -0,0 +1,1801 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Automatic Linux kernel control plane for AN7581 NPU Core 6 tunnel offload.
@@ -971,42 +971,45 @@ index 0000000..c6a0e1e
 +
 +				if (!saddr)
 +					saddr = fl4.saddr;
-+				n = neigh_lookup(&arp_tbl, &gw, out_dev);
-+				if (!n)
-+					n = __neigh_create(&arp_tbl, &gw,
-+							   out_dev, false);
-+				if (!IS_ERR_OR_NULL(n)) {
-+					if (n->nud_state & NUD_VALID) {
-+						u8 dmac[ETH_ALEN], smac[ETH_ALEN];
-+						u32 msg0 = 0, msg1 = 0;
++				if (out_dev->type == ARPHRD_ETHER &&
++				    !(out_dev->flags & (IFF_NOARP | IFF_POINTOPOINT))) {
++					n = neigh_lookup(&arp_tbl, &gw, out_dev);
++					if (!n)
++						n = __neigh_create(&arp_tbl, &gw,
++								   out_dev, true);
++					if (!IS_ERR_OR_NULL(n)) {
++						if (n->nud_state & NUD_VALID) {
++							u8 dmac[ETH_ALEN], smac[ETH_ALEN];
++							u32 msg0 = 0, msg1 = 0;
 +
-+						read_lock_bh(&n->lock);
-+						ether_addr_copy(dmac, n->ha);
-+						read_unlock_bh(&n->lock);
++							read_lock_bh(&n->lock);
++							ether_addr_copy(dmac, n->ha);
++							read_unlock_bh(&n->lock);
 +
-+						if (!airoha_npu_tunnel_resolve_egress(
-+								t->eth, out_dev,
-+								dmac, &msg0,
-+								&msg1, smac)) {
-+							ether_addr_copy(ent->outer_eth, dmac);
-+							ether_addr_copy(ent->outer_eth + 6, smac);
-+							ent->outer_eth[12] = 0x08;
-+							ent->outer_eth[13] = 0x00;
-+							ent->outer_tx_msg0 = msg0;
-+							ent->outer_tx_msg1 = msg1;
-+							ent->outer_ip_csum_base =
-+								tun3_calc_csum_base(
-+									ntohl(saddr),
-+									ntohl(daddr),
-+									ip_proto);
-+							ent->flags |= TUN3_T_OUTER_READY |
-+								      TUN3_T_ENCAP_EN;
++							if (!airoha_npu_tunnel_resolve_egress(
++									t->eth, out_dev,
++									dmac, &msg0,
++									&msg1, smac)) {
++								ether_addr_copy(ent->outer_eth, dmac);
++								ether_addr_copy(ent->outer_eth + 6, smac);
++								ent->outer_eth[12] = 0x08;
++								ent->outer_eth[13] = 0x00;
++								ent->outer_tx_msg0 = msg0;
++								ent->outer_tx_msg1 = msg1;
++								ent->outer_ip_csum_base =
++									tun3_calc_csum_base(
++										ntohl(saddr),
++										ntohl(daddr),
++										ip_proto);
++								ent->flags |= TUN3_T_OUTER_READY |
++									      TUN3_T_ENCAP_EN;
++							}
++						} else {
++							neigh_event_send(n, NULL);
++							need_retry = true;
 +						}
-+					} else {
-+						neigh_event_send(n, NULL);
-+						need_retry = true;
++						neigh_release(n);
 +					}
-+					neigh_release(n);
 +				}
 +				ip_rt_put(rt);
 +			}
@@ -1148,7 +1151,8 @@ index 0000000..c6a0e1e
 +		ndev = dev_get_by_index(&init_net, cn.ifindex);
 +		if (!ndev)
 +			continue;
-+		if (!(ndev->flags & IFF_UP) || (ndev->flags & IFF_LOOPBACK) ||
++		if (!(ndev->flags & IFF_UP) || (ndev->flags & (IFF_LOOPBACK | IFF_NOARP | IFF_POINTOPOINT)) ||
++		    ndev->type != ARPHRD_ETHER ||
 +		    airoha_tun_is_supported_kind(ndev)) {
 +			dev_put(ndev);
 +			continue;
