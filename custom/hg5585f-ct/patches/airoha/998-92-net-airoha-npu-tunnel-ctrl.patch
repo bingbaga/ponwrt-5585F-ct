@@ -185,7 +185,7 @@ new file mode 100644
 index 0000000..c6a0e1e
 --- /dev/null
 +++ b/drivers/net/ethernet/airoha/airoha_npu_tunnel.c
-@@ -0,0 +1,1801 @@
+@@ -0,0 +1,2068 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Automatic Linux kernel control plane for AN7581 NPU Core 6 tunnel offload.
@@ -242,6 +242,7 @@ index 0000000..c6a0e1e
 +#define AIROHA_NPU_TUNNEL_MAX_NEIGHS	64U
 +#define AIROHA_NPU_TUNNEL_MAX_EPORTS	8U
 +#define AIROHA_NPU_TUNNEL_MAX_MANUAL_DH	16U
++#define AIROHA_NPU_TUNNEL_MAX_PORTS	TUN3_MAX_TUNNELS
 +
 +#define REG_FE_IFC_CMD			(CSR_IFC_BASE + 0x04)
 +#define REG_FE_IFC_DATA0		(CSR_IFC_BASE + 0x10)
@@ -276,6 +277,13 @@ index 0000000..c6a0e1e
 +	bool dec_ttl;
 +};
 +
++struct airoha_tun_port_override {
++	bool valid;
++	char devname[IFNAMSIZ];
++	u16 sport;
++	u16 dport;
++};
++
 +struct airoha_npu_tunnel {
 +	struct airoha_eth *eth;
 +	struct airoha_npu *npu;
@@ -305,6 +313,7 @@ index 0000000..c6a0e1e
 +	struct airoha_tun_cached_neigh cached_neighs[AIROHA_NPU_TUNNEL_MAX_NEIGHS];
 +	struct airoha_tun_encap_port encap_ports[AIROHA_NPU_TUNNEL_MAX_EPORTS];
 +	struct airoha_tun_manual_dh manual_dh[AIROHA_NPU_TUNNEL_MAX_MANUAL_DH];
++	struct airoha_tun_port_override port_overrides[AIROHA_NPU_TUNNEL_MAX_PORTS];
 +
 +	/* Shadow copies for lock-free / clean debugfs display */
 +	struct tun3_tunnel shadow_tunnels[TUN3_MAX_TUNNELS];
@@ -649,6 +658,120 @@ index 0000000..c6a0e1e
 +	return 0;
 +}
 +
++static int airoha_npu_tunnel_resolve_pppoe(struct airoha_eth *eth,
++					   struct net_device *ppp_dev,
++					   u16 *out_sid, u16 *out_vlan_id,
++					   u16 *out_vlan_proto,
++					   u8 *out_dmac, u8 *out_smac,
++					   u32 *out_msg0, u32 *out_msg1)
++{
++	struct net_device_path_stack stack;
++	struct net_device_path_ctx ctx = {
++		.dev = ppp_dev,
++	};
++	struct net_device *phy_dev = NULL;
++	bool has_pppoe = false, has_vlan = false;
++	u16 sid = 0, vlan_id = 0, vlan_proto = 0;
++	u8 dmac[ETH_ALEN] = {};
++	int i, err;
++
++	rcu_read_lock();
++	err = dev_fill_forward_path(&ctx, &stack);
++	if (err) {
++		rcu_read_unlock();
++		return err;
++	}
++
++	for (i = 0; i < stack.num_paths; i++) {
++		const struct net_device_path *p = &stack.path[i];
++
++		switch (p->type) {
++		case DEV_PATH_PPPOE:
++			if (has_pppoe) {
++				rcu_read_unlock();
++				return -EOPNOTSUPP;
++			}
++			has_pppoe = true;
++			sid = p->encap.id;
++			ether_addr_copy(dmac, p->encap.h_dest);
++			break;
++		case DEV_PATH_VLAN:
++			if (has_vlan) {
++				rcu_read_unlock();
++				return -EOPNOTSUPP;
++			}
++			has_vlan = true;
++			vlan_id = p->encap.id;
++			vlan_proto = ntohs(p->encap.proto);
++			break;
++		case DEV_PATH_ETHERNET:
++		case DEV_PATH_DSA:
++		case DEV_PATH_BRIDGE:
++			if (p->dev) {
++				phy_dev = (struct net_device *)p->dev;
++				goto found_phy;
++			}
++			break;
++		default:
++			rcu_read_unlock();
++			return -EOPNOTSUPP;
++		}
++	}
++found_phy:
++	if (phy_dev)
++		dev_hold(phy_dev);
++	rcu_read_unlock();
++
++	if (!has_pppoe || !sid || !phy_dev || !is_valid_ether_addr(dmac)) {
++		if (phy_dev)
++			dev_put(phy_dev);
++		return -EAGAIN;
++	}
++
++	err = airoha_npu_tunnel_resolve_egress(eth, phy_dev, dmac,
++					       out_msg0, out_msg1, out_smac);
++	dev_put(phy_dev);
++	if (err)
++		return err;
++
++	*out_sid = sid;
++	*out_vlan_id = has_vlan ? vlan_id : 0;
++	*out_vlan_proto = has_vlan ? vlan_proto : 0;
++	ether_addr_copy(out_dmac, dmac);
++	return 0;
++}
++
++static u16 airoha_npu_tunnel_calc_max_inner(const struct net_device *dev,
++					    const struct net_device *out_dev,
++					    const struct tun3_tunnel *ent)
++{
++	u32 outer_mtu = out_dev ? out_dev->mtu : 1500U;
++	u32 l3_l4_oh = 20U;
++	u32 max_len;
++
++	if (!(ent->flags & TUN3_T_OUTER_PPPOE))
++		return 1500U;
++
++	if (ent->proto == TUN3_PROTO_VXLAN) {
++		l3_l4_oh = 36U;
++		max_len = (outer_mtu > l3_l4_oh) ? (outer_mtu - l3_l4_oh) : 0U;
++		if (dev->mtu && dev->mtu + ETH_HLEN < max_len)
++			max_len = dev->mtu + ETH_HLEN;
++	} else if (ent->proto == TUN3_PROTO_GRETAP) {
++		l3_l4_oh = (ent->flags & TUN3_T_HAS_GRE_KEY) ? 28U : 24U;
++		max_len = (outer_mtu > l3_l4_oh) ? (outer_mtu - l3_l4_oh) : 0U;
++		if (dev->mtu && dev->mtu + ETH_HLEN < max_len)
++			max_len = dev->mtu + ETH_HLEN;
++	} else if (ent->proto == TUN3_PROTO_GRE) {
++		l3_l4_oh = (ent->flags & TUN3_T_HAS_GRE_KEY) ? 28U : 24U;
++		max_len = (outer_mtu > l3_l4_oh) ? (outer_mtu - l3_l4_oh + ETH_HLEN) : 0U;
++	} else {
++		max_len = (outer_mtu > 20U) ? (outer_mtu - 20U + ETH_HLEN) : 0U;
++	}
++
++	return (u16)min_t(u32, max_len, 1500U);
++}
++
 +/* ---------- Core 6 Firmware Lifecycle & Seqlock SHM Publish ---------- */
 +
 +static void airoha_npu_tunnel_publish_shm(struct airoha_npu_tunnel *t,
@@ -925,6 +1048,27 @@ index 0000000..c6a0e1e
 +				daddr = vx->default_dst.remote_ip.sin.sin_addr.s_addr;
 +			oif = vx->cfg.remote_ifindex;
 +			ip_proto = IPPROTO_UDP;
++
++			/* Optional wire sport/dport override (e.g. natmapgo hole-punching) */
++			spin_lock_bh(&t->cache_lock);
++			for (i = 0; i < AIROHA_NPU_TUNNEL_MAX_PORTS; i++) {
++				if (t->port_overrides[i].valid &&
++				    !strcmp(t->port_overrides[i].devname, dev->name)) {
++					if (t->port_overrides[i].dport) {
++						ent->vxlan_dport_host =
++							t->port_overrides[i].dport;
++						ent->vxlan_dport_be =
++							htons(t->port_overrides[i].dport);
++					}
++					if (t->port_overrides[i].sport) {
++						ent->vxlan_sport_host =
++							t->port_overrides[i].sport;
++						ent->flags |= TUN3_T_FIXED_SPORT;
++					}
++					break;
++				}
++			}
++			spin_unlock_bh(&t->cache_lock);
 +		} else {
 +			const struct ip_tunnel *ipt = netdev_priv(dev);
 +
@@ -971,8 +1115,45 @@ index 0000000..c6a0e1e
 +
 +				if (!saddr)
 +					saddr = fl4.saddr;
-+				if (out_dev->type == ARPHRD_ETHER &&
-+				    !(out_dev->flags & (IFF_NOARP | IFF_POINTOPOINT))) {
++				if (out_dev->type == ARPHRD_PPP) {
++					u8 dmac[ETH_ALEN], smac[ETH_ALEN];
++					u16 sid = 0, vlan_id = 0, vlan_proto = 0;
++					u32 msg0 = 0, msg1 = 0;
++					int perr;
++
++					perr = airoha_npu_tunnel_resolve_pppoe(
++							t->eth, out_dev,
++							&sid, &vlan_id, &vlan_proto,
++							dmac, smac, &msg0, &msg1);
++					if (!perr) {
++						ether_addr_copy(ent->outer_eth, dmac);
++						ether_addr_copy(ent->outer_eth + 6, smac);
++						ent->outer_eth[12] = 0x08;
++						ent->outer_eth[13] = 0x00;
++						ent->pppoe_sid = sid;
++						ent->flags |= TUN3_T_OUTER_PPPOE;
++						if (vlan_id) {
++							ent->outer_vlan_id = vlan_id;
++							ent->outer_vlan_proto = vlan_proto;
++							ent->flags |= TUN3_T_OUTER_VLAN;
++						}
++						ent->outer_tx_msg0 = msg0;
++						ent->outer_tx_msg1 = msg1;
++						ent->outer_ip_csum_base =
++							tun3_calc_csum_base(
++								ntohl(saddr),
++								ntohl(daddr),
++								ip_proto);
++						ent->max_inner_len =
++							airoha_npu_tunnel_calc_max_inner(
++								dev, out_dev, ent);
++						ent->flags |= TUN3_T_OUTER_READY |
++							      TUN3_T_ENCAP_EN;
++					} else if (perr == -EAGAIN) {
++						need_retry = true;
++					}
++				} else if (out_dev->type == ARPHRD_ETHER &&
++					   !(out_dev->flags & (IFF_NOARP | IFF_POINTOPOINT))) {
 +					n = neigh_lookup(&arp_tbl, &gw, out_dev);
 +					if (!n)
 +						n = __neigh_create(&arp_tbl, &gw,
@@ -1001,6 +1182,7 @@ index 0000000..c6a0e1e
 +										ntohl(saddr),
 +										ntohl(daddr),
 +										ip_proto);
++								ent->max_inner_len = 1500U;
 +								ent->flags |= TUN3_T_OUTER_READY |
 +									      TUN3_T_ENCAP_EN;
 +							}
@@ -1208,7 +1390,12 @@ index 0000000..c6a0e1e
 +
 +		for (i = 0; !table_changed && i < tun_cnt; i++) {
 +			if (memcmp(&tuns[i], &t->shadow_tunnels[i],
-+				   offsetof(struct tun3_tunnel, rx_pkts)))
++				   offsetof(struct tun3_tunnel, rx_pkts)) ||
++			    tuns[i].pppoe_sid != t->shadow_tunnels[i].pppoe_sid ||
++			    tuns[i].outer_vlan_id != t->shadow_tunnels[i].outer_vlan_id ||
++			    tuns[i].outer_vlan_proto != t->shadow_tunnels[i].outer_vlan_proto ||
++			    tuns[i].vxlan_sport_host != t->shadow_tunnels[i].vxlan_sport_host ||
++			    tuns[i].max_inner_len != t->shadow_tunnels[i].max_inner_len)
 +				table_changed = true;
 +		}
 +		if (!table_changed && er_cnt &&
@@ -1624,10 +1811,12 @@ index 0000000..c6a0e1e
 +			  ((u64)readl(&t->shm->tunnels[i].tx_bytes_hi) << 32)) : 0;
 +
 +		seq_printf(s,
-+			   "[%u] %s proto=%s ifindex=%u dport=%u vni_key=%u %pI4->%pI4 ready=%u msg0=0x%08x msg1=0x%08x dmac=%pM rx=%u(%lluB) tx=%u(%lluB)\n",
++			   "[%u] %s proto=%s ifindex=%u sport=%u dport=%u vni_key=%u %pI4->%pI4 ready=%u pppoe_sid=%u vlan=%u max_in=%u msg0=0x%08x msg1=0x%08x dmac=%pM rx=%u(%lluB) tx=%u(%lluB)\n",
 +			   i, t->shadow_names[i], tun3_proto_name(tu->proto),
-+			   tu->ifindex, tu->vxlan_dport_host, tu->vxlan_vni,
-+			   &sip, &dip, !!(tu->flags & TUN3_T_OUTER_READY),
++			   tu->ifindex, tu->vxlan_sport_host, tu->vxlan_dport_host,
++			   tu->vxlan_vni, &sip, &dip,
++			   !!(tu->flags & TUN3_T_OUTER_READY),
++			   tu->pppoe_sid, tu->outer_vlan_id, tu->max_inner_len,
 +			   tu->outer_tx_msg0, tu->outer_tx_msg1, tu->outer_eth,
 +			   rxp, rxb, txp, txb);
 +	}
@@ -1871,6 +2060,82 @@ index 0000000..c6a0e1e
 +	.write = airoha_npu_tunnel_decap_host_write,
 +};
 +
++static ssize_t airoha_npu_tunnel_tun_port_write(struct file *file,
++						const char __user *buf,
++						size_t count, loff_t *ppos)
++{
++	struct airoha_npu_tunnel *t = file->private_data;
++	char *text, **argv;
++	int argc, i, err = -EINVAL;
++	u16 sport = 0, dport = 0;
++
++	if (!count || count > 128)
++		return -EINVAL;
++	text = memdup_user_nul(buf, count);
++	if (IS_ERR(text))
++		return PTR_ERR(text);
++	argv = argv_split(GFP_KERNEL, text, &argc);
++	kfree(text);
++	if (!argv)
++		return -ENOMEM;
++
++	if (argc == 1 && !strcmp(argv[0], "clear")) {
++		spin_lock_bh(&t->cache_lock);
++		memset(t->port_overrides, 0, sizeof(t->port_overrides));
++		spin_unlock_bh(&t->cache_lock);
++		err = 0;
++	} else if (argc == 2 && !strcmp(argv[0], "del")) {
++		spin_lock_bh(&t->cache_lock);
++		for (i = 0; i < AIROHA_NPU_TUNNEL_MAX_PORTS; i++) {
++			if (t->port_overrides[i].valid &&
++			    !strcmp(t->port_overrides[i].devname, argv[1]))
++				t->port_overrides[i].valid = false;
++		}
++		spin_unlock_bh(&t->cache_lock);
++		err = 0;
++	} else if (argc == 4 && !strcmp(argv[0], "set")) {
++		int slot = -1;
++
++		if (kstrtou16(argv[2], 10, &sport) ||
++		    kstrtou16(argv[3], 10, &dport))
++			goto out;
++		spin_lock_bh(&t->cache_lock);
++		for (i = 0; i < AIROHA_NPU_TUNNEL_MAX_PORTS; i++) {
++			if (t->port_overrides[i].valid &&
++			    !strcmp(t->port_overrides[i].devname, argv[1])) {
++				slot = i;
++				break;
++			}
++			if (!t->port_overrides[i].valid && slot == -1)
++				slot = i;
++		}
++		if (slot >= 0) {
++			t->port_overrides[slot].valid = true;
++			strscpy(t->port_overrides[slot].devname, argv[1], IFNAMSIZ);
++			t->port_overrides[slot].sport = sport;
++			t->port_overrides[slot].dport = dport;
++			err = 0;
++		} else {
++			err = -ENOSPC;
++		}
++		spin_unlock_bh(&t->cache_lock);
++	}
++
++	if (!err) {
++		airoha_npu_tunnel_schedule_sync(t);
++		flush_delayed_work(&t->sync_work);
++	}
++out:
++	argv_free(argv);
++	return err ? err : count;
++}
++
++static const struct file_operations airoha_npu_tunnel_tun_port_fops = {
++	.owner = THIS_MODULE,
++	.open = simple_open,
++	.write = airoha_npu_tunnel_tun_port_write,
++};
++
 +static ssize_t airoha_npu_tunnel_sync_write(struct file *file,
 +					    const char __user *buf,
 +					    size_t count, loff_t *ppos)
@@ -1940,6 +2205,8 @@ index 0000000..c6a0e1e
 +				    &airoha_npu_tunnel_encap_port_fops);
 +		debugfs_create_file("decap_host", 0200, t->debugfs_dir, t,
 +				    &airoha_npu_tunnel_decap_host_fops);
++		debugfs_create_file("tun_port", 0200, t->debugfs_dir, t,
++				    &airoha_npu_tunnel_tun_port_fops);
 +		debugfs_create_file("sync", 0200, t->debugfs_dir, t,
 +				    &airoha_npu_tunnel_sync_fops);
 +	}
@@ -1992,7 +2259,7 @@ new file mode 100644
 index 0000000..68e0494
 --- /dev/null
 +++ b/drivers/net/ethernet/airoha/airoha_npu_tunnel_abi.h
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,177 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Shared ABI between Linux kernel control plane (airoha_npu_tunnel.c)
@@ -2016,7 +2283,7 @@ index 0000000..68e0494
 +#endif
 +
 +#define TUN3_SHM_MAGIC          0x54554E33U /* "TUN3" */
-+#define TUN3_SHM_ABI_VER        3U
++#define TUN3_SHM_ABI_VER        4U
 +#define TUN3_POOL_MAGIC         0x504F4F4CU /* "POOL" */
 +
 +/* Physical / NPU-uncached layout inside npu-binary@84000000 (10 MiB) */
@@ -2055,6 +2322,9 @@ index 0000000..68e0494
 +#define TUN3_T_OUTER_READY      (1U << 3)
 +#define TUN3_T_HAS_GRE_KEY      (1U << 4)
 +#define TUN3_T_MATCH_REMOTE_IP  (1U << 5)
++#define TUN3_T_OUTER_PPPOE      (1U << 6)
++#define TUN3_T_OUTER_VLAN       (1U << 7)
++#define TUN3_T_FIXED_SPORT      (1U << 8)
 +
 +/* Decap host flags */
 +#define TUN3_DH_VALID           (1U << 0)
@@ -2086,7 +2356,12 @@ index 0000000..68e0494
 +	tun_u32 tx_pkts;
 +	tun_u32 tx_bytes_lo;
 +	tun_u32 tx_bytes_hi;
-+	tun_u32 reserved[2];
++	tun_u16 pppoe_sid;        /* Host-order PPPoE session ID (0 if non-PPPoE) */
++	tun_u16 outer_vlan_id;    /* Host-order 802.1Q VID (0 if untagged) */
++	tun_u16 outer_vlan_proto; /* Host-order TPID (e.g. 0x8100) */
++	tun_u16 vxlan_sport_host; /* Fixed outer UDP src port (0 = auto) */
++	tun_u16 max_inner_len;    /* Max inner L2 frame length (0 = 1500) */
++	tun_u16 reserved_pad;
 +};
 +
 +struct tun3_encap_route {
@@ -2155,7 +2430,7 @@ index 0000000..68e0494
 +};
 +
 +#ifndef __KERNEL__
-+_Static_assert(sizeof(struct tun3_tunnel) == 88, "tun3_tunnel size");
++_Static_assert(sizeof(struct tun3_tunnel) == 92, "tun3_tunnel size");
 +_Static_assert(sizeof(struct tun3_encap_route) == 32, "tun3_encap_route size");
 +_Static_assert(sizeof(struct tun3_decap_host) == 48, "tun3_decap_host size");
 +_Static_assert(sizeof(struct tun3_shm) < 0x10000, "tun3_shm fits in 64KiB");

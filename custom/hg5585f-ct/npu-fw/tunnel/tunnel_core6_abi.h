@@ -21,7 +21,7 @@ typedef uint32_t tun_u32;
 #endif
 
 #define TUN3_SHM_MAGIC          0x54554E33U /* "TUN3" */
-#define TUN3_SHM_ABI_VER        3U
+#define TUN3_SHM_ABI_VER        4U
 #define TUN3_POOL_MAGIC         0x504F4F4CU /* "POOL" */
 
 /* Physical / NPU-uncached layout inside npu-binary@84000000 (10 MiB) */
@@ -60,6 +60,9 @@ typedef uint32_t tun_u32;
 #define TUN3_T_OUTER_READY      (1U << 3)
 #define TUN3_T_HAS_GRE_KEY      (1U << 4)
 #define TUN3_T_MATCH_REMOTE_IP  (1U << 5)
+#define TUN3_T_OUTER_PPPOE      (1U << 6)
+#define TUN3_T_OUTER_VLAN       (1U << 7)
+#define TUN3_T_FIXED_SPORT      (1U << 8)
 
 /* Decap host flags */
 #define TUN3_DH_VALID           (1U << 0)
@@ -91,7 +94,12 @@ struct tun3_tunnel {
 	tun_u32 tx_pkts;
 	tun_u32 tx_bytes_lo;
 	tun_u32 tx_bytes_hi;
-	tun_u32 reserved[2];
+	tun_u16 pppoe_sid;        /* Host-order PPPoE session ID (0 if non-PPPoE) */
+	tun_u16 outer_vlan_id;    /* Host-order 802.1Q VID (0 if untagged) */
+	tun_u16 outer_vlan_proto; /* Host-order TPID (e.g. 0x8100) */
+	tun_u16 vxlan_sport_host; /* Fixed outer UDP src port (0 = auto) */
+	tun_u16 max_inner_len;    /* Max inner L2 frame length (0 = 1500) */
+	tun_u16 reserved_pad;
 };
 
 struct tun3_encap_route {
@@ -160,7 +168,7 @@ struct tun3_shm {
 };
 
 #ifndef __KERNEL__
-_Static_assert(sizeof(struct tun3_tunnel) == 88, "tun3_tunnel size");
+_Static_assert(sizeof(struct tun3_tunnel) == 92, "tun3_tunnel size");
 _Static_assert(sizeof(struct tun3_encap_route) == 32, "tun3_encap_route size");
 _Static_assert(sizeof(struct tun3_decap_host) == 48, "tun3_decap_host size");
 _Static_assert(sizeof(struct tun3_shm) < 0x10000, "tun3_shm fits in 64KiB");
