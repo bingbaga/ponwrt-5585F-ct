@@ -100,17 +100,22 @@ static inline uint32_t npu_uncached(uint32_t phys)
 	return 0x40000000U | (phys & 0x3FFFFFFFU);
 }
 
-static inline int is_valid_buf_base(uint32_t p)
+static inline int buf_slot_idx(uint32_t p)
 {
 	if (p & (TUN3_BUF_STRIDE - 1U))
-		return 0;
+		return -1;
 	if (p >= TUN3_RX17_BUF_PHYS &&
 	    p < (TUN3_SPARE_BUF_PHYS + TUN3_RING_NDESC * TUN3_BUF_STRIDE))
-		return 1;
+		return (int)((p - TUN3_RX17_BUF_PHYS) / TUN3_BUF_STRIDE); /* 0..511 */
 	if (p >= TUN3_Q1_RX17_BUF_PHYS &&
 	    p < (TUN3_Q1_RX17_BUF_PHYS + TUN3_Q1_RX17_NDESC * TUN3_BUF_STRIDE))
-		return 1;
-	return 0;
+		return 512 + (int)((p - TUN3_Q1_RX17_BUF_PHYS) / TUN3_BUF_STRIDE); /* 512..767 */
+	return -1;
+}
+
+static inline int is_valid_buf_base(uint32_t p)
+{
+	return buf_slot_idx(p) >= 0;
 }
 
 static inline void io_fence(void)
@@ -528,38 +533,34 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 	 * descriptor in QDMA0 RX17 and QDMA1 RX17 so two descriptors can never
 	 * alias the same 2 KiB buffer across Core 6 stop/start cycles. */
 	{
-		uint32_t seen[20];
+		uint32_t seen[24];
 		int pool_ok = (shm->pool_magic == TUN3_POOL_MAGIC);
-		for (uint32_t i = 0; i < 20U; i++)
+		for (uint32_t i = 0; i < 24U; i++)
 			seen[i] = 0U;
 		for (uint32_t i = 0; i < rx_ndesc; i++) {
 			if (i == rx_head)
 				continue;
-			uint32_t p = rx_ring[i].addr & ~(TUN3_BUF_STRIDE - 1U);
-			if (is_valid_buf_base(p)) {
-				uint32_t slot_idx = (p - TUN3_RX17_BUF_PHYS) / TUN3_BUF_STRIDE;
-				seen[slot_idx >> 5] |= 1U << (slot_idx & 31U);
-			}
+			int si = buf_slot_idx(rx_ring[i].addr & ~(TUN3_BUF_STRIDE - 1U));
+			if (si >= 0)
+				seen[(uint32_t)si >> 5] |= 1U << ((uint32_t)si & 31U);
 		}
 		if (has_q1) {
 			for (uint32_t i = 0; i < TUN3_Q1_RX17_NDESC; i++) {
 				if (i == rx1_head)
 					continue;
-				uint32_t p = rx1_ring[i].addr & ~(TUN3_BUF_STRIDE - 1U);
-				if (is_valid_buf_base(p)) {
-					uint32_t slot_idx = (p - TUN3_RX17_BUF_PHYS) / TUN3_BUF_STRIDE;
-					seen[slot_idx >> 5] |= 1U << (slot_idx & 31U);
-				}
+				int si = buf_slot_idx(rx1_ring[i].addr & ~(TUN3_BUF_STRIDE - 1U));
+				if (si >= 0)
+					seen[(uint32_t)si >> 5] |= 1U << ((uint32_t)si & 31U);
 			}
 		}
 		for (uint32_t i = 0; pool_ok && i < TUN3_RING_NDESC; i++) {
 			uint32_t p = shm->tx_pool[i];
-			if (!is_valid_buf_base(p)) {
+			int si = buf_slot_idx(p);
+			if (si < 0) {
 				pool_ok = 0;
 			} else {
-				uint32_t slot_idx = (p - TUN3_RX17_BUF_PHYS) / TUN3_BUF_STRIDE;
-				uint32_t word = slot_idx >> 5;
-				uint32_t bit = 1U << (slot_idx & 31U);
+				uint32_t word = (uint32_t)si >> 5;
+				uint32_t bit = 1U << ((uint32_t)si & 31U);
 				if (seen[word] & bit) {
 					pool_ok = 0;
 				} else {
@@ -570,34 +571,30 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 		}
 		if (!pool_ok) {
 			uint32_t filled = 0U;
-			for (uint32_t i = 0; i < 20U; i++)
+			for (uint32_t i = 0; i < 24U; i++)
 				seen[i] = 0U;
 			for (uint32_t i = 0; i < rx_ndesc; i++) {
 				if (i == rx_head)
 					continue;
-				uint32_t p = rx_ring[i].addr & ~(TUN3_BUF_STRIDE - 1U);
-				if (is_valid_buf_base(p)) {
-					uint32_t slot_idx = (p - TUN3_RX17_BUF_PHYS) / TUN3_BUF_STRIDE;
-					seen[slot_idx >> 5] |= 1U << (slot_idx & 31U);
-				}
+				int si = buf_slot_idx(rx_ring[i].addr & ~(TUN3_BUF_STRIDE - 1U));
+				if (si >= 0)
+					seen[(uint32_t)si >> 5] |= 1U << ((uint32_t)si & 31U);
 			}
 			if (has_q1) {
 				for (uint32_t i = 0; i < TUN3_Q1_RX17_NDESC; i++) {
 					if (i == rx1_head)
 						continue;
-					uint32_t p = rx1_ring[i].addr & ~(TUN3_BUF_STRIDE - 1U);
-					if (is_valid_buf_base(p)) {
-						uint32_t slot_idx = (p - TUN3_RX17_BUF_PHYS) / TUN3_BUF_STRIDE;
-						seen[slot_idx >> 5] |= 1U << (slot_idx & 31U);
-					}
+					int si = buf_slot_idx(rx1_ring[i].addr & ~(TUN3_BUF_STRIDE - 1U));
+					if (si >= 0)
+						seen[(uint32_t)si >> 5] |= 1U << ((uint32_t)si & 31U);
 				}
 			}
 			/* Prefer SPARE, then RX17, then Q1 — strictly disjoint from active rings */
 			for (uint32_t i = 0; i < TUN3_RING_NDESC && filled < TUN3_RING_NDESC; i++) {
 				uint32_t p = TUN3_SPARE_BUF_PHYS + i * TUN3_BUF_STRIDE;
-				uint32_t slot_idx = (p - TUN3_RX17_BUF_PHYS) / TUN3_BUF_STRIDE;
-				uint32_t word = slot_idx >> 5;
-				uint32_t bit = 1U << (slot_idx & 31U);
+				int si = buf_slot_idx(p);
+				uint32_t word = (uint32_t)si >> 5;
+				uint32_t bit = 1U << ((uint32_t)si & 31U);
 				if (!(seen[word] & bit)) {
 					seen[word] |= bit;
 					local_tx_pool[filled] = p;
@@ -607,9 +604,9 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 			}
 			for (uint32_t i = 0; i < TUN3_RING_NDESC && filled < TUN3_RING_NDESC; i++) {
 				uint32_t p = TUN3_RX17_BUF_PHYS + i * TUN3_BUF_STRIDE;
-				uint32_t slot_idx = (p - TUN3_RX17_BUF_PHYS) / TUN3_BUF_STRIDE;
-				uint32_t word = slot_idx >> 5;
-				uint32_t bit = 1U << (slot_idx & 31U);
+				int si = buf_slot_idx(p);
+				uint32_t word = (uint32_t)si >> 5;
+				uint32_t bit = 1U << ((uint32_t)si & 31U);
 				if (!(seen[word] & bit)) {
 					seen[word] |= bit;
 					local_tx_pool[filled] = p;
@@ -619,9 +616,9 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 			}
 			for (uint32_t i = 0; i < TUN3_Q1_RX17_NDESC && filled < TUN3_RING_NDESC; i++) {
 				uint32_t p = TUN3_Q1_RX17_BUF_PHYS + i * TUN3_BUF_STRIDE;
-				uint32_t slot_idx = (p - TUN3_RX17_BUF_PHYS) / TUN3_BUF_STRIDE;
-				uint32_t word = slot_idx >> 5;
-				uint32_t bit = 1U << (slot_idx & 31U);
+				int si = buf_slot_idx(p);
+				uint32_t word = (uint32_t)si >> 5;
+				uint32_t bit = 1U << ((uint32_t)si & 31U);
 				if (!(seen[word] & bit)) {
 					seen[word] |= bit;
 					local_tx_pool[filled] = p;
@@ -684,7 +681,9 @@ uint32_t _start(uint32_t hart_id, uint32_t arg_addr,
 		uint32_t b_tx_tun = 0xFFU, b_tx_tp = 0U, b_tx_tb = 0U;
 		int do_fallback = (lt.ctrl_flags & TUN3_F_CDM_FALLBACK) ? 1 : 0;
 
-		while (burst < 32U) {
+		uint32_t burst_cap = cur_q ? 16U : 32U;
+
+		while (burst < burst_cap) {
 			volatile struct qdma_desc *rd = &cur_ring[cur_tail];
 			if (burst != 0U) {
 				ctrl = rd->ctrl;

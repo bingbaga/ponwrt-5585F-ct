@@ -108,6 +108,32 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/air
 +		 id, &desc_phys, &buf_phys, ndesc, AIROHA_NPU_TUNNEL_BUF_HEADROOM);
  	return true;
  }
+@@ -2293,12 +2327,24 @@
+ 	/* setup irq binding */
+ 	for (i = 0; i < ARRAY_SIZE(qdma->q_tx); i++) {
+ 		if (!qdma->q_tx[i].ndesc)
+ 			continue;
+ 
+-		if (TX_RING_IRQ_BLOCKING_MAP_MASK & BIT(i))
++		if (!qdma->npu_tunnel_tx31_owned &&
++		    (TX_RING_IRQ_BLOCKING_MAP_MASK & BIT(i)))
+ 			airoha_qdma_set(qdma, REG_TX_RING_BLOCKING(i),
+ 					TX_RING_IRQ_BLOCKING_CFG_MASK);
+ 		else
+ 			airoha_qdma_clear(qdma, REG_TX_RING_BLOCKING(i),
+ 					  TX_RING_IRQ_BLOCKING_CFG_MASK);
+ 	}
++
++	if (qdma->npu_tunnel_tx31_owned) {
++		/* Dedicate QDMA1 IRQ1 exclusively to Core 6 TX31 with THR=256
++		 * (1/4 of 1024-entry IRQ1 ring) to eliminate ~30k-38k/s wasted
++		 * TX-done interrupts on CPU1 while never stalling TX31. */
++		airoha_qdma_set(qdma,
++				REG_TX_RING_BLOCKING(AIROHA_NPU_TUNNEL_TX_RING),
++				TX_RING_IRQ_BLOCKING_CFG_MASK);
++		airoha_qdma_rmw(qdma, REG_TX_IRQ_CFG(1), TX_IRQ_THR_MASK,
++				FIELD_PREP(TX_IRQ_THR_MASK, 256));
++	}
 diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
 --- a/drivers/net/ethernet/airoha/airoha_eth.h
 +++ b/drivers/net/ethernet/airoha/airoha_eth.h
@@ -115,9 +141,9 @@ diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/air
  #define AIROHA_NPU_TUNNEL_RX17_BUF_OFF	0x848000
  #define AIROHA_NPU_TUNNEL_SPARE_BUF_OFF	0x8c8000
 -#define AIROHA_NPU_TUNNEL_END_OFF	0x948000
-+#define AIROHA_NPU_TUNNEL_Q1_NDESC		64
-+#define AIROHA_NPU_TUNNEL_Q1_RX17_DESC_OFF	0x948000
-+#define AIROHA_NPU_TUNNEL_Q1_RX17_BUF_OFF	0x94c000
-+#define AIROHA_NPU_TUNNEL_END_OFF	0x96c000
++#define AIROHA_NPU_TUNNEL_Q1_NDESC		256
++#define AIROHA_NPU_TUNNEL_Q1_RX17_DESC_OFF	0x842000
++#define AIROHA_NPU_TUNNEL_Q1_RX17_BUF_OFF	0x780000
++#define AIROHA_NPU_TUNNEL_END_OFF	0x948000
  #define AIROHA_NUM_NETDEV_TX_RINGS	(AIROHA_NUM_TX_RING + \
  					 AIROHA_NUM_QOS_CHANNELS)
