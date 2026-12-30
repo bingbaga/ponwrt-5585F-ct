@@ -2383,13 +2383,80 @@ valid_ipv4() {
 	done
 }
 
+ip_matches_direct_rule() {
+	local ip="$1" uci_out
+	uci_out=$(uci -q show npu_policy 2>/dev/null) || return 1
+	[ -n "$uci_out" ] || return 1
+	printf '%s\n' "$uci_out" | awk -v target="$ip" '
+		function ip2n(s,   a, i) {
+			if (split(s, a, ".") != 4) return -1
+			for (i = 1; i <= 4; i++) {
+				if (a[i] !~ /^[0-9]+$/ || a[i] + 0 > 255) return -1
+			}
+			return ((a[1] * 256 + a[2]) * 256 + a[3]) * 256 + a[4]
+		}
+		function match_cidr(ipn, entry,   p, net, plen, div) {
+			split(entry, p, "/")
+			net = ip2n(p[1])
+			if (net < 0) return 0
+			plen = (p[2] == "") ? 32 : p[2] + 0
+			if (plen < 0 || plen > 32) return 0
+			if (plen == 0) return 1
+			if (plen == 32) return (ipn == net)
+			div = 2 ^ (32 - plen)
+			return int(ipn / div) == int(net / div)
+		}
+		function unquote(v) {
+			gsub(/^\x27|\x27$/, "", v)
+			return v
+		}
+		{
+			eq = index($0, "=")
+			if (eq == 0) next
+			k = substr($0, 1, eq - 1)
+			v = substr($0, eq + 1)
+			if (split(k, kp, ".") == 2) {
+				stype[kp[2]] = unquote(v)
+			} else if (split(k, kp, ".") == 3) {
+				sec = kp[2]; opt = kp[3]
+				if (opt == "action") action[sec] = unquote(v)
+				else if (opt == "enabled") enabled[sec] = unquote(v)
+				else if (opt == "dst_list") dst_list[sec] = unquote(v)
+				else if (opt == "dst_invert") dst_invert[sec] = unquote(v)
+				else if (opt == "entry") {
+					entries[sec] = (entries[sec] ? entries[sec] " " : "") v
+				}
+			}
+		}
+		END {
+			ipn = ip2n(target)
+			if (ipn < 0) exit 1
+			for (sec in stype) {
+				if (stype[sec] != "rule") continue
+				if (action[sec] != "direct") continue
+				if (enabled[sec] == "0") continue
+				if (dst_invert[sec] == "1") continue
+				dl = dst_list[sec]
+				if (dl == "" || !(dl in entries)) continue
+				n = split(entries[dl], list, /[ \t]+/)
+				for (i = 1; i <= n; i++) {
+					e = unquote(list[i])
+					if (e != "" && match_cidr(ipn, e)) exit 0
+				}
+			}
+			exit 1
+		}
+	'
+}
+
 lookup_policy_route() (
-	local ip gw_ip gw_mac mark mark_num direct_nh direction="" line
-	local entries="[" count=0 orig eth sip dip rest smac dmac kind route via
+	local ip gw_ip gw_mac gw_mac_lc smac_lc dmac_lc mark mark_num direct_nh direction="" line
+	local entries="[" count=0 hit_policy=0 orig eth sip dip rest smac dmac kind route via
 	ip=$(echo "$1" | jsonfilter -e '@.ip' 2>/dev/null | head -1)
 	valid_ipv4 "$ip" || { echo '{"error":"invalid IPv4 address"}'; return; }
 	gw_ip=$(ip -4 route show table 100 2>/dev/null | awk '/^default via/ { print $3; exit }')
 	gw_mac=$(ip neigh show "$gw_ip" 2>/dev/null | awk '/lladdr/ { print $5; exit }')
+	gw_mac_lc=$(printf '%s' "$gw_mac" | tr 'A-F' 'a-f')
 	direct_nh=$(ip -4 route show default 2>/dev/null | awk '/^default via/ { print $3; exit }')
 	mark=$(awk '{ print $NF }' "$PPE_MARKS_FILE" 2>/dev/null)
 	mark_num=$((mark))
@@ -2410,6 +2477,14 @@ lookup_policy_route() (
 		else
 			continue
 		fi
+		if [ -n "$gw_mac_lc" ]; then
+			smac_lc=$(printf '%s' "$smac" | tr 'A-F' 'a-f')
+			dmac_lc=$(printf '%s' "$dmac" | tr 'A-F' 'a-f')
+			if { [ "$direction" = forward ] && [ "$dmac_lc" = "$gw_mac_lc" ]; } ||
+			   { [ "$direction" = return ] && [ "$smac_lc" = "$gw_mac_lc" ]; }; then
+				hit_policy=1
+			fi
+		fi
 		count=$((count + 1))
 		[ "$count" -le 8 ] || continue
 		[ "$entries" != "[" ] && entries="$entries,"
@@ -2417,7 +2492,7 @@ lookup_policy_route() (
 	done < "$PPE_ENTRIES_FILE"
 	entries="$entries]"
 	if [ "$count" -gt 0 ]; then
-		if [ -n "$gw_mac" ] && echo "$entries" | grep -q "$gw_mac"; then
+		if [ "$hit_policy" -eq 1 ]; then
 			via=policy
 		else
 			via=direct
@@ -2429,6 +2504,8 @@ lookup_policy_route() (
 	kind=policy
 	if nft get element bridge npu_policy npu_reserved_v4 { "$ip" } > /dev/null 2>&1; then
 		kind=reserved
+	elif ip_matches_direct_rule "$ip"; then
+		kind=direct
 	elif nft get element bridge npu_policy list_cnip { "$ip" } > /dev/null 2>&1; then
 		kind=cn
 	fi

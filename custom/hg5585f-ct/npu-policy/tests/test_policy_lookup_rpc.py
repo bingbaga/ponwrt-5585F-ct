@@ -42,9 +42,33 @@ case "$*" in
 esac
 """
 
+UCI_SHIM = """#!/bin/sh
+case "$*" in
+	"-q show npu_policy")
+		cat <<'EOF'
+npu_policy.bypass=address_list
+npu_policy.bypass.entry='192.168.0.0/16' '61.18.255.27/32' '198.51.100.0/24'
+npu_policy.bypass1=rule
+npu_policy.bypass1.dst_list='bypass'
+npu_policy.bypass1.action='direct'
+npu_policy.bypass1.enabled='1'
+npu_policy.disabled_list=address_list
+npu_policy.disabled_list.entry='203.0.113.10/32'
+npu_policy.disabled_rule=rule
+npu_policy.disabled_rule.dst_list='disabled_list'
+npu_policy.disabled_rule.action='direct'
+npu_policy.disabled_rule.enabled='0'
+EOF
+		;;
+	*) exit 1 ;;
+esac
+"""
+
 ENTRIES = """00040 UNB IPv4 5T orig=223.5.5.5:53->192.168.199.100:25359 new=0.76.0.0:1->98.103.129.128:1 eth=00:00:00:00:00:00->00:00:00:00:00:00
 00040 BND IPv4 5T orig=31.13.92.37:443->192.168.99.241:44386 new=31.13.92.37:443->192.168.99.241:44386 eth=bc:24:11:66:db:78->a2:30:c0:23:f5:41 ib1=2000012f
 00058 BND IPv4 5T orig=192.168.99.241:44386->31.13.92.37:443 new=192.168.99.241:44386->31.13.92.37:443 eth=a2:30:c0:23:f5:41->bc:24:11:66:db:78 ib1=2000012f
+00060 BND IPv4 5T orig=192.168.99.99:43704->185.200.65.151:443 new=192.168.199.100:43704->185.200.65.151:443 eth=48:a9:8a:61:f5:1d->00:11:22:33:44:55 ib1=2000012f
+00061 BND IPv4 5T orig=185.200.65.151:443->192.168.199.100:43704 new=185.200.65.151:443->192.168.99.99:43704 eth=48:a9:8a:61:f5:1d->bc:24:11:66:db:78 ib1=2000012f
 """
 
 
@@ -54,7 +78,7 @@ class PolicyLookupRpcTest(unittest.TestCase):
             root = Path(directory)
             bindir = root / "bin"
             bindir.mkdir()
-            for name, text in (("jsonfilter", JSONFILTER_SHIM), ("ip", IP_SHIM), ("nft", NFT_SHIM)):
+            for name, text in (("jsonfilter", JSONFILTER_SHIM), ("ip", IP_SHIM), ("nft", NFT_SHIM), ("uci", UCI_SHIM)):
                 shim = bindir / name
                 shim.write_text(text)
                 shim.chmod(0o755)
@@ -77,9 +101,20 @@ class PolicyLookupRpcTest(unittest.TestCase):
             self.assertEqual(cached["entries"][1]["src_mac"], "a2:30:c0:23:f5:41")
             self.assertEqual(cached["gateway"], "192.168.99.99")
 
+            side_router_direct = lookup("185.200.65.151")
+            self.assertTrue(side_router_direct["cached"])
+            self.assertEqual(side_router_direct["via"], "direct")
+
             policy = lookup("1.1.1.1")
             self.assertEqual((policy["cached"], policy["via"], policy["rule"]), (False, "policy", "policy"))
             self.assertIn("via 192.168.99.99 dev br-lan table 100", policy["route"])
+
+            bypass = lookup("61.18.255.27")
+            self.assertEqual((bypass["cached"], bypass["via"], bypass["rule"]), (False, "direct", "direct"))
+            bypass_cidr = lookup("198.51.100.42")
+            self.assertEqual((bypass_cidr["via"], bypass_cidr["rule"]), ("direct", "direct"))
+            disabled_bypass = lookup("203.0.113.10")
+            self.assertEqual((disabled_bypass["via"], disabled_bypass["rule"]), ("policy", "policy"))
 
             cn = lookup("223.5.5.5")
             self.assertEqual((cn["cached"], cn["via"], cn["rule"]), (False, "direct", "cn"))

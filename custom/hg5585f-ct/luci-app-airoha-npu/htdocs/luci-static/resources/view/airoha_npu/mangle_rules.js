@@ -450,7 +450,7 @@ return view.extend({
 				rows.unshift(E('tr', {}, [ E('th', {}, _('表项')), E('th', {}, _('方向')), E('th', {}, _('MAC')), E('th', {}, _('五元组')) ]));
 				body.appendChild(E('table', { 'class': 'npup-table', 'style': 'width:100%;font-size:11.5px;' }, rows));
 			} else {
-				var ruleText = { cn: _('命中 list_cnip：CN 目标，直连'), reserved: _('命中 npu_reserved_v4：保留地址，直连'), policy: _('未命中 CN 列表：打 mark %s，走策略路由').format(res.mark || '-') }[res.rule] || res.rule;
+				var ruleText = { cn: _('命中 list_cnip：CN 目标，直连'), reserved: _('命中 npu_reserved_v4：保留地址，直连'), direct: _('命中直连规则（bypass）：直连'), policy: _('未命中 CN 列表：打 mark %s，走策略路由').format(res.mark || '-') }[res.rule] || res.rule;
 				body.appendChild(E('p', { 'class': 'npup-sub', 'style': 'margin:0 0 4px 0;' }, ruleText));
 				if (res.route)
 					body.appendChild(E('p', { 'class': 'npup-mono', 'style': 'margin:0;font-size:11.5px;' }, res.route));
