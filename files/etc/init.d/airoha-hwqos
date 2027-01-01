@@ -1,0 +1,21 @@
+#!/bin/sh /etc/rc.common
+# AN7581 原生硬件 QoS（默认关闭，见 /etc/config/airoha_hwqos）
+START=99
+STOP=10
+USE_PROCD=1
+
+start_service() {
+	/usr/libexec/airoha-hwqos.sh start
+}
+
+stop_service() {
+	/usr/libexec/airoha-hwqos.sh stop
+}
+
+reload_service() {
+	/usr/libexec/airoha-hwqos.sh reload
+}
+
+service_triggers() {
+	procd_add_reload_trigger airoha_hwqos
+}

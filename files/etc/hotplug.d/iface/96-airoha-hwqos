@@ -1,0 +1,6 @@
+#!/bin/sh
+# PON 重新注册/WAN 重拨后重新下发硬件 QoS（脚本幂等；未启用时为空操作）
+[ "$ACTION" = "ifup" ] || exit 0
+[ "$INTERFACE" = "wan" ] || exit 0
+[ "$(uci -q get airoha_hwqos.main.enabled)" = "1" ] || exit 0
+/usr/libexec/airoha-hwqos.sh start >/dev/null 2>&1 &

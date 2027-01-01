@@ -102,7 +102,11 @@ capture_npu_state() {
 	write_command "$directory/ppe-entries.txt" cat /sys/kernel/debug/ppe/entries
 	write_shell_command "$directory/ppe-summary.txt" \
 		"awk '/^[0-9a-fA-F]+ / { count[\$2]++ } END { printf \"UNB=%u\\nBND=%u\\nFIN=%u\\nTOTAL=%u\\n\", count[\"UNB\"], count[\"BND\"], count[\"FIN\"], count[\"UNB\"] + count[\"BND\"] + count[\"FIN\"] }' /sys/kernel/debug/ppe/entries"
-	write_command "$directory/flowtable.txt" nft list flowtable inet fw4 ft
+	if nft list flowtables inet fw4 2>/dev/null | grep -qw 'flowtable ft'; then
+		write_command "$directory/flowtable.txt" nft list flowtable inet fw4 ft
+	else
+		printf '# command: nft list flowtable inet fw4 ft\n(not configured)\n' > "$directory/flowtable.txt"
+	fi
 	write_shell_command "$directory/kernel-log.txt" \
 		"dmesg | grep -Ei 'airoha-npu|mailbox|ppe'"
 }

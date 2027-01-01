@@ -58,6 +58,13 @@ if [ -f /etc/init.d/maofan-collector ]; then
     chmod 0755 /etc/init.d/maofan-collector 2>/dev/null || true
     /etc/init.d/maofan-collector enable 2>/dev/null || true
 fi
+if [ -f /etc/config/maofan ]; then
+    mf_int="$(uci -q get maofan.main.interval)"
+    if [ -z "$mf_int" ] || [ "$mf_int" = "3" ]; then
+        uci -q set maofan.main.interval='10'
+        uci -q commit maofan
+    fi
+fi
 chmod -x /usr/libexec/rpcd/luci.airoha_npu.bak 2>/dev/null || true
 
 # 1.3 预置单线复用异 VLAN IPTV 桥接与端口隔离 (pon0.45 IGMP 上行 + pon0.50 组播下行)
@@ -146,10 +153,17 @@ if [ -f /etc/config/udpxy ]; then
     uci -q commit udpxy
 fi
 
-# 3. 抑制 Tailscale stderr 正常路由探针被误判为 err 刷屏
+# 3. Tailscale 默认关闭且不开机自启（保留完整核心与 LuCI 入口，已登录配置的升级设备保持原状；抑制 stderr 刷屏）
 if [ -f /etc/config/tailscale ]; then
     uci -q set tailscale.settings.log_stderr='0'
+    if [ ! -s /etc/tailscale/tailscaled.state ]; then
+        uci -q set tailscale.settings.service_enabled='0'
+    fi
     uci -q commit tailscale
+fi
+if [ -x /etc/init.d/tailscale ] && [ ! -s /etc/tailscale/tailscaled.state ]; then
+    /etc/init.d/tailscale disable 2>/dev/null || true
+    /etc/init.d/tailscale stop 2>/dev/null || true
 fi
 
 # 3.1 默认停用空转的 ttyd 开机自启（保留软件包与 LuCI 入口，按需启用即可，节省 ~4MiB 常驻内存）
@@ -164,8 +178,8 @@ rm -f /etc/hotplug.d/iface/90-ipv6-fix /etc/hotplug.d/net/99-wifi-affinity /usr/
 if [ -f /etc/crontabs/root ] && grep -q "npu-p7-watchdog.sh" /etc/crontabs/root 2>/dev/null; then
     sed -i '/npu-p7-watchdog\.sh/d' /etc/crontabs/root 2>/dev/null || true
 fi
-chmod +x /usr/libexec/mt7916-cpu-affinity.sh /etc/hotplug.d/net/99-mt7916-cpu-affinity /etc/hotplug.d/net/50-fw4-bridge-reload /etc/hotplug.d/net/55-fw4-pppoe-reload /etc/hotplug.d/iface/55-fw4-offload-check /usr/libexec/fw4-offload-check.sh /usr/libexec/ponwrt-net-tuning.sh /usr/libexec/honk-ppe-gate.sh /etc/hotplug.d/net/98-ponwrt-net /etc/hotplug.d/iface/98-ponwrt-tuning 2>/dev/null || true
-chmod +x /etc/hotplug.d/iface/95-iptv-m3u-ip 2>/dev/null || true
+chmod +x /usr/libexec/mt7916-cpu-affinity.sh /etc/hotplug.d/net/99-mt7916-cpu-affinity /etc/hotplug.d/net/50-fw4-bridge-reload /etc/hotplug.d/net/55-fw4-pppoe-reload /etc/hotplug.d/iface/55-fw4-offload-check /usr/libexec/fw4-offload-check.sh /usr/libexec/ponwrt-net-tuning.sh /usr/libexec/honk-ppe-gate.sh /usr/libexec/awavenue-ads.sh /etc/hotplug.d/net/98-ponwrt-net /etc/hotplug.d/iface/98-ponwrt-tuning 2>/dev/null || true
+chmod +x /etc/hotplug.d/iface/95-iptv-m3u-ip /etc/hotplug.d/iface/96-airoha-hwqos /usr/libexec/airoha-hwqos.sh /etc/init.d/airoha-hwqos 2>/dev/null || true
 
 LAN_IP=$(uci -q get network.lan.ipaddr | cut -d/ -f1)
 if [ -n "$LAN_IP" ] && [ -f /www/iptv.m3u ]; then
@@ -185,7 +199,7 @@ echo "log-facility=/dev/null" >> /etc/dnsmasq.conf
 
 # 9. 烽火 (FiberHome) PON 认证与代理配置跨版本升级自动保护机制
 SYSUPGRADE_CONF="/etc/sysupgrade.conf"
-for path in "/usr/bin/honk" "/usr/bin/honk-core" "/etc/honk" "/etc/config/honk" "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt" "/etc/tailscale" "/etc/nftables.d/30-sidestore.nft"; do
+for path in "/usr/bin/honk" "/usr/bin/honk-core" "/etc/honk" "/etc/config/honk" "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt" "/etc/tailscale" "/etc/nftables.d/30-sidestore.nft" "/etc/awavenue-whitelist.txt" "/etc/awavenue-ads.disabled" "/etc/dnsmasq.d/90-awavenue-ads.conf"; do
     if ! grep -q "^$path$" "$SYSUPGRADE_CONF" 2>/dev/null; then
         echo "$path" >> "$SYSUPGRADE_CONF"
     fi
@@ -197,11 +211,11 @@ elif [ -x /usr/sbin/restore-fiberhome-pon.sh ] && [ ! -s /etc/config/pon ] && [ 
     /usr/sbin/restore-fiberhome-pon.sh 2>/dev/null || true
 fi
 
-# 10. CPU 满频 performance (1.2GHz) 调度与轻量化内存释放
-if [ -f /etc/config/cpufreq ]; then
+# 10. CPU 按需变频 ondemand (500MHz~1.2GHz) 幂等默认（不覆盖用户自定义调频策略）与轻量化内存释放
+if [ -f /etc/config/cpufreq ] && [ -z "$(uci -q get cpufreq.cpufreq.governor0)" ]; then
     uci -q batch <<'UCIEOF'
 set cpufreq.cpufreq=settings
-set cpufreq.cpufreq.governor0='performance'
+set cpufreq.cpufreq.governor0='ondemand'
 set cpufreq.cpufreq.minfreq0='500000'
 set cpufreq.cpufreq.maxfreq0='1200000'
 set cpufreq.global=settings
@@ -301,6 +315,23 @@ if [ -f /etc/config/wireless ]; then
         fi
     done
     [ "$WIRELESS_CHANGED" = "1" ] && uci -q commit wireless
+fi
+
+# 17. 轻量 DNS 去广告：整合 AWAvenue 秋风广告规则（No.Unwelcome 档位，直挂 dnsmasq confdir，零新增常驻进程）
+if [ -x /usr/libexec/awavenue-ads.sh ]; then
+    if [ ! -f /etc/awavenue-ads.disabled ]; then
+        AWAVENUE_CONFDIR="$(uci -q get dhcp.@dnsmasq[0].confdir | cut -d, -f1)"
+        [ -n "$AWAVENUE_CONFDIR" ] || AWAVENUE_CONFDIR="/etc/dnsmasq.d"
+        if [ ! -s "${AWAVENUE_CONFDIR}/90-awavenue-ads.conf" ]; then
+            /usr/libexec/awavenue-ads.sh apply-baseline 0 2>/dev/null || true
+        fi
+    fi
+    mkdir -p /etc/crontabs
+    if ! grep -q '/usr/libexec/awavenue-ads.sh' /etc/crontabs/root 2>/dev/null; then
+        echo '30 4 * * 0 /usr/libexec/awavenue-ads.sh update >/dev/null 2>&1' >> /etc/crontabs/root
+        chmod 600 /etc/crontabs/root 2>/dev/null || true
+    fi
+    [ -x /etc/init.d/cron ] && /etc/init.d/cron enable 2>/dev/null || true
 fi
 
 exit 0

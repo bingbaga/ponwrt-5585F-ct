@@ -1,0 +1,103 @@
+From: PonWrt <ponwrt@local>
+Subject: [PATCH] firewall4: emit bridge flowtable only for verified HW offload
+
+Layer bridge hardware offload gating and per-device nft -c fallback on top
+of 004/005 while preserving mDNS/SSDP/link-local bypass and br-iptv/pon
+exclusions:
+
+1. Skip `table bridge fw4` when only software offloading is enabled
+   (`flow_offloading=1, flow_offloading_hw=0`), avoiding extra
+   `nf_conntrack_bridge` overhead without hardware PPE/L2B acceleration.
+2. Allow pure-bridge hardware offload even when routed `flowtable_devices`
+   is empty.
+3. Filter virtual/non-offloadable bridge ports via
+   `is_hw_offload_unsupported_device()` and probe with `nft -c` (falling
+   back per device before skipping `bridge fw4`) so an incompatible bridge
+   member never breaks atomic `fw4` ruleset reload.
+
+Based on pbs05/ponwrt#163 (OpenONU).
+---
+diff --git a/root/usr/share/firewall4/templates/ruleset.uc b/root/usr/share/firewall4/templates/ruleset.uc
+index 99f6ac7..f68c273 100644
+--- a/root/usr/share/firewall4/templates/ruleset.uc
++++ b/root/usr/share/firewall4/templates/ruleset.uc
+@@ -522,9 +522,7 @@ table bridge fw4 {
+ 		hook ingress priority 0;
+ 		devices = {{ fw4.set(bridge_devices, true) }};
+ 		counter;
+-{% if (fw4.default_option("flow_offloading_hw")): %}
+ 		flags offload;
+-{% endif %}
+ 	}
+ 
+ 	chain forward {
+diff --git a/root/usr/share/ucode/fw4.uc b/root/usr/share/ucode/fw4.uc
+index 0cf2088..7ae7061 100644
+--- a/root/usr/share/ucode/fw4.uc
++++ b/root/usr/share/ucode/fw4.uc
+@@ -593,6 +593,25 @@ function is_l3_tun_device(dev) {
+ }
+ 
+ 
++function nft_try_bridge_hw_offload(devices) {
++	let nft_test = `
++		add table bridge fw4-br-hw-offload-test;
++		add flowtable bridge fw4-br-hw-offload-test fb {
++			hook ingress priority 0;
++			devices = { "${join('", "', devices)}" };
++			flags offload;
++		};
++		add chain bridge fw4-br-hw-offload-test forward {
++			type filter hook forward priority filter; policy accept;
++		};
++		add rule bridge fw4-br-hw-offload-test forward meta l4proto { tcp, udp } flow offload @fb;
++	`;
++
++	let rc = system(`/usr/sbin/nft -c '${replace(nft_test, "'", "'\\''")}' 2>/dev/null`);
++
++	return (rc == 0);
++}
++
+ function is_hw_offload_unsupported_device(dev) {
+ 	if (index(dev, "*") >= 0)
+ 		return false;
+@@ -728,7 +747,8 @@ return {
+ 	resolve_bridge_devices: function(devices) {
+ 		let bridge_devs = [];
+ 
+-		if (!length(devices))
++		if (!this.default_option("flow_offloading") ||
++		    !this.default_option("flow_offloading_hw"))
+ 			return bridge_devs;
+ 
+ 		let devstatus = {};
+@@ -756,7 +776,28 @@ return {
+ 			dir.close();
+ 		}
+ 
+-		return filter(sort(uniq(bridge_devs)), dev => !is_l3_tun_device(dev) && !match(dev, /^pon[0-9]/));
++		bridge_devs = filter(sort(uniq(bridge_devs)),
++			dev => !is_hw_offload_unsupported_device(dev) && !match(dev, /^pon[0-9]/));
++
++		if (length(bridge_devs) && !nft_try_bridge_hw_offload(bridge_devs)) {
++			let kept = [];
++
++			for (let dev in bridge_devs) {
++				if (nft_try_bridge_hw_offload([ dev ]))
++					push(kept, dev);
++				else
++					this.warn(`Excluding unsupported device '${dev}' from bridge hardware flowtable`);
++			}
++
++			if (length(kept) && nft_try_bridge_hw_offload(kept)) {
++				bridge_devs = kept;
++			} else {
++				this.warn('Bridge hardware flow offloading unavailable, skipping bridge flowtable');
++				bridge_devs = [];
++			}
++		}
++
++		return bridge_devs;
+ 	},
+ 
+ 	read_state: function() {

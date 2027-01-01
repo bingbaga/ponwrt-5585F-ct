@@ -82,6 +82,19 @@ start_service() {
 		return 0
 	fi
 
+	# Warn when config references an external UI directory that lacks index.html
+	# (e.g. after switching between native-api external doona-lite and full embedded UI).
+	local ui_dir
+	ui_dir="$(sed -n "s/^[[:space:]]*ui[[:space:]]*:[[:space:]]*['\"]\([^'\"]*\)['\"].*/\1/p" "$config_file" | head -n 1)"
+	case "$ui_dir" in
+	""|embedded|embedded-lite) ;;
+	*)
+		if [ ! -f "$ui_dir/index.html" ]; then
+			logger -t honk "native_api.ui='$ui_dir' has no index.html; run 'honk-install' to install doona-lite, or use ui: 'embedded' with full builds"
+		fi
+		;;
+	esac
+
 	# apk does not stop at the failed check of vmlinux-btf-builtin, so a kernel
 	# without BTF can still get here
 	if [ ! -e /sys/kernel/btf/vmlinux ] && [ ! -e /usr/lib/debug/boot/vmlinux ]; then
@@ -117,6 +130,7 @@ start_service() {
 	# honk budgets its flow admission from RLIMIT_NOFILE (it raises the soft
 	# limit to the hard limit); keep the hard limit high enough for a gateway.
 	procd_set_param limits core="unlimited" nofile="1048576 1048576"
+	procd_set_param term_timeout 10
 	procd_set_param respawn
 	procd_set_param stdout 1
 	procd_set_param stderr 1

@@ -37,3 +37,18 @@ add rule inet fw4 offload_ft counter comment "default-ppe-offload-hits"
 add rule inet fw4 offload_ft flow add @ft comment "default-ppe-gate"
 NFT
 fi
+
+# 加速 daens 透明代理命名空间 LAST_ACK 孤儿连接回收（Linux per-netns sysctl 不继承宿主）
+if [ "$MODE" = "enable" ]; then
+    (
+        i=0
+        while [ $i -lt 10 ]; do
+            if ip netns list 2>/dev/null | grep -qw daens; then
+                ip netns exec daens sysctl -wq net.ipv4.tcp_orphan_retries=2 2>/dev/null || true
+                break
+            fi
+            sleep 1
+            i=$((i + 1))
+        done
+    ) >/dev/null 2>&1 &
+fi

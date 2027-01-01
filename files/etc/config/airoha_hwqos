@@ -1,0 +1,19 @@
+
+# AN7581 原生硬件 QoS（HTB+ETS offload 到 QDMA1，PPE 硬转发与 CPU/代理流统一受控）
+# 启用：uci set airoha_hwqos.main.enabled=1; uci set airoha_hwqos.main.upload_mbit=<稳态上行×0.85~0.90>; uci commit; /etc/init.d/airoha-hwqos restart
+config hwqos 'main'
+	option enabled '0'
+	# 上行整形速率（Mbit/s），必须设置；请按 15~20s 稳态上行均值的 85%~90% 设置（避开运营商 BRAS 突发桶虚高）
+	option upload_mbit '0'
+	# T-CONT 所在 QDMA 通道：auto = 从 airoha-xpon datapath 统计自动检测
+	option channel 'auto'
+	# 通道 0 与 OMCI/OAM 控制帧共享，默认拒绝整形
+	option force_channel0 '0'
+	# 严格优先（队列 7 SP）：仅放极低速率控制类流量，切勿放 HTTP/BT/网盘等大流量端口
+	option prio7_dport '53 123 853'
+	# WRR 高权重（队列 5）：高交互管理/隧道端口（如 SSH / RDP / WireGuard / Tailscale）
+	option prio5_dport '22 3389 41641'
+	# WRR 中高权重（队列 3，可选，默认空）：可填游戏/语音等中低速率交互端口（如 '27015-27050'），避免与默认队列 Q0 大象流争抢
+	option prio3_dport ''
+	# WRR 队列 0..5 的 quantum（队列 0 = 默认流量）
+	option quanta '4000 1000 1500 1500 2000 3000'

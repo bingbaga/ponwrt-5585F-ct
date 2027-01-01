@@ -46,8 +46,8 @@ tune_netdev() {
             [ -w "/sys/devices/virtual/net/br-lan/brif/$dev/multicast_router" ] && \
                 echo 1 > "/sys/devices/virtual/net/br-lan/brif/$dev/multicast_router" 2>/dev/null || true
             if [ "$dev" = "pon0" ]; then
-                # 关闭 pon0 GRO，避免 nf_flow_table PPPoE IPv6 直发路径因超长聚合包触发重传/拖动转圈（不影响 PPE 硬件线速转发）
-                ethtool -K pon0 gro off 2>/dev/null || true
+                # 保持 pon0 GRO 开启（rx-gro-list 维持关闭）以降低进 CPU 代理大流的 syscall 与 NEON 解密开销
+                ethtool -K pon0 gro on rx-gro-list off 2>/dev/null || true
             elif [ "$dev" = "eth0" ]; then
                 # 关闭 eth0 (GDM1/MT7530 STAG) 硬件 RX 校验卸载并转交内核软件校验，消除 GDM_TCP_CKSUM_MASK 误杀合法 LAN TCP 帧导致的 1s/3s 重传闭环
                 ethtool -K eth0 rx off 2>/dev/null || true
@@ -147,10 +147,13 @@ for d in /sys/class/net/*; do
     tune_netdev "$(basename "$d")"
 done
 
-# 4. CPU performance、光猫进程 OOM 免疫及 cgroup 内存护栏
-for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
-    [ -w "$g" ] && echo performance > "$g" 2>/dev/null || true
-done
+# 4. CPU 默认调频策略（若用户已在芯片状态/cpufreq 中配置则尊重用户选择）、光猫进程 OOM 免疫及 cgroup 内存护栏
+cpu_gov=$(uci -q get cpufreq.cpufreq.governor0 2>/dev/null || true)
+if [ -z "$cpu_gov" ]; then
+    for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+        [ -w "$g" ] && echo ondemand > "$g" 2>/dev/null || true
+    done
+fi
 for p in $(pgrep airoha-pond 2>/dev/null); do
     echo -1000 > "/proc/$p/oom_score_adj" 2>/dev/null || true
 done
@@ -168,14 +171,14 @@ if grep -qsw memory /sys/fs/cgroup/cgroup.controllers 2>/dev/null; then
         echo +memory > /sys/fs/cgroup/services/tailscale/cgroup.subtree_control 2>/dev/null || true
     fi
 fi
-# 若用户按需安装了 tailscale，仅施加软内存高水位 (40MiB) 并取消激进硬杀限制，兼顾低占用与远程接入稳定性
-if command -v tailscale >/dev/null 2>&1; then
+# 若 tailscaled 正在运行，取消低水位 memory.high 限流抖动，改用 96MiB 硬保险丝（常规占用由 GOMEMLIMIT=48MiB 温和控制）
+if pgrep -x tailscaled >/dev/null 2>&1; then
     if [ -d /sys/fs/cgroup/services/tailscale ]; then
-        echo 41943040 > /sys/fs/cgroup/services/tailscale/memory.high 2>/dev/null || true
-        echo max > /sys/fs/cgroup/services/tailscale/memory.max 2>/dev/null || true
+        echo max > /sys/fs/cgroup/services/tailscale/memory.high 2>/dev/null || true
+        echo 100663296 > /sys/fs/cgroup/services/tailscale/memory.max 2>/dev/null || true
         if [ -d /sys/fs/cgroup/services/tailscale/instance1 ]; then
-            echo 41943040 > /sys/fs/cgroup/services/tailscale/instance1/memory.high 2>/dev/null || true
-            echo max > /sys/fs/cgroup/services/tailscale/instance1/memory.max 2>/dev/null || true
+            echo max > /sys/fs/cgroup/services/tailscale/instance1/memory.high 2>/dev/null || true
+            echo 100663296 > /sys/fs/cgroup/services/tailscale/instance1/memory.max 2>/dev/null || true
         fi
     fi
     tailscale set --accept-routes=false 2>/dev/null || true
