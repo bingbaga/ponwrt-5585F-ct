@@ -46,8 +46,8 @@ tune_netdev() {
             [ -w "/sys/devices/virtual/net/br-lan/brif/$dev/multicast_router" ] && \
                 echo 1 > "/sys/devices/virtual/net/br-lan/brif/$dev/multicast_router" 2>/dev/null || true
             if [ "$dev" = "pon0" ]; then
-                # 关闭 pon0 GRO，避免 nf_flow_table PPPoE IPv6 直发路径因超长聚合包触发重传/拖动转圈（不影响 PPE 硬件线速转发）
-                ethtool -K pon0 gro off 2>/dev/null || true
+                # 关闭 pon0 GRO（rx-gro-list 维持关闭），避免 nf_flow_table PPPoE IPv6 直发路径因超长聚合包触发重传/拖动转圈（不影响 PPE 硬件线速转发）
+                ethtool -K pon0 gro off rx-gro-list off 2>/dev/null || true
             elif [ "$dev" = "eth0" ]; then
                 # 关闭 eth0 (GDM1/MT7530 STAG) 硬件 RX 校验卸载并转交内核软件校验，消除 GDM_TCP_CKSUM_MASK 误杀合法 LAN TCP 帧导致的 1s/3s 重传闭环
                 ethtool -K eth0 rx off 2>/dev/null || true
@@ -147,10 +147,13 @@ for d in /sys/class/net/*; do
     tune_netdev "$(basename "$d")"
 done
 
-# 4. CPU performance、光猫进程 OOM 免疫及 cgroup 内存护栏
-for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
-    [ -w "$g" ] && echo performance > "$g" 2>/dev/null || true
-done
+# 4. CPU 默认调频策略（若用户已在芯片状态/cpufreq 中配置则尊重用户选择）、光猫进程 OOM 免疫及 cgroup 内存护栏
+cpu_gov=$(uci -q get cpufreq.cpufreq.governor0 2>/dev/null || true)
+if [ -z "$cpu_gov" ]; then
+    for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+        [ -w "$g" ] && echo ondemand > "$g" 2>/dev/null || true
+    done
+fi
 for p in $(pgrep airoha-pond 2>/dev/null); do
     echo -1000 > "/proc/$p/oom_score_adj" 2>/dev/null || true
 done

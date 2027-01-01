@@ -1,0 +1,63 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+
+. /lib/functions.sh
+
+case "$(board_name)" in
+fiberhome,hg5585f-ct|\
+fiberhome,hg5585f-cu)
+	;;
+*)
+	exit 0
+	;;
+esac
+
+# board.d/01_leds 仅在全新初始化 /etc/config/system 时生效；
+# 保留配置升级（sysupgrade）场景下按 sysfs 幂等补齐缺失的 LAN1~4 LED 绑定，
+# 若用户已手动配置过某颗灯（含 trigger=none），则保持原样不覆盖。
+has_led_sysfs() {
+	local target="$1"
+	local found=0
+
+	check_led() {
+		local sysfs
+		config_get sysfs "$1" sysfs
+		[ "$sysfs" = "$target" ] && found=1
+	}
+
+	config_foreach check_led led
+	[ "$found" = 1 ]
+}
+
+config_load system
+
+changed=0
+retry=0
+
+for idx in 1 2 3 4; do
+	led_sysfs="blue:lan-$idx"
+	dev_name="lan$idx"
+
+	if [ ! -d "/sys/class/leds/$led_sysfs" ]; then
+		retry=1
+		continue
+	fi
+
+	has_led_sysfs "$led_sysfs" && continue
+
+	section="$(uci add system led)" || { retry=1; continue; }
+	if uci set "system.$section.name=$dev_name" &&
+	   uci set "system.$section.sysfs=$led_sysfs" &&
+	   uci set "system.$section.trigger=netdev" &&
+	   uci set "system.$section.dev=$dev_name" &&
+	   uci set "system.$section.mode=link tx rx"; then
+		changed=1
+	else
+		retry=1
+	fi
+done
+
+[ "$changed" = 1 ] && uci commit system
+[ "$retry" = 0 ] || exit 1
+
+exit 0

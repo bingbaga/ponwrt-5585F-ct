@@ -99,39 +99,66 @@ apply_feed_patch() {
     local feed_dir="$1"
     local patch_file="$2"
     local desc="$3"
+    local mode="${4:-optional}"
     if (cd "$feed_dir" && git apply --check "$patch_file" 2>/dev/null); then
         echo "--> Applying ${desc}..."
         (cd "$feed_dir" && git apply "$patch_file")
     elif patch -d "$feed_dir" -p1 -N --fuzz=2 --dry-run < "$patch_file" >/dev/null 2>&1; then
         echo "--> Applying ${desc} (with fuzz<=2)..."
         patch -d "$feed_dir" -p1 -N --fuzz=2 --no-backup-if-mismatch < "$patch_file"
+    elif [ "$mode" = "required" ]; then
+        echo "ERROR: Required patch failed to apply cleanly: ${desc} (${patch_file})" >&2
+        exit 1
     else
         echo "--> Skipping ${desc} (already absorbed upstream or context changed)"
     fi
 }
 
 if [ -d "./feeds/pon_drivers" ] && [ -f "$TOP_DIR/patches/01-pon-drivers-epon-laser-recovery.patch" ]; then
-    apply_feed_patch "feeds/pon_drivers" "$TOP_DIR/patches/01-pon-drivers-epon-laser-recovery.patch" "EN7572 burst laser latch recovery patch to pon_drivers"
+    if ! grep -q "airoha_xpon_epon_recover_tx" "./feeds/pon_drivers/airoha-xpon/src/airoha-xpon-main.c" 2>/dev/null; then
+        apply_feed_patch "feeds/pon_drivers" "$TOP_DIR/patches/01-pon-drivers-epon-laser-recovery.patch" "EN7572 burst laser latch recovery patch to pon_drivers"
+    fi
     ./scripts/feeds install -p pon_drivers -f || true
 fi
 
 if [ -d "./feeds/pon_drivers" ] && [ -f "$TOP_DIR/patches/05-pon-drivers-xgpon-rx-mbi-recovery.patch" ]; then
-    if ! grep -q "xgpon_rx_overrun_recovery" "./feeds/pon_drivers/airoha-xpon/src/airoha-xpon-xgpon.c" 2>/dev/null; then
-        apply_feed_patch "feeds/pon_drivers" "$TOP_DIR/patches/05-pon-drivers-xgpon-rx-mbi-recovery.patch" "XG-PON O5 RX MBI FIFO overrun recovery patch to pon_drivers"
+    if ! grep -q "airoha_xpon_xgpon_recover_mbi_overrun" "./feeds/pon_drivers/airoha-xpon/src/airoha-xpon-xgpon.c" 2>/dev/null; then
+        apply_feed_patch "feeds/pon_drivers" "$TOP_DIR/patches/05-pon-drivers-xgpon-rx-mbi-recovery.patch" "XG-PON two-stage in-place RX MBI soft reset recovery patch (upstream PR #26) to pon_drivers" "required"
     fi
     ./scripts/feeds install -p pon_drivers -f || true
 fi
 
 if [ -d "./feeds/pon_drivers" ] && [ -f "$TOP_DIR/patches/09-pon-drivers-xgpon-o5-ranging-ack-fix.patch" ]; then
     if ! grep -q "tx_sync=%d" "./feeds/pon_drivers/airoha-xpon/src/airoha-xpon-ploam.c" 2>/dev/null; then
-        apply_feed_patch "feeds/pon_drivers" "$TOP_DIR/patches/09-pon-drivers-xgpon-o5-ranging-ack-fix.patch" "XG-PON O5 CUR_PIK_INDEX & TX_SYNC_READY ranging ACK fix to pon_drivers"
+        apply_feed_patch "feeds/pon_drivers" "$TOP_DIR/patches/09-pon-drivers-xgpon-o5-ranging-ack-fix.patch" "XG-PON O5 CUR_PIK_INDEX & TX_SYNC_READY ranging ACK fix to pon_drivers" "required"
     fi
     ./scripts/feeds install -p pon_drivers -f || true
 fi
 
 if [ -d "./feeds/pon_drivers" ] && [ -f "$TOP_DIR/patches/10-pon-drivers-multicast-gem-rx-gate.patch" ]; then
     if ! grep -q "multicast_gem_rx" "./feeds/pon_drivers/airoha-xpon/src/airoha-xpon-ploam.c" 2>/dev/null; then
-        apply_feed_patch "feeds/pon_drivers" "$TOP_DIR/patches/10-pon-drivers-multicast-gem-rx-gate.patch" "XG-PON hitless hardware multicast GEM RX gate (default on) to pon_drivers"
+        apply_feed_patch "feeds/pon_drivers" "$TOP_DIR/patches/10-pon-drivers-multicast-gem-rx-gate.patch" "XG-PON hitless hardware multicast GEM RX gate (default on) to pon_drivers" "required"
+    fi
+    ./scripts/feeds install -p pon_drivers -f || true
+fi
+
+if [ -d "./feeds/pon_drivers" ] && [ -f "$TOP_DIR/patches/13-pon-drivers-reject-unsupported-modes.patch" ]; then
+    if ! grep -q "is not supported by this driver build" "./feeds/pon_drivers/airoha-xpon/src/airoha-xpon-mode.c" 2>/dev/null; then
+        apply_feed_patch "feeds/pon_drivers" "$TOP_DIR/patches/13-pon-drivers-reject-unsupported-modes.patch" "reject unsupported GPON and unstable AN7581 epon-1g modes in pon_drivers" "required"
+    fi
+    ./scripts/feeds install -p pon_drivers -f || true
+fi
+
+if [ -d "./feeds/pon_drivers" ] && [ -f "$TOP_DIR/patches/15-pon-drivers-epon-silent-discovery-recovery.patch" ]; then
+    if ! grep -q "silent_reset_threshold" "./feeds/pon_drivers/airoha-xpon/src/airoha-xpon-epon.c" 2>/dev/null; then
+        apply_feed_patch "feeds/pon_drivers" "$TOP_DIR/patches/15-pon-drivers-epon-silent-discovery-recovery.patch" "10G-EPON silent discovery burst recovery patch (upstream pon-drivers PR #23)"
+    fi
+    ./scripts/feeds install -p pon_drivers -f || true
+fi
+
+if [ -d "./feeds/pon_drivers" ] && [ -f "$TOP_DIR/patches/16-pon-drivers-en7572-calibrated-bob-fallback.patch" ]; then
+    if ! grep -q "en7572_calibrated_base" "./feeds/pon_drivers/airoha-pon-frontends/src/airoha-en7572.c" 2>/dev/null; then
+        apply_feed_patch "feeds/pon_drivers" "$TOP_DIR/patches/16-pon-drivers-en7572-calibrated-bob-fallback.patch" "EN7572 calibrated BOB profile fallback & empty-table overdrive guard (upstream PR #7/#5)"
     fi
     ./scripts/feeds install -p pon_drivers -f || true
 fi
@@ -170,6 +197,20 @@ fi
 if [ -d "./feeds/pon_userspace" ] && [ -f "$TOP_DIR/patches/12-pon-userspace-multicast-gem-rx-and-iptv-qos.patch" ]; then
     if ! grep -q "multicast_gem_rx" "./feeds/pon_userspace/airoha-ponctl/files/pon.init" 2>/dev/null; then
         apply_feed_patch "feeds/pon_userspace" "$TOP_DIR/patches/12-pon-userspace-multicast-gem-rx-and-iptv-qos.patch" "Multicast GEM RX UCI/LuCI & enhanced luci-app-iptv (802.1p QoS) to pon_userspace"
+    fi
+    ./scripts/feeds install -p pon_userspace -f || true
+fi
+
+if [ -d "./feeds/pon_userspace" ] && [ -f "$TOP_DIR/patches/14-pon-userspace-omci-me332-test-reboot-compat.patch" ]; then
+    if ! grep -q "EnhancedSecurityPskMode" "./feeds/pon_userspace/airoha-pon-daemons/src/src/omci/config.rs" 2>/dev/null; then
+        apply_feed_patch "feeds/pon_userspace" "$TOP_DIR/patches/14-pon-userspace-omci-me332-test-reboot-compat.patch" "OMCI ME 332 enhanced security, ANI-G/ONU-G Test, ONU-G Reboot & Huawei/ZTE OLT compat to pon_userspace" "required"
+    fi
+    ./scripts/feeds install -p pon_userspace -f || true
+fi
+
+if [ -d "./feeds/pon_userspace" ] && [ -f "$TOP_DIR/patches/17-pon-userspace-omci-live-sff8472-and-me350-defaults.patch" ]; then
+    if ! grep -q "parse_frontend_telemetry" "./feeds/pon_userspace/airoha-pon-daemons/src/src/omci/mib.rs" 2>/dev/null; then
+        apply_feed_patch "feeds/pon_userspace" "$TOP_DIR/patches/17-pon-userspace-omci-live-sff8472-and-me350-defaults.patch" "OMCI live SFF-8472 ANI-G telemetry & Huawei ME 350 stock defaults to pon_userspace" "required"
     fi
     ./scripts/feeds install -p pon_userspace -f || true
 fi

@@ -1,0 +1,18 @@
+From: LeoooChen <noreply@ponwrt.local>
+Subject: [PATCH] leds: trigger: netdev: stop stale software blink before baseline update
+
+Clear any active software blink timer in set_baseline_state() before
+sampling current_brightness and applying link-down/baseline brightness so
+an Ethernet port LED does not remain stuck blinking after carrier loss.
+
+---
+--- a/drivers/leds/trigger/ledtrig-netdev.c
++++ b/drivers/leds/trigger/ledtrig-netdev.c
+@@ -98,6 +98,7 @@ static void set_baseline_state(struct led_netdev_data *trigger_data)
+ 		return;
+ 	}
+ 
++	led_stop_software_blink(led_cdev);
+ 	current_brightness = led_cdev->brightness;
+ 	if (current_brightness)
+ 		led_cdev->blink_brightness = current_brightness;

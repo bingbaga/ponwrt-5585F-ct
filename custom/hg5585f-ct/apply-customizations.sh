@@ -312,14 +312,33 @@ commit firewall
 UCIEOF
 fi
 
+if [ -f /etc/config/maofan ]; then
+    mf_int="$(uci -q get maofan.main.interval)"
+    if [ -z "$mf_int" ] || [ "$mf_int" = "3" ]; then
+        uci -q set maofan.main.interval='10'
+        uci -q commit maofan
+    fi
+fi
+
+if [ -f /etc/config/cpufreq ] && [ -z "$(uci -q get cpufreq.cpufreq.governor0)" ]; then
+    uci -q batch <<'UCIEOF'
+set cpufreq.cpufreq=settings
+set cpufreq.cpufreq.governor0='ondemand'
+set cpufreq.cpufreq.minfreq0='500000'
+set cpufreq.cpufreq.maxfreq0='1200000'
+set cpufreq.global=settings
+commit cpufreq
+UCIEOF
+fi
+
 chmod +x /usr/libexec/mt7916-cpu-affinity.sh /etc/hotplug.d/net/99-mt7916-cpu-affinity /etc/hotplug.d/net/50-fw4-bridge-reload /usr/libexec/ponwrt-net-tuning.sh /etc/hotplug.d/net/98-ponwrt-net /etc/hotplug.d/iface/98-ponwrt-tuning 2>/dev/null || true
 exit 0
 UCI_EOF
 chmod 0755 files/etc/uci-defaults/99-custom-settings
 cat > files/usr/libexec/ponwrt-net-tuning.sh <<'TUNE_EOF'
 #!/bin/sh
-# HG5585F-CT: four-core IRQ affinity + light RPS on phy1-ap0 + pon0 GRO off + br-lan mDNS tuning.
-# Excludes Tailscale, CPUFreq and Vantage management.
+# HG5585F-CT: four-core IRQ affinity + light RPS on phy1-ap0 + pon0 GRO off (rx-gro-list off) + br-lan mDNS tuning.
+# Excludes Tailscale and Vantage management; defaults CPU governor to ondemand when unset.
 
 tune_wlan_brport() {
     local dev="$1" brif iso_sysfs iso_hostapd
@@ -362,7 +381,7 @@ tune_netdev() {
             [ -w "/sys/devices/virtual/net/br-lan/brif/$dev/multicast_router" ] && \
                 echo 1 > "/sys/devices/virtual/net/br-lan/brif/$dev/multicast_router" 2>/dev/null || true
             if [ "$dev" = "pon0" ]; then
-                ethtool -K pon0 gro off 2>/dev/null || true
+                ethtool -K pon0 gro off rx-gro-list off 2>/dev/null || true
             elif [ "$dev" = "eth0" ]; then
                 ethtool -K eth0 rx off 2>/dev/null || true
             fi
@@ -443,6 +462,13 @@ sysctl -qw "net.core.netdev_max_backlog=$backlog" "net.core.rmem_max=$buf_max" "
 for d in /sys/class/net/*; do
     tune_netdev "$(basename "$d")"
 done
+
+cpu_gov=$(uci -q get cpufreq.cpufreq.governor0 2>/dev/null || true)
+if [ -z "$cpu_gov" ]; then
+    for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+        [ -w "$g" ] && echo ondemand > "$g" 2>/dev/null || true
+    done
+fi
 
 for p in $(pgrep airoha-pond 2>/dev/null); do
     echo -1000 > "/proc/$p/oom_score_adj" 2>/dev/null || true

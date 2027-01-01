@@ -1,0 +1,428 @@
+diff --git a/airoha-pon-daemons/src/src/omci/mib.rs b/airoha-pon-daemons/src/src/omci/mib.rs
+index 1cb5f49..1c5ccb8 100644
+--- a/airoha-pon-daemons/src/src/omci/mib.rs
++++ b/airoha-pon-daemons/src/src/omci/mib.rs
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ 
+ use std::collections::{BTreeMap, BTreeSet};
++use std::fs;
++use std::path::PathBuf;
+ 
+ use super::config::{
+     fixed_width, EnhancedSecurityCryptoMode, EnhancedSecurityPskMode, IdentityConfig,
+@@ -258,6 +260,77 @@ pub struct Mib {
+     esc_crypto_override: EnhancedSecurityCryptoMode,
+     esc_active_mode: ChallengeRowMode,
+     esc_active_crypto: EnhancedCrypto,
++    frontend_debugfs_path: Option<PathBuf>,
++}
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++struct OpticalTelemetry {
++    rx_dbm_002: Option<i16>,
++    tx_dbm_002: Option<i16>,
++    vcc_20mv: Option<u16>,
++    bias_2ua: Option<u16>,
++    temp_256: Option<u16>,
++}
++
++fn sff8472_power_to_dbm_002(raw_01uw: u16) -> Option<i16> {
++    if raw_01uw == 0 || raw_01uw == u16::MAX {
++        return None;
++    }
++    /* SFF-8472 power is in 0.1 uW -> dBm = 10*log10(raw * 1e-4) = 10*log10(raw) - 40.
++     * ITU-T G.988 ANI-G represents optical power in signed 0.002 dB steps (500 steps/dB). */
++    let dbm = 10.0 * (raw_01uw as f64).log10() - 40.0;
++    let steps = (dbm * 500.0).round();
++    Some(steps.clamp(i16::MIN as f64, i16::MAX as f64) as i16)
++}
++
++fn parse_frontend_telemetry(text: &str) -> OpticalTelemetry {
++    let mut telemetry = OpticalTelemetry::default();
++    for line in text.lines() {
++        let Some((key, val)) = line.split_once(':') else {
++            continue;
++        };
++        let key = key.trim();
++        let val = val.trim();
++        if key == "error" {
++            if val.parse::<i32>().is_ok_and(|err| err != 0) {
++                return OpticalTelemetry::default();
++            }
++            continue;
++        }
++        let parsed = if let Some(hex) = val.strip_prefix("0x").or_else(|| val.strip_prefix("0X")) {
++            u16::from_str_radix(hex, 16).ok()
++        } else {
++            val.parse::<u16>().ok()
++        };
++        let Some(raw) = parsed else {
++            continue;
++        };
++        match key {
++            "temperature_8472" => telemetry.temp_256 = Some(raw),
++            "voltage_8472" => {
++                if raw != 0 && raw != u16::MAX {
++                    telemetry.vcc_20mv = Some(raw.saturating_add(100) / 200);
++                }
++            }
++            "tx_bias_8472" => {
++                if raw != u16::MAX {
++                    telemetry.bias_2ua = Some(raw);
++                }
++            }
++            "tx_power_8472" => telemetry.tx_dbm_002 = sff8472_power_to_dbm_002(raw),
++            "rx_power_8472" => telemetry.rx_dbm_002 = sff8472_power_to_dbm_002(raw),
++            _ => {}
++        }
++    }
++    if telemetry.temp_256 == Some(u16::MAX)
++        && telemetry.vcc_20mv.is_none()
++        && telemetry.bias_2ua.is_none()
++        && telemetry.tx_dbm_002.is_none()
++        && telemetry.rx_dbm_002.is_none()
++    {
++        telemetry.temp_256 = None;
++    }
++    telemetry
+ }
+ 
+ #[derive(Clone, Debug)]
+@@ -277,6 +350,43 @@ struct UploadRecord {
+ }
+ 
+ impl Mib {
++    pub fn set_frontend_debugfs_path(&mut self, path: PathBuf) {
++        self.frontend_debugfs_path = Some(path);
++    }
++
++    fn read_frontend_telemetry(&self) -> OpticalTelemetry {
++        let Some(path) = self.frontend_debugfs_path.as_ref() else {
++            return OpticalTelemetry::default();
++        };
++        let Ok(text) = fs::read_to_string(path) else {
++            return OpticalTelemetry::default();
++        };
++        parse_frontend_telemetry(&text)
++    }
++
++    fn refresh_ani_g_optical_attrs(&mut self) -> OpticalTelemetry {
++        let telemetry = self.read_frontend_telemetry();
++        if telemetry.rx_dbm_002.is_none() && telemetry.tx_dbm_002.is_none() {
++            return telemetry;
++        }
++        for (&(class_id, _), entity) in &mut self.entities {
++            if class_id != CLASS_ANI_G {
++                continue;
++            }
++            if let Some(rx_dbm_002) = telemetry.rx_dbm_002 {
++                if let Some(attr) = entity.attributes.get_mut(&10) {
++                    attr.value = rx_dbm_002.to_be_bytes().to_vec();
++                }
++            }
++            if let Some(tx_dbm_002) = telemetry.tx_dbm_002 {
++                if let Some(attr) = entity.attributes.get_mut(&14) {
++                    attr.value = tx_dbm_002.to_be_bytes().to_vec();
++                }
++            }
++        }
++        telemetry
++    }
++
+     pub fn from_identity(identity: &IdentityConfig) -> Self {
+         let onu_serial: [u8; 8] = identity
+             .onu_g_serial()
+@@ -300,6 +410,7 @@ impl Mib {
+             esc_crypto_override: identity.enhanced_security_crypto,
+             esc_active_mode: ChallengeRowMode::Itu16,
+             esc_active_crypto: EnhancedCrypto::AesCmac128,
++            frontend_debugfs_path: None,
+         };
+ 
+         let onu_data = ManagedEntity::default().read_write(1, vec![0]);
+@@ -826,6 +937,9 @@ impl Mib {
+     }
+ 
+     fn handle_get(&mut self, request: &Request<'_>) -> Response {
++        if request.class_id == CLASS_ANI_G {
++            let _ = self.refresh_ani_g_optical_attrs();
++        }
+         let Some(entity) = self.entities.get(&(request.class_id, request.entity_id)) else {
+             return self.entity_error(request);
+         };
+@@ -1429,6 +1543,7 @@ impl Mib {
+                 .is_some_and(|&byte| (byte & 0x0f) == 0x07);
+         match request.class_id {
+             CLASS_ANI_G => {
++                let telemetry = self.refresh_ani_g_optical_attrs();
+                 let entity = self
+                     .entities
+                     .get(&(CLASS_ANI_G, request.entity_id))
+@@ -1451,24 +1566,26 @@ impl Mib {
+                     is_self_test
+                 );
+                 if is_self_test {
+-                    let rx_dbm_002 = anig
+-                        .attributes
+-                        .get(&10)
+-                        .and_then(|attr| be_u16(&attr.value))
+-                        .map(|v| v as i16)
+-                        .unwrap_or(-9000);
+-                    let tx_dbm_002 = anig
+-                        .attributes
+-                        .get(&14)
+-                        .and_then(|attr| be_u16(&attr.value))
+-                        .map(|v| v as i16)
+-                        .unwrap_or(1250);
++                    let rx_dbm_002 = telemetry.rx_dbm_002.unwrap_or_else(|| {
++                        anig.attributes
++                            .get(&10)
++                            .and_then(|attr| be_u16(&attr.value))
++                            .map(|v| v as i16)
++                            .unwrap_or(-9000)
++                    });
++                    let tx_dbm_002 = telemetry.tx_dbm_002.unwrap_or_else(|| {
++                        anig.attributes
++                            .get(&14)
++                            .and_then(|attr| be_u16(&attr.value))
++                            .map(|v| v as i16)
++                            .unwrap_or(1250)
++                    });
+                     /* Convert dBm (0.002 dB) to dBuW (+30 dB = +15000 steps) per ITU-T G.988 §9.2.1. */
+                     let rx_dbu_002 = rx_dbm_002.saturating_add(15000) as u16;
+                     let tx_dbu_002 = tx_dbm_002.saturating_add(15000) as u16;
+-                    let vcc_20mv: u16 = 165; // 3.30 V
+-                    let bias_2ua: u16 = 7500; // 15.0 mA
+-                    let temp_256: u16 = 11520; // 45.0 degC
++                    let vcc_20mv: u16 = telemetry.vcc_20mv.unwrap_or(165); // fallback 3.30 V
++                    let bias_2ua: u16 = telemetry.bias_2ua.unwrap_or(7500); // fallback 15.0 mA
++                    let temp_256: u16 = telemetry.temp_256.unwrap_or(11520); // fallback 45.0 degC
+ 
+                     let mut body = Vec::with_capacity(15);
+                     body.push(0x01);
+@@ -2113,8 +2230,9 @@ fn collect_multicast_acl_vlan_id(row: &[u8], output: &mut BTreeSet<u16>) {
+ mod tests {
+     use super::*;
+     use crate::omci::schema::{
+-        CLASS_ENHANCED_FEC_PM_HISTORY_DATA, CLASS_GEM_PORT_CTP_PM_HISTORY_DATA,
+-        CLASS_XGPON_DS_MGMT_PM_HISTORY_DATA, CLASS_XGPON_TC_PM_HISTORY_DATA,
++        CLASS_ENHANCED_FEC_PM_HISTORY_DATA, CLASS_ETHERNET_FRAME_EXTENDED_PM_64BIT_426,
++        CLASS_GEM_PORT_CTP_PM_HISTORY_DATA, CLASS_XGPON_DS_MGMT_PM_HISTORY_DATA,
++        CLASS_XGPON_TC_PM_HISTORY_DATA, CLASS_XGPON_US_MGMT_PM_HISTORY_DATA,
+     };
+ 
+     fn empty_mib() -> Mib {
+@@ -2136,6 +2254,7 @@ mod tests {
+             esc_crypto_override: EnhancedSecurityCryptoMode::Auto,
+             esc_active_mode: ChallengeRowMode::Itu16,
+             esc_active_crypto: EnhancedCrypto::AesCmac128,
++            frontend_debugfs_path: None,
+         }
+     }
+ 
+@@ -2851,7 +2970,7 @@ mod tests {
+             content: &[],
+         };
+         assert_eq!(mib.dispatch(&get_attr7).result(), Some(RESULT_SUCCESS));
+-        assert_eq!(mib.entities[&(CLASS_VENDOR_350, 0)].attributes[&7].value, vec![0]);
++        assert_eq!(mib.entities[&(CLASS_VENDOR_350, 0)].attributes[&7].value, vec![1]);
+ 
+         let set_ro = Request {
+             encoding: super::super::protocol::Encoding::Baseline,
+@@ -2906,7 +3025,7 @@ mod tests {
+         );
+         assert_eq!(
+             mib.entities[&(CLASS_VENDOR_350, 0)].attributes[&6].value,
+-            vec![0; 4]
++            vec![0x00, 0x00, 0x01, 0x2c]
+         );
+     }
+ 
+@@ -3471,4 +3590,118 @@ mod tests {
+         assert_eq!(esc.attributes[&5].table_rows.len(), 3);
+         assert_eq!(esc.attributes[&6].table_rows[&vec![1]], vec![0u8; 16]);
+     }
++
++    #[test]
++    fn parse_frontend_telemetry_decodes_sff8472_values_and_guards_i2c_faults() {
++        /* 29.44 degC (0x1d71), 3.30 V (33000 = 0x80e8), 13.99 mA (6995 = 0x1b53),
++         * +2.50 dBm TX (~17783 * 0.1 uW = 0x4577), -19.63 dBm RX (109 * 0.1 uW = 0x006d). */
++        let sample = "\
++error: 0\n\
++temperature_8472: 0x1d71\n\
++voltage_8472: 0x80e8\n\
++tx_bias_8472: 0x1b53\n\
++tx_power_8472: 0x4577\n\
++rx_power_8472: 0x006d\n";
++        let telemetry = parse_frontend_telemetry(sample);
++        assert_eq!(telemetry.temp_256, Some(0x1d71));
++        assert_eq!(telemetry.vcc_20mv, Some(165));
++        assert_eq!(telemetry.bias_2ua, Some(0x1b53));
++        assert_eq!(telemetry.tx_dbm_002, Some(1250));
++        assert_eq!(telemetry.rx_dbm_002, Some(-9813));
++
++        /* All-0xffff I2C pull-up fault must be rejected instead of reporting +8.16 dBm. */
++        let pullup_fault = "\
++error: 0\n\
++temperature_8472: 0xffff\n\
++voltage_8472: 0xffff\n\
++tx_bias_8472: 0xffff\n\
++tx_power_8472: 0xffff\n\
++rx_power_8472: 0xffff\n";
++        assert_eq!(parse_frontend_telemetry(pullup_fault), OpticalTelemetry::default());
++
++        /* Non-zero driver error must discard all telemetry fields. */
++        let io_err = "error: -5\ntx_power_8472: 0x4577\nrx_power_8472: 0x006d\n";
++        assert_eq!(parse_frontend_telemetry(io_err), OpticalTelemetry::default());
++    }
++
++    #[test]
++    fn vendor_350_defaults_match_huawei_ont_image_mode() {
++        let mib = Mib::from_identity(&IdentityConfig::default());
++        let me350 = &mib.entities[&(CLASS_VENDOR_350, 0)];
++        assert_eq!(me350.attributes[&2].value, vec![0x02]);
++        assert_eq!(me350.attributes[&3].value, vec![0x01]);
++        assert_eq!(me350.attributes[&4].value, vec![0x02]);
++        assert_eq!(me350.attributes[&6].value, vec![0x00, 0x00, 0x01, 0x2c]);
++        assert_eq!(me350.attributes[&7].value, vec![0x01]);
++        assert_eq!(me350.attributes[&14].value, vec![0x01, 0x04, 0x01, 0x04]);
++    }
++
++    #[test]
++    fn ani_g_get_and_test_report_live_frontend_telemetry() {
++        let path = std::env::temp_dir().join(format!(
++            "airoha-pond-test-frontend-{}.txt",
++            std::process::id()
++        ));
++        fs::write(
++            &path,
++            "error: 0
++temperature_8472: 0x28e9
++voltage_8472: 0x7d76
++tx_bias_8472: 0x162b
++tx_power_8472: 0x5a03
++rx_power_8472: 0x0083
++",
++        )
++        .expect("write temp frontend telemetry");
++
++        let mut mib = Mib::from_identity(&IdentityConfig::default());
++        mib.set_frontend_debugfs_path(path.clone());
++
++        let get_req = Request {
++            encoding: Encoding::Baseline,
++            tci: 0x1001,
++            message_type: 0x49,
++            action: ACTION_GET,
++            class_id: CLASS_ANI_G,
++            entity_id: 1,
++            attribute_mask: attribute_bit(10).unwrap() | attribute_bit(14).unwrap(),
++            payload: &[],
++            content: &[],
++        };
++        assert_eq!(mib.dispatch(&get_req).result(), Some(RESULT_SUCCESS));
++        let anig = &mib.entities[&(CLASS_ANI_G, 1)];
++        let expected_rx = sff8472_power_to_dbm_002(0x0083).unwrap();
++        let expected_tx = sff8472_power_to_dbm_002(0x5a03).unwrap();
++        assert_eq!(anig.attributes[&10].value, expected_rx.to_be_bytes().to_vec());
++        assert_eq!(anig.attributes[&14].value, expected_tx.to_be_bytes().to_vec());
++
++        let test_payload = [0x07, 0x00, 0x00, 0x00];
++        let test_req = Request {
++            encoding: Encoding::Baseline,
++            tci: 0x1002,
++            message_type: 0x52,
++            action: ACTION_TEST,
++            class_id: CLASS_ANI_G,
++            entity_id: 1,
++            attribute_mask: 0,
++            payload: &test_payload,
++            content: &test_payload,
++        };
++        assert_eq!(mib.dispatch(&test_req).result(), Some(RESULT_SUCCESS));
++        let results = mib.take_test_results();
++        assert_eq!(results.len(), 1);
++        let body = &results[0].body;
++        assert_eq!(body[0], 0x01);
++        assert_eq!(&body[1..3], &(161u16).to_be_bytes()); // 3.2118V -> 161 * 20mV
++        assert_eq!(body[3], 0x03);
++        assert_eq!(&body[4..6], &((expected_rx + 15000) as u16).to_be_bytes());
++        assert_eq!(body[6], 0x05);
++        assert_eq!(&body[7..9], &((expected_tx + 15000) as u16).to_be_bytes());
++        assert_eq!(body[9], 0x09);
++        assert_eq!(&body[10..12], &0x162bu16.to_be_bytes());
++        assert_eq!(body[12], 0x0c);
++        assert_eq!(&body[13..15], &0x28e9u16.to_be_bytes());
++
++        let _ = fs::remove_file(&path);
++    }
+ }
+diff --git a/airoha-pon-daemons/src/src/omci/mod.rs b/airoha-pon-daemons/src/src/omci/mod.rs
+index e617e5e..f4b1521 100644
+--- a/airoha-pon-daemons/src/src/omci/mod.rs
++++ b/airoha-pon-daemons/src/src/omci/mod.rs
+@@ -176,7 +176,12 @@ pub fn run_agent(
+     if let Some(serial) = backend.active_serial_number()? {
+         identity.serial_number = serial.to_vec();
+     }
++    let parent_pon = parent_interface_name(interface).ok();
+     let mut mib = Mib::from_identity(&identity);
++    let pon_name = parent_pon.as_deref().unwrap_or("pon0");
++    mib.set_frontend_debugfs_path(std::path::PathBuf::from(format!(
++        "/sys/kernel/debug/airoha-xpon-{pon_name}/frontend"
++    )));
+     let socket = PacketSocket::open(interface)?;
+     let status = StatusHub::new(interface, loid_configured);
+     let initial_provisioning = mib.provisioning_snapshot();
+@@ -189,7 +194,6 @@ pub fn run_agent(
+     let _control_server = start_server(control_socket, status.clone())?;
+     let mut receive_buffer = [0u8; RECEIVE_BUFFER_LEN];
+     let mut cache = VecDeque::<CachedResponse>::with_capacity(RESPONSE_CACHE_SIZE);
+-    let parent_pon = parent_interface_name(interface).ok();
+     let mut olt_reboot_due: Option<Instant> = None;
+     let mut olt_reboot_guard = OltRebootGuard::default();
+ 
+diff --git a/airoha-pon-daemons/src/src/omci/schema.rs b/airoha-pon-daemons/src/src/omci/schema.rs
+index 8cb184f..e3276df 100644
+--- a/airoha-pon-daemons/src/src/omci/schema.rs
++++ b/airoha-pon-daemons/src/src/omci/schema.rs
+@@ -744,24 +744,27 @@ const VENDOR_247_ATTRIBUTES: &[AttributeDefinition] = &[
+     AttributeDefinition::read_only(4, 2).runtime_only(),
+ ];
+ 
+-/* Huawei OLTs query and configure vendor class 350 (ONT Image Mode) singleton 0 via GET/SET. */
++/* Huawei OLTs query and configure vendor class 350 (ONT Image Mode) singleton 0 via GET/SET.
++ * Defaults match stock Huawei HG8010H / HG8321R MIB dumps (notably Attr 7 = 0x01). */
+ const VENDOR_350_ATTRIBUTES: &[AttributeDefinition] = &[
+-    AttributeDefinition::read_write(1, 1).runtime_only(),
+-    AttributeDefinition::read_only(2, 1).runtime_only(),
+-    AttributeDefinition::read_write(3, 1).runtime_only(),
+-    AttributeDefinition::read_write(4, 1).runtime_only(),
+-    AttributeDefinition::read_only(5, 2).runtime_only(),
+-    AttributeDefinition::read_write(6, 4).runtime_only(),
+-    AttributeDefinition::read_only(7, 1).runtime_only(),
++    AttributeDefinition::read_write(1, 1).with_default(&[0x00]).runtime_only(),
++    AttributeDefinition::read_only(2, 1).with_default(&[0x02]).runtime_only(),
++    AttributeDefinition::read_write(3, 1).with_default(&[0x01]).runtime_only(),
++    AttributeDefinition::read_write(4, 1).with_default(&[0x02]).runtime_only(),
++    AttributeDefinition::read_only(5, 2).with_default(&[0x00, 0x00]).runtime_only(),
++    AttributeDefinition::read_write(6, 4).with_default(&[0x00, 0x00, 0x01, 0x2c]).runtime_only(),
++    AttributeDefinition::read_only(7, 1).with_default(&[0x01]).runtime_only(),
+     AttributeDefinition::read_write(8, 4).runtime_only(),
+     AttributeDefinition::read_write(9, 4).runtime_only(),
+     AttributeDefinition::read_only(10, 2).runtime_only(),
+     AttributeDefinition::read_only(11, 2).runtime_only(),
+     AttributeDefinition::read_only(12, 1).runtime_only(),
+     AttributeDefinition::read_only(13, 2).runtime_only(),
+-    AttributeDefinition::read_only(14, 4).runtime_only(),
+-    AttributeDefinition::read_write(15, 6).runtime_only(),
+-    AttributeDefinition::read_only(16, 1).runtime_only(),
++    AttributeDefinition::read_only(14, 4).with_default(&[0x01, 0x04, 0x01, 0x04]).runtime_only(),
++    AttributeDefinition::read_write(15, 6)
++        .with_default(&[0x9b, 0x94, 0x00, 0x9b, 0x94, 0x00])
++        .runtime_only(),
++    AttributeDefinition::read_only(16, 1).with_default(&[0x00]).runtime_only(),
+ ];
+ 
+ /* Huawei OLTs create vendor class 351 like a PM ME whose only create field is the threshold data pointer; its counters are not public. */
