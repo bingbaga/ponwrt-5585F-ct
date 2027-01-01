@@ -12,21 +12,29 @@ Two ordering bugs in airoha_eth and pcs-airoha trigger this reliably under
 active TX traffic:
 1. airoha_dev_stop() calls phylink_stop() (asserting XFI_TXMBI_STOP) before
    netif_tx_disable(), and neither airoha_dev_stop() nor
-   airoha_mac_link_down() gates REG_GDM_TXCHN_EN or waits for
-   REG_GDM_TX_CHN_VLD / MBI_TX_BUSY to drain.
+   airoha_mac_link_down() gates REG_GDM_TXCHN_EN or waits for MBI_TX_BUSY
+   to drain. Note that netif_carrier_off() must NOT be called before
+   phylink_stop(), because phylink_resolve() checks netif_carrier_ok() and
+   would otherwise skip phylink_link_down() / airoha_pcs_link_down().
 2. airoha_pcs_pre_config() calls airoha_pcs_setup_scu() (which asserts the
    SCU XSI_MAC hard reset) before asserting XFI_TXMBI_STOP/RXMBI_STOP and
    polling XFI_IF_STS (0xcc) for the MBI interfaces to stop cleanly.
 
-Fix this (based on pbs05/ponwrt#169, adapted for 998-05/998-06 and dual-NBQ
-shared GDM4 boards) by:
-- Stopping netdev TX and gating/draining the GDM3/4 TX channel via
-  REG_GDM_TXCHN_EN / REG_GDM_TX_CHN_VLD / MBI_TX_BUSY before stopping or
-  resetting XFI_MAC (in airoha_dev_stop(), airoha_mac_link_down(), and
-  airoha_dev_open() prior to phylink_start() / error teardown), skipping
-  the port-wide MBI_TX_BUSY wait while a running sibling NBQ channel on
-  the same shared GDM port remains enabled, and re-enabling the channel in
-  airoha_mac_link_up() after pcs_link_up() releases XFI_MAC MBI/MPI.
+Fix this (based on pbs05/ponwrt#169, adapted for 998-05/998-06, dual-NBQ
+shared GDM4 boards, and live AN7581 GPY211C verification) by:
+- Stopping netdev TX and gating/draining GDM3/4 TX channel via
+  REG_GDM_TXCHN_EN and MBI_TX_BUSY before stopping or resetting XFI_MAC
+  (in airoha_dev_stop(), airoha_mac_link_down(), and airoha_dev_open()
+  prior to phylink_start() / error teardown), while leaving
+  netif_carrier_off() to phylink_stop() on phylink-managed ports so
+  airoha_pcs_link_down() always executes before phy_stop().
+- Skipping the port-wide MBI_TX_BUSY poll (using a short 50-100us frame
+  drain delay instead) while a running sibling NBQ channel on the same
+  shared GDM port remains enabled, and avoiding polling REG_GDM_TX_CHN_VLD
+  (which reflects queued PSE frames waiting for dequeue and stays asserted
+  once TXCHN_EN is cleared under active load).
+- Re-enabling the channel in airoha_mac_link_up() after pcs_link_up()
+  releases XFI_MAC MBI/MPI.
 - Polling XFI_IF_STS (0xcc) for RXMBI_STOP_STS | TXMBI_STOP_STS in
   airoha_pcs_link_down() and before SCU reset in airoha_pcs_pre_config(),
   preserving port->lock, recovery teardown, and error propagation.
@@ -34,7 +42,7 @@ shared GDM4 boards) by:
 ---
 --- a/drivers/net/ethernet/airoha/airoha_eth.c
 +++ b/drivers/net/ethernet/airoha/airoha_eth.c
-@@ -2491,7 +2491,73 @@
+@@ -2491,7 +2491,70 @@
  					 VLAN_ETH_HLEN + 16 + netdev->mtu));
  	}
  }
@@ -45,29 +53,24 @@ shared GDM4 boards) by:
 +	struct airoha_eth *eth = dev->eth;
 +	u32 chn_mask = BIT(dev->nbq);
 +	u32 sibling_mask = 0;
-+	u32 val = 0, rls = 0;
++	u32 rls = 0;
 +	int err, i;
- 
++
 +	if (port->id < AIROHA_GDM3_IDX)
 +		return;
 +
 +	/* Gate off GDM3/GDM4 TX channel before XFI_MAC stops MBI so neither
 +	 * QDMA nor PPE hardware offload can inject packets across XFI reset.
++	 * REG_GDM_TX_CHN_VLD reflects queued packets waiting in PSE for
++	 * dequeue and remains set while TXCHN_EN is cleared under load;
++	 * MBI_TX_BUSY (bit 19) tracks in-flight MBI transactions.
 +	 */
 +	mutex_lock(&port->link_lock);
 +	if (!(airoha_fe_rr(eth, REG_GDM_TXCHN_EN(port->id)) & chn_mask))
 +		goto out;
 +
 +	airoha_fe_clear(eth, REG_GDM_TXCHN_EN(port->id), chn_mask);
-+
-+	err = read_poll_timeout(airoha_fe_rr, val, !(val & chn_mask),
-+				10, 20000, false,
-+				eth, REG_GDM_TX_CHN_VLD(port->id));
-+	if (err)
-+		dev_warn_ratelimited(eth->dev,
-+				     "GDM%d chn%d TX_CHN_VLD drain timeout (0x%08x)\n",
-+				     port->id, dev->nbq, val);
-+
+ 
 +	/* MBI_TX_BUSY is shared across the GDM port; skip polling it while a
 +	 * running sibling net_device on the same shared GDM port still has its
 +	 * TX channel enabled so dual-NBQ boards do not stall for 20ms.
@@ -87,6 +90,8 @@ shared GDM4 boards) by:
 +			dev_warn_ratelimited(eth->dev,
 +					     "GDM%d chn%d MBI_TX_BUSY drain timeout (0x%08x)\n",
 +					     port->id, dev->nbq, rls);
++	} else {
++		usleep_range(50, 100);
 +	}
 +out:
 +	mutex_unlock(&port->link_lock);
@@ -108,7 +113,7 @@ shared GDM4 boards) by:
  static int airoha_dev_open(struct net_device *netdev)
  {
  	struct airoha_gdm_dev *dev = netdev_priv(netdev);
-@@ -2522,6 +2588,8 @@
+@@ -2522,6 +2585,8 @@
  	}
  
  	if (dev->phylink) {
@@ -117,7 +122,7 @@ shared GDM4 boards) by:
  		err = phylink_of_phy_connect(dev->phylink,
  					     netdev->dev.of_node, 0);
  		if (err) {
-@@ -2587,6 +2655,7 @@
+@@ -2587,6 +2652,7 @@
  err_phy_stop:
  	netif_tx_stop_all_queues(netdev);
  	if (dev->phylink) {
@@ -125,24 +130,26 @@ shared GDM4 boards) by:
  		phylink_stop(dev->phylink);
  		phylink_disconnect_phy(dev->phylink);
  	}
-@@ -2599,11 +2668,13 @@
+@@ -2599,11 +2665,14 @@
  	struct airoha_gdm_dev *dev = netdev_priv(netdev);
  	struct airoha_gdm_port *port = dev->port;
  
 -	if (dev->phylink)
 -		phylink_stop(dev->phylink);
--
- 	netif_tx_disable(netdev);
- 	netif_carrier_off(netdev);
-+
++	netif_tx_disable(netdev);
+ 
+-	netif_tx_disable(netdev);
+-	netif_carrier_off(netdev);
 +	if (dev->phylink) {
 +		airoha_gdm_tx_chan_disable_and_drain(dev);
 +		phylink_stop(dev->phylink);
++	} else {
++		netif_carrier_off(netdev);
 +	}
  	if (test_bit(AIROHA_DEV_F_PON, &dev->flags) && dev->pon_link_ops) {
  		/* Stop the PON controller before tearing down shared QDMA and NAPI. */
  		dev->pon_link_ops->stop(dev->pon_link_priv);
-@@ -4633,7 +4704,7 @@
+@@ -4606,7 +4675,7 @@
  
  	/* TX/RX frag is configured only for GDM4 */
  	if (port->id != AIROHA_GDM4_IDX)
@@ -151,7 +158,7 @@ shared GDM4 boards) by:
  
  	switch (speed) {
  	case SPEED_10000:
-@@ -4677,12 +4748,18 @@
+@@ -4650,12 +4719,18 @@
  	}
  
  	mutex_unlock(&port->link_lock);
@@ -173,7 +180,7 @@ shared GDM4 boards) by:
  static const struct phylink_mac_ops airoha_phylink_ops = {
 --- a/drivers/net/ethernet/airoha/airoha_regs.h
 +++ b/drivers/net/ethernet/airoha/airoha_regs.h
-@@ -171,10 +171,12 @@
+@@ -171,6 +171,7 @@
  
  #define REG_GDM_CHN_RLS(_n)		(GDM_BASE(_n) + 0x20)
  #define MBI_RX_AGE_SEL_MASK		GENMASK(26, 25)
@@ -181,11 +188,6 @@ shared GDM4 boards) by:
  #define MBI_TX_AGE_SEL_MASK		GENMASK(18, 17)
  
  #define REG_GDM_TXCHN_EN(_n)		(GDM_BASE(_n) + 0x24)
- #define REG_GDM_RXCHN_EN(_n)		(GDM_BASE(_n) + 0x28)
-+#define REG_GDM_TX_CHN_VLD(_n)		(GDM_BASE(_n) + 0x70)
- 
- #define REG_FE_CPORT_CFG		(GDM1_BASE + 0x40)
- #define FE_CPORT_PAD			BIT(26)
 --- a/drivers/net/pcs/airoha/pcs-airoha-common.c
 +++ b/drivers/net/pcs/airoha/pcs-airoha-common.c
 @@ -1181,6 +1181,35 @@
